@@ -10,32 +10,39 @@
         ".write": false,
         "meta": {
           ".read": "auth != null && data.child('ownerId').val() === auth.uid",
-          ".write": "auth != null && newData.exists() && ((!data.exists() && newData.child('ownerId').val() === auth.uid) || (data.exists() && data.child('ownerId').val() === auth.uid && newData.child('ownerId').val() === data.child('ownerId').val() && data.child('status').val() !== 'CLOSED' && data.child('status').val() !== 'EXPIRED'))",
-          ".validate": "newData.hasChildren(['ownerId', 'deviceId', 'status', 'startedAt', 'expiresAt']) && (newData.child('status').val() !== 'CLOSED' || newData.child('endedAt').isNumber())",
+          ".write": "auth != null && data.exists() && newData.exists() && data.child('ownerId').val() === auth.uid && data.child('status').val() === 'ACTIVE' && data.child('expiresAt').val() > now",
+          ".validate": "newData.hasChildren(['ownerId', 'deviceId', 'status', 'startedAt', 'expiresAt', 'closeRequestedAt']) && (!data.child('coordinateRetentionUntil').exists() || newData.child('coordinateRetentionUntil').val() === data.child('coordinateRetentionUntil').val())",
           "ownerId": {
-            ".validate": "newData.isString() && newData.val().length >= 1 && newData.val().length <= 128 && (!data.exists() ? newData.val() === auth.uid : newData.val() === data.val())"
+            ".validate": "newData.isString() && data.exists() && newData.val() === data.val()"
           },
           "deviceId": {
-            ".validate": "newData.isString() && newData.val().length >= 1 && newData.val().length <= 64 && (!data.exists() || newData.val() === data.val())"
+            ".validate": "newData.isString() && data.exists() && newData.val() === data.val()"
           },
           "status": {
-            ".validate": "newData.isString() && (!data.exists() ? newData.val() === 'ACTIVE' : ((data.val() === 'ACTIVE' && (newData.val() === 'ACTIVE' || newData.val() === 'CLOSING' || newData.val() === 'CLOSED')) || (data.val() === 'CLOSING' && newData.val() === 'CLOSED')))"
+            ".validate": "newData.isString() && data.val() === 'ACTIVE' && newData.val() === 'CLOSING'"
           },
           "startedAt": {
-            ".validate": "newData.isNumber() && newData.val() > 0 && (!data.exists() || newData.val() === data.val())"
+            ".validate": "newData.isNumber() && data.exists() && newData.val() === data.val()"
           },
           "expiresAt": {
-            ".validate": "newData.isNumber() && newData.val() > newData.parent().child('startedAt').val() && newData.val() <= newData.parent().child('startedAt').val() + 3600000 && (!data.exists() ? newData.val() > now : newData.val() === data.val())"
+            ".validate": "newData.isNumber() && data.exists() && newData.val() === data.val()"
+          },
+          "closeRequestedAt": {
+            ".validate": "newData.isNumber() && !data.exists() && newData.val() === now && newData.parent().child('status').val() === 'CLOSING'"
           },
           "endedAt": {
-            ".validate": "newData.isNumber() && newData.val() >= newData.parent().child('startedAt').val() && newData.parent().child('status').val() === 'CLOSED' && (!data.exists() || newData.val() === data.val())"
+            ".validate": false
           },
-          "retentionUntil": {
-            ".validate": "newData.isNumber() && newData.val() > newData.parent().child('startedAt').val() && newData.val() <= newData.parent().child('expiresAt').val() + 345600000 && (!data.exists() || newData.val() === data.val())"
+          "coordinateRetentionUntil": {
+            ".validate": "newData.isNumber() && data.exists() && newData.val() === data.val()"
           },
           "$other": {
             ".validate": false
           }
+        },
+        "serviceStatus": {
+          ".read": "auth != null && (root.child('trackingSessions/' + $emergencyId + '/meta/ownerId').val() === auth.uid || (root.child('trackingSessions/' + $emergencyId + '/meta/status').val() === 'ACTIVE' && root.child('trackingSessions/' + $emergencyId + '/meta/expiresAt').val() > now && ((auth.token.role === 'tracking_contact' && auth.token.emergencyId === $emergencyId && root.child('trackingSessions/' + $emergencyId + '/tokenControl/activeTokenId').isString() && root.child('trackingSessions/' + $emergencyId + '/tokenControl/activeTokenId').val() === auth.token.tokenId) || root.child('trackingSessions/' + $emergencyId + '/authorizedContacts/' + auth.uid).val() === true)))",
+          ".write": false
         },
         "tokenControl": {
           ".read": false,
@@ -56,15 +63,15 @@
             ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 100 && newData.val() % 1 === 0"
           },
           "lastUpdatedAt": {
-            ".validate": "newData.isNumber() && newData.val() > 0"
+            ".validate": "newData.isNumber() && newData.val() >= root.child('trackingSessions/' + $emergencyId + '/meta/startedAt').val() && newData.val() <= now + 60000 && (!data.exists() || newData.val() >= data.val())"
           },
           "$other": {
             ".validate": false
           }
         },
         "current": {
-          ".read": "auth != null && (root.child('trackingSessions/' + $emergencyId + '/meta/ownerId').val() === auth.uid || (root.child('trackingSessions/' + $emergencyId + '/meta/status').val() === 'ACTIVE' && root.child('trackingSessions/' + $emergencyId + '/meta/expiresAt').val() > now && ((auth.token.role === 'tracking_contact' && auth.token.emergencyId === $emergencyId && root.child('trackingSessions/' + $emergencyId + '/tokenControl/activeTokenId').isString() && root.child('trackingSessions/' + $emergencyId + '/tokenControl/activeTokenId').val() === auth.token.tokenId) || root.child('trackingSessions/' + $emergencyId + '/authorizedContacts/' + auth.uid).val() === true)))",
-          ".write": "auth != null && newData.exists() && root.child('trackingSessions/' + $emergencyId + '/meta/ownerId').val() === auth.uid && root.child('trackingSessions/' + $emergencyId + '/meta/status').val() === 'ACTIVE' && root.child('trackingSessions/' + $emergencyId + '/meta/expiresAt').val() > now",
+          ".read": "auth != null && ((root.child('trackingSessions/' + $emergencyId + '/meta/ownerId').val() === auth.uid && (!root.child('trackingSessions/' + $emergencyId + '/meta/coordinateRetentionUntil').exists() || root.child('trackingSessions/' + $emergencyId + '/meta/coordinateRetentionUntil').val() > now)) || (root.child('trackingSessions/' + $emergencyId + '/meta/status').val() === 'ACTIVE' && root.child('trackingSessions/' + $emergencyId + '/meta/expiresAt').val() > now && ((auth.token.role === 'tracking_contact' && auth.token.emergencyId === $emergencyId && root.child('trackingSessions/' + $emergencyId + '/tokenControl/activeTokenId').isString() && root.child('trackingSessions/' + $emergencyId + '/tokenControl/activeTokenId').val() === auth.token.tokenId) || root.child('trackingSessions/' + $emergencyId + '/authorizedContacts/' + auth.uid).val() === true)))",
+          ".write": "auth != null && root.child('trackingSessions/' + $emergencyId + '/meta/ownerId').val() === auth.uid && ((newData.exists() && root.child('trackingSessions/' + $emergencyId + '/meta/status').val() === 'ACTIVE' && root.child('trackingSessions/' + $emergencyId + '/meta/expiresAt').val() > now) || (data.exists() && !newData.exists() && (root.child('trackingSessions/' + $emergencyId + '/meta/status').val() === 'CLOSED' || root.child('trackingSessions/' + $emergencyId + '/meta/status').val() === 'EXPIRED') && root.child('trackingSessions/' + $emergencyId + '/meta/coordinateRetentionUntil').isNumber() && root.child('trackingSessions/' + $emergencyId + '/meta/coordinateRetentionUntil').val() <= now))",
           ".validate": "newData.hasChildren(['deviceId', 'latitude', 'longitude', 'fixType', 'receivedAt', 'sequence']) && (!data.exists() || newData.child('sequence').val() > data.child('sequence').val())",
           "deviceId": {
             ".validate": "newData.isString() && newData.val() === root.child('trackingSessions/' + $emergencyId + '/meta/deviceId').val()"
@@ -88,10 +95,10 @@
             ".validate": "newData.isString() && (newData.val() === '2D' || newData.val() === '3D' || newData.val() === 'DGPS' || newData.val() === 'RTK')"
           },
           "capturedAtUtc": {
-            ".validate": "newData.isNumber() && newData.val() > 0"
+            ".validate": "newData.isNumber() && newData.val() > 0 && newData.val() <= now + 60000"
           },
           "receivedAt": {
-            ".validate": "newData.isNumber() && newData.val() > 0"
+            ".validate": "newData.isNumber() && newData.val() >= root.child('trackingSessions/' + $emergencyId + '/meta/startedAt').val() && newData.val() <= now + 60000"
           },
           "sequence": {
             ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() % 1 === 0"
@@ -101,11 +108,11 @@
           }
         },
         "samples": {
-          ".read": "auth != null && (root.child('trackingSessions/' + $emergencyId + '/meta/ownerId').val() === auth.uid || (root.child('trackingSessions/' + $emergencyId + '/meta/status').val() === 'ACTIVE' && root.child('trackingSessions/' + $emergencyId + '/meta/expiresAt').val() > now && ((auth.token.role === 'tracking_contact' && auth.token.emergencyId === $emergencyId && root.child('trackingSessions/' + $emergencyId + '/tokenControl/activeTokenId').isString() && root.child('trackingSessions/' + $emergencyId + '/tokenControl/activeTokenId').val() === auth.token.tokenId) || root.child('trackingSessions/' + $emergencyId + '/authorizedContacts/' + auth.uid).val() === true)))",
-          ".write": false,
+          ".read": "auth != null && ((root.child('trackingSessions/' + $emergencyId + '/meta/ownerId').val() === auth.uid && (!root.child('trackingSessions/' + $emergencyId + '/meta/coordinateRetentionUntil').exists() || root.child('trackingSessions/' + $emergencyId + '/meta/coordinateRetentionUntil').val() > now)) || (root.child('trackingSessions/' + $emergencyId + '/meta/status').val() === 'ACTIVE' && root.child('trackingSessions/' + $emergencyId + '/meta/expiresAt').val() > now && ((auth.token.role === 'tracking_contact' && auth.token.emergencyId === $emergencyId && root.child('trackingSessions/' + $emergencyId + '/tokenControl/activeTokenId').isString() && root.child('trackingSessions/' + $emergencyId + '/tokenControl/activeTokenId').val() === auth.token.tokenId) || root.child('trackingSessions/' + $emergencyId + '/authorizedContacts/' + auth.uid).val() === true)))",
+          ".write": "auth != null && data.exists() && !newData.exists() && root.child('trackingSessions/' + $emergencyId + '/meta/ownerId').val() === auth.uid && (root.child('trackingSessions/' + $emergencyId + '/meta/status').val() === 'CLOSED' || root.child('trackingSessions/' + $emergencyId + '/meta/status').val() === 'EXPIRED') && root.child('trackingSessions/' + $emergencyId + '/meta/coordinateRetentionUntil').isNumber() && root.child('trackingSessions/' + $emergencyId + '/meta/coordinateRetentionUntil').val() <= now",
           "$sequence": {
             ".write": "auth != null && !data.exists() && newData.exists() && root.child('trackingSessions/' + $emergencyId + '/meta/ownerId').val() === auth.uid && root.child('trackingSessions/' + $emergencyId + '/meta/status').val() === 'ACTIVE' && root.child('trackingSessions/' + $emergencyId + '/meta/expiresAt').val() > now",
-            ".validate": "newData.hasChildren(['deviceId', 'latitude', 'longitude', 'fixType', 'receivedAt', 'sequence']) && (newData.child('sequence').val() + '') === $sequence && (!root.child('trackingSessions/' + $emergencyId + '/current/sequence').exists() || newData.child('sequence').val() >= root.child('trackingSessions/' + $emergencyId + '/current/sequence').val())",
+            ".validate": "newData.hasChildren(['deviceId', 'latitude', 'longitude', 'fixType', 'receivedAt', 'sequence']) && (newData.child('sequence').val() + '') === $sequence && newData.parent().parent().child('current/sequence').val() === newData.child('sequence').val() && newData.parent().parent().child('current/deviceId').val() === newData.child('deviceId').val() && newData.parent().parent().child('current/latitude').val() === newData.child('latitude').val() && newData.parent().parent().child('current/longitude').val() === newData.child('longitude').val() && newData.parent().parent().child('current/fixType').val() === newData.child('fixType').val() && newData.parent().parent().child('current/receivedAt').val() === newData.child('receivedAt').val()",
             "deviceId": {
               ".validate": "newData.isString() && newData.val() === root.child('trackingSessions/' + $emergencyId + '/meta/deviceId').val()"
             },
@@ -128,10 +135,10 @@
               ".validate": "newData.isString() && (newData.val() === '2D' || newData.val() === '3D' || newData.val() === 'DGPS' || newData.val() === 'RTK')"
             },
             "capturedAtUtc": {
-              ".validate": "newData.isNumber() && newData.val() > 0"
+              ".validate": "newData.isNumber() && newData.val() > 0 && newData.val() <= now + 60000"
             },
             "receivedAt": {
-              ".validate": "newData.isNumber() && newData.val() > 0"
+              ".validate": "newData.isNumber() && newData.val() >= root.child('trackingSessions/' + $emergencyId + '/meta/startedAt').val() && newData.val() <= now + 60000"
             },
             "sequence": {
               ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() % 1 === 0"

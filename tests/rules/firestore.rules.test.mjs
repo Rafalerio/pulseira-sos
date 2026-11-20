@@ -15,6 +15,7 @@ import {
   getDoc,
   getDocs,
   query,
+  serverTimestamp,
   setDoc,
   updateDoc,
   where,
@@ -28,8 +29,7 @@ const USER_B = 'user-b-test';
 const EMAIL_A = 'user-a@example.test';
 const EMAIL_B = 'user-b@example.test';
 
-const nowMs = Date.now();
-const ts = (offsetMs = 0) => Timestamp.fromMillis(nowMs + offsetMs);
+const ts = (offsetMs = 0) => Timestamp.fromMillis(Date.now() + offsetMs);
 
 function makeUserDoc(uid, email, overrides = {}) {
   return {
@@ -38,9 +38,23 @@ function makeUserDoc(uid, email, overrides = {}) {
     email,
     consentAcceptedAt: ts(-60_000),
     consentVersion: 'v1.1',
-    retentionHours: 96,
+    coordinateRetentionHours: 96,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+    ...overrides,
+  };
+}
+
+function makeSeededUserDoc(uid, email, overrides = {}) {
+  return {
+    uid,
+    displayName: `Usuário ${uid}`,
+    email,
+    consentAcceptedAt: ts(-60_000),
+    consentVersion: 'v1.1',
+    coordinateRetentionHours: 96,
     createdAt: ts(-60_000),
-    updatedAt: ts(0),
+    updatedAt: ts(-10_000),
     ...overrides,
   };
 }
@@ -54,8 +68,23 @@ function makeContactDoc(ownerId, contactId, overrides = {}) {
     isVerified: false,
     notificationOptIn: true,
     isPrimary: true,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+    ...overrides,
+  };
+}
+
+function makeSeededContactDoc(ownerId, contactId, overrides = {}) {
+  return {
+    contactId,
+    ownerId,
+    name: 'Contato de Segurança Fictício',
+    phoneE164: '+5511999990001',
+    isVerified: false,
+    notificationOptIn: true,
+    isPrimary: true,
     createdAt: ts(-30_000),
-    updatedAt: ts(0),
+    updatedAt: ts(-10_000),
     ...overrides,
   };
 }
@@ -70,8 +99,24 @@ function makeDeviceDoc(ownerId, deviceId, overrides = {}) {
     lastGnssFixState: 'FIX_3D',
     connectionState: 'CONNECTED',
     isPrimary: true,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+    ...overrides,
+  };
+}
+
+function makeSeededDeviceDoc(ownerId, deviceId, overrides = {}) {
+  return {
+    deviceId,
+    ownerId,
+    displayName: 'Pulseira SOS Protótipo',
+    firmwareVersion: '0.1.0-test',
+    lastKnownBattery: 85,
+    lastGnssFixState: 'FIX_3D',
+    connectionState: 'CONNECTED',
+    isPrimary: true,
     createdAt: ts(-30_000),
-    updatedAt: ts(0),
+    updatedAt: ts(-10_000),
     ...overrides,
   };
 }
@@ -88,12 +133,29 @@ function makeSosEventDoc(ownerId, deviceId, eventId, overrides = {}) {
     lastLocationSequence: 10,
     receivedAt: ts(-10_000),
     processingState: 'TRIGGER_RECEIVED',
+    createdAt: serverTimestamp(),
+    ...overrides,
+  };
+}
+
+function makeSeededSosEventDoc(ownerId, deviceId, eventId, overrides = {}) {
+  return {
+    eventId,
+    ownerId,
+    deviceId,
+    deviceSequence: 1,
+    protocolVersion: 1,
+    batteryPercentage: 84,
+    gnssFixValid: true,
+    lastLocationSequence: 10,
+    receivedAt: ts(-10_000),
+    processingState: 'TRIGGER_RECEIVED',
     createdAt: ts(-10_000),
     ...overrides,
   };
 }
 
-function makeSessionDoc(ownerId, emergencyId, eventId, deviceId, contactId, overrides = {}) {
+function makeSeededSessionDoc(ownerId, emergencyId, eventId, deviceId, contactId, overrides = {}) {
   return {
     emergencyId,
     ownerId,
@@ -105,14 +167,14 @@ function makeSessionDoc(ownerId, emergencyId, eventId, deviceId, contactId, over
     alertState: 'ALERT_PENDING',
     startedAt: ts(-5_000),
     expiresAt: ts(55 * 60_000),
-    updatedAt: ts(0),
+    updatedAt: ts(-5_000),
     ...overrides,
   };
 }
 
 let testEnv;
 
-describe('Cloud Firestore Security Rules — Pulseira SOS', () => {
+describe('Cloud Firestore Security Rules — Pulseira SOS (Etapa 01.1)', () => {
   before(async () => {
     const [host, portStr] = (process.env.FIRESTORE_EMULATOR_HOST || '127.0.0.1:8088').split(':');
     testEnv = await initializeTestEnvironment({
@@ -133,22 +195,22 @@ describe('Cloud Firestore Security Rules — Pulseira SOS', () => {
     await testEnv.cleanup();
   });
 
-  async function seedUserAEntities() {
+  async function seedUserAEntities(sessionOverrides = {}) {
     await testEnv.withSecurityRulesDisabled(async (ctx) => {
       const db = ctx.firestore();
-      await setDoc(doc(db, 'users', USER_A), makeUserDoc(USER_A, EMAIL_A));
+      await setDoc(doc(db, 'users', USER_A), makeSeededUserDoc(USER_A, EMAIL_A));
       await setDoc(
         doc(db, 'users', USER_A, 'contacts', 'contact-a1'),
-        makeContactDoc(USER_A, 'contact-a1'),
+        makeSeededContactDoc(USER_A, 'contact-a1'),
       );
-      await setDoc(doc(db, 'devices', 'WRIST-A1'), makeDeviceDoc(USER_A, 'WRIST-A1'));
+      await setDoc(doc(db, 'devices', 'WRIST-A1'), makeSeededDeviceDoc(USER_A, 'WRIST-A1'));
       await setDoc(
         doc(db, 'sosEvents', 'evt-a1'),
-        makeSosEventDoc(USER_A, 'WRIST-A1', 'evt-a1'),
+        makeSeededSosEventDoc(USER_A, 'WRIST-A1', 'evt-a1'),
       );
       await setDoc(
         doc(db, 'emergencySessions', 'em-a1'),
-        makeSessionDoc(USER_A, 'em-a1', 'evt-a1', 'WRIST-A1', 'contact-a1'),
+        makeSeededSessionDoc(USER_A, 'em-a1', 'evt-a1', 'WRIST-A1', 'contact-a1', sessionOverrides),
       );
       await setDoc(doc(db, 'trackingTokens', 'a'.repeat(64)), {
         tokenHash: 'a'.repeat(64),
@@ -163,7 +225,7 @@ describe('Cloud Firestore Security Rules — Pulseira SOS', () => {
   }
 
   describe('1. Acesso negado a usuários não autenticados', () => {
-    it('nega leitura e escrita em todas as coleções para usuário anônimo/não autenticado', async () => {
+    it('nega leitura e escrita em todas as coleções para usuário não autenticado', async () => {
       await seedUserAEntities();
       const unauthDb = testEnv.unauthenticatedContext().firestore();
 
@@ -187,14 +249,12 @@ describe('Cloud Firestore Security Rules — Pulseira SOS', () => {
         .authenticatedContext(USER_B, { email: EMAIL_B, email_verified: true })
         .firestore();
 
-      // Leituras diretas negadas
       await assertFails(getDoc(doc(dbB, 'users', USER_A)));
       await assertFails(getDoc(doc(dbB, 'users', USER_A, 'contacts', 'contact-a1')));
       await assertFails(getDoc(doc(dbB, 'devices', 'WRIST-A1')));
       await assertFails(getDoc(doc(dbB, 'sosEvents', 'evt-a1')));
       await assertFails(getDoc(doc(dbB, 'emergencySessions', 'em-a1')));
 
-      // Consultas buscando ownerId de A negadas
       await assertFails(
         getDocs(query(collection(dbB, 'devices'), where('ownerId', '==', USER_A))),
       );
@@ -202,23 +262,26 @@ describe('Cloud Firestore Security Rules — Pulseira SOS', () => {
         getDocs(query(collection(dbB, 'emergencySessions'), where('ownerId', '==', USER_A))),
       );
 
-      // Modificações e exclusões negadas
-      await assertFails(updateDoc(doc(dbB, 'users', USER_A), { displayName: 'Invadido' }));
+      await assertFails(
+        updateDoc(doc(dbB, 'users', USER_A), { displayName: 'Invadido', updatedAt: serverTimestamp() }),
+      );
       await assertFails(deleteDoc(doc(dbB, 'users', USER_A, 'contacts', 'contact-a1')));
-      await assertFails(updateDoc(doc(dbB, 'devices', 'WRIST-A1'), { displayName: 'Invadida' }));
+      await assertFails(
+        updateDoc(doc(dbB, 'devices', 'WRIST-A1'), { displayName: 'Invadida', updatedAt: serverTimestamp() }),
+      );
       await assertFails(deleteDoc(doc(dbB, 'devices', 'WRIST-A1')));
       await assertFails(
         updateDoc(doc(dbB, 'emergencySessions', 'em-a1'), {
-          sessionState: 'CLOSED',
-          endedAt: ts(1_000),
-          updatedAt: ts(1_000),
+          sessionState: 'CLOSING',
+          closeRequestedAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
         }),
       );
     });
   });
 
-  describe('3. Acesso autorizado aos próprios dados e bloqueio de campos/coleções privilegiadas', () => {
-    it('permite que Usuário A gerencie somente seus próprios dados válidos', async () => {
+  describe('3. Acesso autorizado aos próprios dados e bloqueio da fronteira de confiança', () => {
+    it('permite ao Usuário A gerenciar apenas dados autorizados e ler/atualizar telemetria de sessão criada pelo backend', async () => {
       const dbA = testEnv
         .authenticatedContext(USER_A, { email: EMAIL_A, email_verified: true })
         .firestore();
@@ -231,14 +294,20 @@ describe('Cloud Firestore Security Rules — Pulseira SOS', () => {
       await assertSucceeds(
         setDoc(doc(dbA, 'sosEvents', 'evt-a1'), makeSosEventDoc(USER_A, 'WRIST-A1', 'evt-a1')),
       );
+
+      // Transição local permitida em sosEvents (TRIGGER_RECEIVED -> LOCAL_EVENT_SAVED)
       await assertSucceeds(
-        setDoc(
-          doc(dbA, 'emergencySessions', 'em-a1'),
-          makeSessionDoc(USER_A, 'em-a1', 'evt-a1', 'WRIST-A1', 'contact-a1'),
-        ),
+        updateDoc(doc(dbA, 'sosEvents', 'evt-a1'), { processingState: 'LOCAL_EVENT_SAVED' }),
       );
 
-      // Leitura e queries filtradas por ownerId do próprio usuário funcionam
+      // Backend confiável (simulado no emulador) cria a sessão SOS
+      await testEnv.withSecurityRulesDisabled(async (ctx) => {
+        await setDoc(
+          doc(ctx.firestore(), 'emergencySessions', 'em-a1'),
+          makeSeededSessionDoc(USER_A, 'em-a1', 'evt-a1', 'WRIST-A1', 'contact-a1'),
+        );
+      });
+
       const ownDevices = await assertSucceeds(
         getDocs(query(collection(dbA, 'devices'), where('ownerId', '==', USER_A))),
       );
@@ -249,26 +318,78 @@ describe('Cloud Firestore Security Rules — Pulseira SOS', () => {
       );
       assert.equal(ownSessions.size, 1);
 
+      // Atualização legítima de telemetria GNSS não-privilegiada na sessão ativa
+      await assertSucceeds(
+        updateDoc(doc(dbA, 'emergencySessions', 'em-a1'), {
+          gnssState: 'VALID',
+          lastGnssSequence: 11,
+          lastGnssFixState: 'FIX_3D',
+          updatedAt: serverTimestamp(),
+        }),
+      );
+
       // Atualização legítima do dispositivo e contato
       await assertSucceeds(
         updateDoc(doc(dbA, 'devices', 'WRIST-A1'), {
           lastKnownBattery: 79,
-          updatedAt: ts(2_000),
+          updatedAt: serverTimestamp(),
         }),
       );
       await assertSucceeds(
         updateDoc(doc(dbA, 'users', USER_A, 'contacts', 'contact-a1'), {
           notificationOptIn: false,
-          updatedAt: ts(2_000),
+          updatedAt: serverTimestamp(),
         }),
       );
     });
 
-    it('impede usuário comum de criar, ler ou revogar trackingTokens e de adulterar isVerified/alertState', async () => {
+    it('bloqueia criação fraudulenta de sessões, forjamento de SESSION_CREATED/emergencyId, tokens, isVerified e alertState', async () => {
       await seedUserAEntities();
       const dbA = testEnv
         .authenticatedContext(USER_A, { email: EMAIL_A, email_verified: true })
         .firestore();
+
+      // Cliente NÃO pode criar emergencySessions diretamente (evita fraude e duplicação por eventId)
+      await assertFails(
+        setDoc(
+          doc(dbA, 'emergencySessions', 'em-fraudulent'),
+          makeSeededSessionDoc(USER_A, 'em-fraudulent', 'evt-a1', 'WRIST-A1', 'contact-a1', {
+            updatedAt: serverTimestamp(),
+          }),
+        ),
+      );
+
+      // Cliente NÃO pode criar sosEvent já em SESSION_CREATED ou com emergencyId
+      await assertFails(
+        setDoc(
+          doc(dbA, 'sosEvents', 'evt-forged-1'),
+          makeSosEventDoc(USER_A, 'WRIST-A1', 'evt-forged-1', {
+            processingState: 'SESSION_CREATED',
+          }),
+        ),
+      );
+      await assertFails(
+        setDoc(
+          doc(dbA, 'sosEvents', 'evt-forged-2'),
+          makeSosEventDoc(USER_A, 'WRIST-A1', 'evt-forged-2', {
+            emergencyId: 'em-fake',
+          }),
+        ),
+      );
+
+      // Cliente NÃO pode transitar sosEvent existente para SESSION_CREATED nem adulterar campos imutáveis
+      await assertFails(
+        updateDoc(doc(dbA, 'sosEvents', 'evt-a1'), {
+          processingState: 'SESSION_CREATED',
+          emergencyId: 'em-a1',
+        }),
+      );
+      await assertFails(
+        updateDoc(doc(dbA, 'sosEvents', 'evt-a1'), {
+          processingState: 'LOCAL_EVENT_SAVED',
+          gnssFixValid: false,
+        }),
+      );
 
       // trackingTokens completamente inacessível a clientes
       await assertFails(getDoc(doc(dbA, 'trackingTokens', 'a'.repeat(64))));
@@ -298,7 +419,7 @@ describe('Cloud Firestore Security Rules — Pulseira SOS', () => {
       await assertFails(
         updateDoc(doc(dbA, 'users', USER_A, 'contacts', 'contact-a1'), {
           isVerified: true,
-          updatedAt: ts(2_000),
+          updatedAt: serverTimestamp(),
         }),
       );
 
@@ -306,22 +427,18 @@ describe('Cloud Firestore Security Rules — Pulseira SOS', () => {
       await assertFails(
         updateDoc(doc(dbA, 'emergencySessions', 'em-a1'), {
           alertState: 'ALERT_DELIVERED',
-          updatedAt: ts(2_000),
+          updatedAt: serverTimestamp(),
         }),
       );
     });
   });
 
-  describe('4. Proteção de propriedade de dispositivos e rejeição de ownerId forjado', () => {
-    it('impede alteração de ownerId de dispositivo, criação com ownerId de terceiro e uso de dispositivo alheio', async () => {
+  describe('4. Proteção de propriedade, timestamps e integridade de esquema', () => {
+    it('impede alteração de ownerId, spoofing de dispositivo, timestamps forjados, schema pollution e retenção > 96h', async () => {
       await seedUserAEntities();
       await testEnv.withSecurityRulesDisabled(async (ctx) => {
         const db = ctx.firestore();
-        await setDoc(doc(db, 'users', USER_B), makeUserDoc(USER_B, EMAIL_B));
-        await setDoc(
-          doc(db, 'users', USER_B, 'contacts', 'contact-b1'),
-          makeContactDoc(USER_B, 'contact-b1'),
-        );
+        await setDoc(doc(db, 'users', USER_B), makeSeededUserDoc(USER_B, EMAIL_B));
       });
 
       const dbA = testEnv
@@ -335,7 +452,7 @@ describe('Cloud Firestore Security Rules — Pulseira SOS', () => {
       await assertFails(
         updateDoc(doc(dbA, 'devices', 'WRIST-A1'), {
           ownerId: USER_B,
-          updatedAt: ts(3_000),
+          updatedAt: serverTimestamp(),
         }),
       );
 
@@ -349,60 +466,100 @@ describe('Cloud Firestore Security Rules — Pulseira SOS', () => {
         setDoc(doc(dbB, 'sosEvents', 'evt-hijack'), makeSosEventDoc(USER_B, 'WRIST-A1', 'evt-hijack')),
       );
 
-      // Usuário A não consegue forjar campo extra (schema pollution) nem retentionHours > 96
+      // Rejeita falsificação de relógio (updatedAt no futuro ou fora de serverTimestamp)
+      await assertFails(
+        updateDoc(doc(dbA, 'users', USER_A), {
+          displayName: 'Clock Spoof',
+          updatedAt: ts(365 * 24 * 60 * 60_000),
+        }),
+      );
+
+      // Rejeita schema pollution e coordinateRetentionHours > 96
       await assertFails(
         updateDoc(doc(dbA, 'users', USER_A), {
           role: 'admin',
-          updatedAt: ts(3_000),
+          updatedAt: serverTimestamp(),
         }),
       );
       await assertFails(
         updateDoc(doc(dbA, 'users', USER_A), {
-          retentionHours: 120,
-          updatedAt: ts(3_000),
+          coordinateRetentionHours: 120,
+          updatedAt: serverTimestamp(),
         }),
       );
     });
   });
 
-  describe('5. Encerramento de sessão e integridade da máquina de estados no Firestore', () => {
-    it('permite encerramento legítimo pelo proprietário e bloqueia qualquer reabertura ou edição posterior', async () => {
+  describe('5. Solicitação de encerramento (CLOSING) vs. encerramento definitivo (CLOSED/EXPIRED)', () => {
+    it('impede cliente de definir CLOSED/EXPIRED/endedAt diretamente, permite solicitar CLOSING e bloqueia qualquer alteração posterior', async () => {
       await seedUserAEntities();
       const dbA = testEnv
         .authenticatedContext(USER_A, { email: EMAIL_A, email_verified: true })
         .firestore();
 
-      // Encerramento exige endedAt quando sessionState == CLOSED
+      // Cliente NÃO pode fazer encerramento definitivo (CLOSED ou EXPIRED) diretamente
       await assertFails(
         updateDoc(doc(dbA, 'emergencySessions', 'em-a1'), {
           sessionState: 'CLOSED',
-          updatedAt: ts(4_000),
+          endedAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        }),
+      );
+      await assertFails(
+        updateDoc(doc(dbA, 'emergencySessions', 'em-a1'), {
+          sessionState: 'EXPIRED',
+          updatedAt: serverTimestamp(),
         }),
       );
 
-      // Encerramento válido com endedAt
+      // Cliente PODE solicitar encerramento via CLOSING + closeRequestedAt
       await assertSucceeds(
         updateDoc(doc(dbA, 'emergencySessions', 'em-a1'), {
-          sessionState: 'CLOSED',
-          endedAt: ts(4_000),
-          updatedAt: ts(4_000),
+          sessionState: 'CLOSING',
+          closeRequestedAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
         }),
       );
 
-      // Após CLOSED, não pode reabrir nem atualizar sequência ou estado
+      // Após CLOSING, cliente NÃO pode reabrir, atualizar telemetria, fechar definitivamente nem excluir
       await assertFails(
         updateDoc(doc(dbA, 'emergencySessions', 'em-a1'), {
           sessionState: 'ACTIVE',
-          updatedAt: ts(5_000),
+          updatedAt: serverTimestamp(),
         }),
       );
       await assertFails(
         updateDoc(doc(dbA, 'emergencySessions', 'em-a1'), {
           lastGnssSequence: 99,
-          updatedAt: ts(5_000),
+          updatedAt: serverTimestamp(),
         }),
       );
       await assertFails(deleteDoc(doc(dbA, 'emergencySessions', 'em-a1')));
+    });
+
+    it('bloqueia atualizações do cliente quando a sessão já está expirada (expiresAt <= request.time)', async () => {
+      await seedUserAEntities({
+        startedAt: ts(-2 * 60 * 60_000),
+        expiresAt: ts(-60 * 60_000),
+      });
+      const dbA = testEnv
+        .authenticatedContext(USER_A, { email: EMAIL_A, email_verified: true })
+        .firestore();
+
+      await assertFails(
+        updateDoc(doc(dbA, 'emergencySessions', 'em-a1'), {
+          gnssState: 'VALID',
+          lastGnssSequence: 5,
+          updatedAt: serverTimestamp(),
+        }),
+      );
+      await assertFails(
+        updateDoc(doc(dbA, 'emergencySessions', 'em-a1'), {
+          sessionState: 'CLOSING',
+          closeRequestedAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        }),
+      );
     });
   });
 });

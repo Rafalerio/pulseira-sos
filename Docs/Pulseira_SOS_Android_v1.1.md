@@ -961,7 +961,7 @@ O aplicativo trata dados cadastrais, telefone, identificador do dispositivo e ge
 
 ### 12.2. Retenção
 
-Política proposta para o protótipo: excluir histórico de coordenadas até 24 horas após o encerramento da sessão SOS. Dados cadastrais e logs técnicos seguem política separada. O aplicativo deve evitar manter cópias locais além do necessário para sincronização e auditoria acadêmica.
+Política proposta para o protótipo: excluir histórico de coordenadas até 96 horas após o encerramento da sessão SOS (atualizado por decisão do proprietário na Etapa 01/01.1). Dados cadastrais e logs técnicos seguem política separada. O aplicativo deve evitar manter cópias locais além do necessário para sincronização e auditoria acadêmica.
 
 ### 12.3. Consentimento
 
