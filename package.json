@@ -1,0 +1,16 @@
+{
+  "name": "pulseira-sos-firebase-backend",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Fundação local do backend Firebase (Firestore, Realtime Database, Emulator Suite e testes de segurança) do projeto Pulseira SOS — compatível com Firebase Spark.",
+  "scripts": {
+    "emulators:start": "npx -y firebase-tools@latest emulators:start --project demo-pulseira-sos --only auth,firestore,database,hosting",
+    "test:rules:raw": "node --test tests/rules/firestore.rules.test.mjs tests/rules/database.rules.test.mjs",
+    "test:rules": "npx -y firebase-tools@latest emulators:exec --project demo-pulseira-sos --only auth,firestore,database \"npm run test:rules:raw\""
+  },
+  "devDependencies": {
+    "@firebase/rules-unit-testing": "^5.0.0",
+    "firebase": "^12.0.0"
+  }
+}

@@ -1,0 +1,28 @@
+# Dependências Node.js
+node_modules/
+
+# Logs e caches locais do Firebase CLI / Emulator Suite
+.firebase/
+firebase-debug.log*
+firestore-debug.log*
+database-debug.log*
+ui-debug.log*
+pubsub-debug.log*
+emulator-data/
+
+# Variáveis de ambiente e segredos (nunca versionar)
+.env
+.env.*
+!.env.example
+google-services.json
+GoogleService-Info.plist
+serviceAccountKey*.json
+*firebase-adminsdk*.json
+*.pem
+*.p12
+*.jks
+*.keystore
+
+# Arquivos temporários de SO / IDE
+.DS_Store
+Thumbs.db

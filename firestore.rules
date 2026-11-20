@@ -1,0 +1,459 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Assumed Data Model — Pulseira SOS (Etapa 01 — Firebase Spark)
+    // ===============================================================
+    //
+    // Referência: Docs/Pulseira_SOS_Android_v1.1.md + Decisões do Proprietário
+    //   - Plano alvo: 100% compatível com Firebase Spark (sem Cloud Functions)
+    //   - Retenção máxima de histórico de coordenadas: até 96 horas
+    //   - Amostras GNSS contínuas ficam EXCLUSIVAMENTE no Realtime Database
+    //     (não duplicar coordenadas no Firestore).
+    //
+    // Collection: users
+    // Document ID: {userId} (deve coincidir com request.auth.uid)
+    // Fields:
+    //   - uid: string (required, immutable, == userId == request.auth.uid, 1..128)
+    //   - displayName: string (required, 1..100)
+    //   - email: string (required, valid email, 3..254; coincide com token.email se presente)
+    //   - consentAcceptedAt: timestamp (optional)
+    //   - consentVersion: string (optional, 1..32)
+    //   - retentionHours: int (optional, 1..96 — padrão proposto: 96h)
+    //   - createdAt: timestamp (required, immutable)
+    //   - updatedAt: timestamp (required, >= createdAt)
+    //
+    // Subcollection: users/{userId}/contacts
+    // Document ID: {contactId}
+    // Fields:
+    //   - contactId: string (required, immutable, == docId, 1..64)
+    //   - ownerId: string (required, immutable, == userId == request.auth.uid)
+    //   - name: string (required, 1..100)
+    //   - phoneE164: string (required, E.164 ^\+[1-9]\d{7,14}$, 9..16)
+    //   - isVerified: bool (required, false no create, immutable para clientes)
+    //   - notificationOptIn: bool (required)
+    //   - isPrimary: bool (required)
+    //   - createdAt: timestamp (required, immutable)
+    //   - updatedAt: timestamp (required, >= createdAt)
+    //
+    // Collection: devices
+    // Document ID: {deviceId} (identificador lógico único da pulseira, ex.: WRIST-001)
+    // Fields:
+    //   - deviceId: string (required, immutable, == docId, 1..64)
+    //   - ownerId: string (required, immutable, == request.auth.uid)
+    //   - displayName: string (required, 1..80)
+    //   - associationId: string (optional, 1..128)
+    //   - firmwareVersion: string (optional, 1..32)
+    //   - lastKnownBattery: int (optional, 0..100)
+    //   - lastGnssFixState: string (optional, enum: UNKNOWN|NO_FIX|FIX_2D|FIX_3D|STALE)
+    //   - lastGnssSampleReceivedAt: timestamp (optional)
+    //   - lastSeenAt: timestamp (optional)
+    //   - connectionState: string (required, enum: DISCONNECTED|CONNECTING|CONNECTED|BONDED)
+    //   - isPrimary: bool (required)
+    //   - createdAt: timestamp (required, immutable)
+    //   - updatedAt: timestamp (required, >= createdAt)
+    //
+    // Collection: sosEvents
+    // Document ID: {eventId} (chave de idempotência do acionamento BLE)
+    // Fields:
+    //   - eventId: string (required, immutable, == docId, 1..64)
+    //   - ownerId: string (required, immutable, == request.auth.uid)
+    //   - deviceId: string (required, immutable, pertence ao ownerId, 1..64)
+    //   - deviceSequence: int (required, immutable, >= 0)
+    //   - protocolVersion: int (required, immutable, 1..100)
+    //   - batteryPercentage: int (optional, 0..100)
+    //   - gnssFixValid: bool (optional)
+    //   - lastLocationSequence: int (optional, 0..2147483647)
+    //   - triggeredAt: timestamp (optional)
+    //   - receivedAt: timestamp (required, immutable)
+    //   - processingState: string (required, enum: TRIGGER_RECEIVED|LOCAL_EVENT_SAVED|SESSION_CREATING|SESSION_CREATED|FAILED)
+    //   - emergencyId: string (optional, 1..64)
+    //   - lastError: string (optional, 0..256)
+    //   - createdAt: timestamp (required, immutable)
+    //
+    // Collection: emergencySessions
+    // Document ID: {emergencyId}
+    // Fields:
+    //   - emergencyId: string (required, immutable, == docId, 1..64)
+    //   - ownerId: string (required, immutable, == request.auth.uid)
+    //   - eventId: string (required, immutable, referencia sosEvents/{eventId} do ownerId, 1..64)
+    //   - deviceId: string (required, immutable, pertence ao ownerId, 1..64)
+    //   - contactId: string (required, immutable, existe em users/{ownerId}/contacts/{contactId}, 1..64)
+    //   - sessionState: string (required, enum: CREATED|ACTIVE|WAITING_GNSS|TRACKING|DEGRADED|CLOSING|CLOSED|EXPIRED|FAILED)
+    //   - gnssState: string (required, enum: WAITING_GNSS|VALID|NO_FIX|DEGRADED|STALE)
+    //   - alertState: string (required, ALERT_PENDING no create, immutable para clientes)
+    //   - lastGnssSequence: int (optional, monotônico >= 0)
+    //   - lastGnssFixState: string (optional, enum: UNKNOWN|NO_FIX|FIX_2D|FIX_3D|STALE)
+    //   - startedAt: timestamp (required, immutable)
+    //   - expiresAt: timestamp (required, immutable, startedAt < expiresAt <= startedAt + 60m)
+    //   - endedAt: timestamp (optional; obrigatório quando sessionState == 'CLOSED')
+    //   - updatedAt: timestamp (required, >= startedAt)
+    //
+    // Collection: trackingTokens
+    // Document ID: {tokenHash} (SHA-256 hex do token aleatório — SEG05)
+    // Acesso: BLOQUEADO para todos os clientes (somente serviço confiável / Admin SDK).
+    //
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function isDocOwner() {
+      return isAuthenticated() && resource != null && resource.data.ownerId == request.auth.uid;
+    }
+
+    function hasRequiredFields(data, fields) {
+      return data.keys().hasAll(fields);
+    }
+
+    function hasOnlyAllowedFields(data, fields) {
+      return data.keys().hasOnly(fields);
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function validString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function validOptionalString(data, field, minLen, maxLen) {
+      return !(field in data) || validString(data[field], minLen, maxLen);
+    }
+
+    function validOptionalInt(data, field, minVal, maxVal) {
+      return !(field in data) || (data[field] is int && data[field] >= minVal && data[field] <= maxVal);
+    }
+
+    function validOptionalBool(data, field) {
+      return !(field in data) || (data[field] is bool);
+    }
+
+    function validOptionalTimestamp(data, field) {
+      return !(field in data) || (data[field] is timestamp);
+    }
+
+    function isValidEmail(email) {
+      return email is string &&
+        email.size() >= 3 &&
+        email.size() <= 254 &&
+        email.matches("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$");
+    }
+
+    function isValidPhoneE164(phone) {
+      return phone is string &&
+        phone.size() >= 9 &&
+        phone.size() <= 16 &&
+        phone.matches("^\\+[1-9]\\d{7,14}$");
+    }
+
+    function isValidGnssFixState(state) {
+      return state is string && state in ['UNKNOWN', 'NO_FIX', 'FIX_2D', 'FIX_3D', 'STALE'];
+    }
+
+    function validOptionalGnssFixState(data, field) {
+      return !(field in data) || isValidGnssFixState(data[field]);
+    }
+
+    function userProfileExists(userId) {
+      return exists(/databases/$(database)/documents/users/$(userId));
+    }
+
+    function ownsDevice(deviceId) {
+      return isAuthenticated() &&
+        exists(/databases/$(database)/documents/devices/$(deviceId)) &&
+        get(/databases/$(database)/documents/devices/$(deviceId)).data.ownerId == request.auth.uid;
+    }
+
+    function ownsContact(userId, contactId) {
+      return isOwner(userId) &&
+        exists(/databases/$(database)/documents/users/$(userId)/contacts/$(contactId));
+    }
+
+    function ownsSosEventForDevice(eventId, deviceId) {
+      return isAuthenticated() &&
+        exists(/databases/$(database)/documents/sosEvents/$(eventId)) &&
+        get(/databases/$(database)/documents/sosEvents/$(eventId)).data.ownerId == request.auth.uid &&
+        get(/databases/$(database)/documents/sosEvents/$(eventId)).data.deviceId == deviceId;
+    }
+
+    // ===============================================================
+    // Domain Validators (aplicados em CREATE e UPDATE)
+    // ===============================================================
+
+    function isValidUser(data, userId) {
+      let allowedFields = [
+        'uid', 'displayName', 'email', 'consentAcceptedAt',
+        'consentVersion', 'retentionHours', 'createdAt', 'updatedAt'
+      ];
+      let requiredFields = ['uid', 'displayName', 'email', 'createdAt', 'updatedAt'];
+
+      return hasOnlyAllowedFields(data, allowedFields) &&
+        hasRequiredFields(data, requiredFields) &&
+        validString(data.uid, 1, 128) &&
+        data.uid == userId &&
+        data.uid == request.auth.uid &&
+        validString(data.displayName, 1, 100) &&
+        isValidEmail(data.email) &&
+        (!('email' in request.auth.token) || data.email == request.auth.token.email) &&
+        validOptionalTimestamp(data, 'consentAcceptedAt') &&
+        validOptionalString(data, 'consentVersion', 1, 32) &&
+        validOptionalInt(data, 'retentionHours', 1, 96) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp &&
+        data.updatedAt >= data.createdAt;
+    }
+
+    function isValidEmergencyContact(data, userId, contactId) {
+      let allowedFields = [
+        'contactId', 'ownerId', 'name', 'phoneE164',
+        'isVerified', 'notificationOptIn', 'isPrimary', 'createdAt', 'updatedAt'
+      ];
+      let requiredFields = [
+        'contactId', 'ownerId', 'name', 'phoneE164',
+        'isVerified', 'notificationOptIn', 'isPrimary', 'createdAt', 'updatedAt'
+      ];
+
+      return hasOnlyAllowedFields(data, allowedFields) &&
+        hasRequiredFields(data, requiredFields) &&
+        validString(data.contactId, 1, 64) &&
+        data.contactId == contactId &&
+        data.ownerId is string &&
+        data.ownerId == userId &&
+        data.ownerId == request.auth.uid &&
+        validString(data.name, 1, 100) &&
+        isValidPhoneE164(data.phoneE164) &&
+        data.isVerified is bool &&
+        data.notificationOptIn is bool &&
+        data.isPrimary is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp &&
+        data.updatedAt >= data.createdAt;
+    }
+
+    function isValidDevice(data, deviceId) {
+      let allowedFields = [
+        'deviceId', 'ownerId', 'displayName', 'associationId', 'firmwareVersion',
+        'lastKnownBattery', 'lastGnssFixState', 'lastGnssSampleReceivedAt',
+        'lastSeenAt', 'connectionState', 'isPrimary', 'createdAt', 'updatedAt'
+      ];
+      let requiredFields = [
+        'deviceId', 'ownerId', 'displayName', 'connectionState',
+        'isPrimary', 'createdAt', 'updatedAt'
+      ];
+
+      return hasOnlyAllowedFields(data, allowedFields) &&
+        hasRequiredFields(data, requiredFields) &&
+        validString(data.deviceId, 1, 64) &&
+        data.deviceId == deviceId &&
+        data.ownerId is string &&
+        data.ownerId == request.auth.uid &&
+        validString(data.displayName, 1, 80) &&
+        validOptionalString(data, 'associationId', 1, 128) &&
+        validOptionalString(data, 'firmwareVersion', 1, 32) &&
+        validOptionalInt(data, 'lastKnownBattery', 0, 100) &&
+        validOptionalGnssFixState(data, 'lastGnssFixState') &&
+        validOptionalTimestamp(data, 'lastGnssSampleReceivedAt') &&
+        validOptionalTimestamp(data, 'lastSeenAt') &&
+        data.connectionState in ['DISCONNECTED', 'CONNECTING', 'CONNECTED', 'BONDED'] &&
+        data.isPrimary is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp &&
+        data.updatedAt >= data.createdAt;
+    }
+
+    function isValidSosEvent(data, eventId) {
+      let allowedFields = [
+        'eventId', 'ownerId', 'deviceId', 'deviceSequence', 'protocolVersion',
+        'batteryPercentage', 'gnssFixValid', 'lastLocationSequence',
+        'triggeredAt', 'receivedAt', 'processingState', 'emergencyId',
+        'lastError', 'createdAt'
+      ];
+      let requiredFields = [
+        'eventId', 'ownerId', 'deviceId', 'deviceSequence',
+        'protocolVersion', 'receivedAt', 'processingState', 'createdAt'
+      ];
+
+      return hasOnlyAllowedFields(data, allowedFields) &&
+        hasRequiredFields(data, requiredFields) &&
+        validString(data.eventId, 1, 64) &&
+        data.eventId == eventId &&
+        data.ownerId is string &&
+        data.ownerId == request.auth.uid &&
+        validString(data.deviceId, 1, 64) &&
+        data.deviceSequence is int &&
+        data.deviceSequence >= 0 &&
+        data.protocolVersion is int &&
+        data.protocolVersion >= 1 &&
+        data.protocolVersion <= 100 &&
+        validOptionalInt(data, 'batteryPercentage', 0, 100) &&
+        validOptionalBool(data, 'gnssFixValid') &&
+        validOptionalInt(data, 'lastLocationSequence', 0, 2147483647) &&
+        validOptionalTimestamp(data, 'triggeredAt') &&
+        data.receivedAt is timestamp &&
+        data.createdAt is timestamp &&
+        data.processingState in [
+          'TRIGGER_RECEIVED', 'LOCAL_EVENT_SAVED',
+          'SESSION_CREATING', 'SESSION_CREATED', 'FAILED'
+        ] &&
+        validOptionalString(data, 'emergencyId', 1, 64) &&
+        validOptionalString(data, 'lastError', 0, 256);
+    }
+
+    function isValidEventStateTransition(prevState, nextState) {
+      return (prevState == 'TRIGGER_RECEIVED' && nextState in ['TRIGGER_RECEIVED', 'LOCAL_EVENT_SAVED', 'SESSION_CREATING', 'SESSION_CREATED', 'FAILED']) ||
+        (prevState == 'LOCAL_EVENT_SAVED' && nextState in ['LOCAL_EVENT_SAVED', 'SESSION_CREATING', 'SESSION_CREATED', 'FAILED']) ||
+        (prevState == 'SESSION_CREATING' && nextState in ['SESSION_CREATING', 'SESSION_CREATED', 'FAILED']);
+    }
+
+    function isValidEmergencySession(data, emergencyId) {
+      let allowedFields = [
+        'emergencyId', 'ownerId', 'eventId', 'deviceId', 'contactId',
+        'sessionState', 'gnssState', 'alertState', 'lastGnssSequence',
+        'lastGnssFixState', 'startedAt', 'expiresAt', 'endedAt', 'updatedAt'
+      ];
+      let requiredFields = [
+        'emergencyId', 'ownerId', 'eventId', 'deviceId', 'contactId',
+        'sessionState', 'gnssState', 'alertState', 'startedAt', 'expiresAt', 'updatedAt'
+      ];
+
+      return hasOnlyAllowedFields(data, allowedFields) &&
+        hasRequiredFields(data, requiredFields) &&
+        validString(data.emergencyId, 1, 64) &&
+        data.emergencyId == emergencyId &&
+        data.ownerId is string &&
+        data.ownerId == request.auth.uid &&
+        validString(data.eventId, 1, 64) &&
+        validString(data.deviceId, 1, 64) &&
+        validString(data.contactId, 1, 64) &&
+        data.sessionState in [
+          'CREATED', 'ACTIVE', 'WAITING_GNSS', 'TRACKING',
+          'DEGRADED', 'CLOSING', 'CLOSED', 'EXPIRED', 'FAILED'
+        ] &&
+        data.gnssState in ['WAITING_GNSS', 'VALID', 'NO_FIX', 'DEGRADED', 'STALE'] &&
+        data.alertState in [
+          'ALERT_PENDING', 'ALERT_ACCEPTED', 'ALERT_SENT', 'ALERT_DELIVERED', 'FAILED'
+        ] &&
+        validOptionalInt(data, 'lastGnssSequence', 0, 2147483647) &&
+        validOptionalGnssFixState(data, 'lastGnssFixState') &&
+        data.startedAt is timestamp &&
+        data.expiresAt is timestamp &&
+        data.updatedAt is timestamp &&
+        data.expiresAt > data.startedAt &&
+        data.expiresAt <= data.startedAt + duration.value(60, 'm') &&
+        data.updatedAt >= data.startedAt &&
+        validOptionalTimestamp(data, 'endedAt') &&
+        (data.sessionState != 'CLOSED' || ('endedAt' in data && data.endedAt >= data.startedAt));
+    }
+
+    function isValidSessionTransition(prevState, nextState) {
+      return (prevState in ['CREATED', 'ACTIVE', 'WAITING_GNSS', 'TRACKING', 'DEGRADED'] &&
+          nextState in ['ACTIVE', 'WAITING_GNSS', 'TRACKING', 'DEGRADED', 'CLOSING', 'CLOSED', 'EXPIRED', 'FAILED']) ||
+        (prevState == 'CLOSING' && nextState in ['CLOSED', 'EXPIRED', 'FAILED']);
+    }
+
+    function isMonotonicGnssSequence() {
+      return !('lastGnssSequence' in resource.data) ||
+        ('lastGnssSequence' in request.resource.data &&
+         request.resource.data.lastGnssSequence >= resource.data.lastGnssSequence);
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    // Perfil privado do proprietário (contém PII — leitura/escrita exclusiva do dono)
+    match /users/{userId} {
+      allow read: if isOwner(userId);
+      allow create: if isOwner(userId) && isValidUser(request.resource.data, userId);
+      allow update: if isOwner(userId) &&
+        isValidUser(request.resource.data, userId) &&
+        areImmutableFieldsUnchanged(['uid', 'createdAt']);
+      allow delete: if false;
+
+      // Contatos de emergência do proprietário (PII — acesso exclusivo do dono)
+      match /contacts/{contactId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+          userProfileExists(userId) &&
+          isValidEmergencyContact(request.resource.data, userId, contactId) &&
+          request.resource.data.isVerified == false;
+        allow update: if isOwner(userId) &&
+          isValidEmergencyContact(request.resource.data, userId, contactId) &&
+          areImmutableFieldsUnchanged(['contactId', 'ownerId', 'isVerified', 'createdAt']);
+        allow delete: if isOwner(userId);
+      }
+    }
+
+    // Dispositivos (pulseiras) com propriedade única por deviceId
+    match /devices/{deviceId} {
+      allow read: if isDocOwner();
+      allow create: if isAuthenticated() &&
+        userProfileExists(request.auth.uid) &&
+        isValidDevice(request.resource.data, deviceId);
+      allow update: if isDocOwner() &&
+        isValidDevice(request.resource.data, deviceId) &&
+        areImmutableFieldsUnchanged(['deviceId', 'ownerId', 'createdAt']);
+      allow delete: if isDocOwner();
+    }
+
+    // Eventos SOS (chave de idempotência = eventId; sem exclusão para auditoria)
+    match /sosEvents/{eventId} {
+      allow read: if isDocOwner();
+      allow create: if isAuthenticated() &&
+        isValidSosEvent(request.resource.data, eventId) &&
+        ownsDevice(request.resource.data.deviceId);
+      allow update: if isDocOwner() &&
+        isValidSosEvent(request.resource.data, eventId) &&
+        areImmutableFieldsUnchanged([
+          'eventId', 'ownerId', 'deviceId', 'deviceSequence',
+          'protocolVersion', 'receivedAt', 'createdAt'
+        ]) &&
+        isValidEventStateTransition(resource.data.processingState, request.resource.data.processingState);
+      allow delete: if false;
+    }
+
+    // Sessões SOS (alertState travado para clientes; estados terminais imutáveis)
+    match /emergencySessions/{emergencyId} {
+      allow read: if isDocOwner();
+      allow create: if isAuthenticated() &&
+        isValidEmergencySession(request.resource.data, emergencyId) &&
+        request.resource.data.sessionState in ['CREATED', 'ACTIVE', 'WAITING_GNSS'] &&
+        request.resource.data.alertState == 'ALERT_PENDING' &&
+        !('endedAt' in request.resource.data) &&
+        ownsDevice(request.resource.data.deviceId) &&
+        ownsContact(request.auth.uid, request.resource.data.contactId) &&
+        ownsSosEventForDevice(request.resource.data.eventId, request.resource.data.deviceId);
+      allow update: if isDocOwner() &&
+        isValidEmergencySession(request.resource.data, emergencyId) &&
+        areImmutableFieldsUnchanged([
+          'emergencyId', 'ownerId', 'eventId', 'deviceId',
+          'contactId', 'startedAt', 'expiresAt', 'alertState'
+        ]) &&
+        isValidSessionTransition(resource.data.sessionState, request.resource.data.sessionState) &&
+        isMonotonicGnssSequence();
+      allow delete: if false;
+    }
+
+    // Tokens temporários de rastreamento (armazenados como hash — SEG05)
+    // PROIBIDO para qualquer cliente: criação, leitura e revogação exclusivas de serviço confiável.
+    match /trackingTokens/{tokenHash} {
+      allow read, write: if false;
+    }
+
+    // Negação por padrão para qualquer outro caminho
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
