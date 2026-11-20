@@ -4,14 +4,15 @@ service cloud.firestore {
   match /databases/{database}/documents {
 
     // ===============================================================
-    // Assumed Data Model — Pulseira SOS (Etapa 01.1 — Fronteira de Confiança Endurecida)
+    // Assumed Data Model — Pulseira SOS (Etapa 01.1 — Política Fixa 96h)
     // ===============================================================
     //
     // Referência: Docs/Pulseira_SOS_Android_v1.1.md + Docs/Pulseira_SOS_Backend_Firebase_Etapa01.md
     //   - Aplicativo Android e Portal Web são tratados como CLIENTES NÃO CONFIÁVEIS.
     //   - Plano atual: Firebase Spark (sem Cloud Functions implantadas).
-    //   - Política de retenção de até 96 horas aplica-se EXCLUSIVAMENTE ao histórico de
-    //     coordenadas no Realtime Database (NÃO aos dados cadastrais ou logs técnicos).
+    //   - Política de retenção do histórico de coordenadas: FIXA em 96 horas após `endedAt`
+    //     (calculada exclusivamente no RTDB como `endedAt + 96h` e NÃO configurável pelo cliente;
+    //      aplica-se apenas às coordenadas, não aos dados cadastrais ou logs técnicos).
     //   - Amostras GNSS contínuas ficam EXCLUSIVAMENTE no Realtime Database.
     //   - Regras de segurança NÃO executam exclusão física automática de documentos.
     //
@@ -23,7 +24,6 @@ service cloud.firestore {
     //   - email: string (required, valid email, 3..254; coincide com token.email se presente)
     //   - consentAcceptedAt: timestamp (optional, <= request.time)
     //   - consentVersion: string (optional, 1..32)
-    //   - coordinateRetentionHours: int (optional, 1..96 — retenção SOMENTE de coordenadas; padrão: 96h)
     //   - createdAt: timestamp (required, immutable, == request.time no create)
     //   - updatedAt: timestamp (required, == request.time)
     //
@@ -191,7 +191,7 @@ service cloud.firestore {
     function isValidUser(data, userId) {
       let allowedFields = [
         'uid', 'displayName', 'email', 'consentAcceptedAt',
-        'consentVersion', 'coordinateRetentionHours', 'createdAt', 'updatedAt'
+        'consentVersion', 'createdAt', 'updatedAt'
       ];
       let requiredFields = ['uid', 'displayName', 'email', 'createdAt', 'updatedAt'];
 
@@ -205,7 +205,6 @@ service cloud.firestore {
         (!('email' in request.auth.token) || data.email == request.auth.token.email) &&
         validOptionalPastOrNowTimestamp(data, 'consentAcceptedAt') &&
         validOptionalString(data, 'consentVersion', 1, 32) &&
-        validOptionalInt(data, 'coordinateRetentionHours', 1, 96) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp &&
         data.updatedAt == request.time &&

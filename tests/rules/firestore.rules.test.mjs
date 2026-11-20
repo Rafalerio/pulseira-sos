@@ -38,7 +38,6 @@ function makeUserDoc(uid, email, overrides = {}) {
     email,
     consentAcceptedAt: ts(-60_000),
     consentVersion: 'v1.1',
-    coordinateRetentionHours: 96,
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
     ...overrides,
@@ -52,7 +51,6 @@ function makeSeededUserDoc(uid, email, overrides = {}) {
     email,
     consentAcceptedAt: ts(-60_000),
     consentVersion: 'v1.1',
-    coordinateRetentionHours: 96,
     createdAt: ts(-60_000),
     updatedAt: ts(-10_000),
     ...overrides,
@@ -434,7 +432,7 @@ describe('Cloud Firestore Security Rules — Pulseira SOS (Etapa 01.1)', () => {
   });
 
   describe('4. Proteção de propriedade, timestamps e integridade de esquema', () => {
-    it('impede alteração de ownerId, spoofing de dispositivo, timestamps forjados, schema pollution e retenção > 96h', async () => {
+    it('impede alteração de ownerId, spoofing de dispositivo, timestamps forjados, schema pollution e tentativa de configurar/reduzir retenção', async () => {
       await seedUserAEntities();
       await testEnv.withSecurityRulesDisabled(async (ctx) => {
         const db = ctx.firestore();
@@ -474,7 +472,7 @@ describe('Cloud Firestore Security Rules — Pulseira SOS (Etapa 01.1)', () => {
         }),
       );
 
-      // Rejeita schema pollution e coordinateRetentionHours > 96
+      // Rejeita schema pollution e tentativa de configurar/reduzir retenção (política fixa de 96h)
       await assertFails(
         updateDoc(doc(dbA, 'users', USER_A), {
           role: 'admin',
@@ -483,7 +481,19 @@ describe('Cloud Firestore Security Rules — Pulseira SOS (Etapa 01.1)', () => {
       );
       await assertFails(
         updateDoc(doc(dbA, 'users', USER_A), {
-          coordinateRetentionHours: 120,
+          coordinateRetentionHours: 24,
+          updatedAt: serverTimestamp(),
+        }),
+      );
+      await assertFails(
+        updateDoc(doc(dbA, 'users', USER_A), {
+          coordinateRetentionHours: 96,
+          updatedAt: serverTimestamp(),
+        }),
+      );
+      await assertFails(
+        updateDoc(doc(dbA, 'users', USER_A), {
+          retentionHours: 12,
           updatedAt: serverTimestamp(),
         }),
       );
