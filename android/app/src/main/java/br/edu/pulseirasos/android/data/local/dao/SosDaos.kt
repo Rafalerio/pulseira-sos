@@ -1,0 +1,84 @@
+package br.edu.pulseirasos.android.data.local.dao
+
+import androidx.room.Dao
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.Query
+import androidx.room.Transaction
+import br.edu.pulseirasos.android.data.local.entity.EmergencyContactEntity
+import br.edu.pulseirasos.android.data.local.entity.EmergencySessionEntity
+import br.edu.pulseirasos.android.data.local.entity.PairedDeviceEntity
+import br.edu.pulseirasos.android.data.local.entity.PendingOperationEntity
+import br.edu.pulseirasos.android.data.local.entity.SosEventEntity
+import kotlinx.coroutines.flow.Flow
+
+@Dao
+interface PairedDeviceDao {
+    @Query("SELECT * FROM paired_devices ORDER BY isPrimary DESC, displayName ASC")
+    fun observeAll(): Flow<List<PairedDeviceEntity>>
+
+    @Query("SELECT * FROM paired_devices WHERE isPrimary = 1 LIMIT 1")
+    fun observePrimary(): Flow<PairedDeviceEntity?>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(device: PairedDeviceEntity)
+
+    @Query("UPDATE paired_devices SET isPrimary = 0 WHERE deviceId != :primaryDeviceId")
+    suspend fun clearOtherPrimaries(primaryDeviceId: String)
+
+    @Query("DELETE FROM paired_devices WHERE deviceId = :deviceId")
+    suspend fun deleteById(deviceId: String)
+}
+
+@Dao
+interface EmergencyContactDao {
+    @Query("SELECT * FROM emergency_contacts ORDER BY isPrimary DESC, name ASC")
+    fun observeAll(): Flow<List<EmergencyContactEntity>>
+
+    @Query("SELECT * FROM emergency_contacts WHERE isPrimary = 1 LIMIT 1")
+    fun observePrimary(): Flow<EmergencyContactEntity?>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(contact: EmergencyContactEntity)
+
+    @Query("UPDATE emergency_contacts SET isPrimary = CASE WHEN contactId = :primaryContactId THEN 1 ELSE 0 END")
+    suspend fun markPrimary(primaryContactId: String)
+
+    @Transaction
+    suspend fun upsertAndEnsurePrimary(contact: EmergencyContactEntity) {
+        upsert(contact)
+        if (contact.isPrimary) {
+            markPrimary(contact.contactId)
+        }
+    }
+
+    @Query("DELETE FROM emergency_contacts WHERE contactId = :contactId")
+    suspend fun deleteById(contactId: String)
+}
+
+@Dao
+interface SosEventDao {
+    @Query("SELECT * FROM sos_events ORDER BY receivedAtEpochMs DESC")
+    fun observeAll(): Flow<List<SosEventEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(event: SosEventEntity)
+}
+
+@Dao
+interface EmergencySessionDao {
+    @Query("SELECT * FROM emergency_sessions ORDER BY startedAtEpochMs DESC")
+    fun observeAll(): Flow<List<EmergencySessionEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(session: EmergencySessionEntity)
+}
+
+@Dao
+interface PendingOperationDao {
+    @Query("SELECT * FROM pending_operations ORDER BY createdAtEpochMs DESC")
+    fun observeAll(): Flow<List<PendingOperationEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(operation: PendingOperationEntity)
+}

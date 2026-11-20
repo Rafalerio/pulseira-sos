@@ -23,6 +23,14 @@ serviceAccountKey*.json
 *.jks
 *.keystore
 
+# Android / Gradle
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+*.iml
+.idea/
+
 # Arquivos temporários de SO / IDE
 .DS_Store
 Thumbs.db
