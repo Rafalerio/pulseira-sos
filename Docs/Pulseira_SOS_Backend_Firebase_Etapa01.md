@@ -1,7 +1,7 @@
 # Pulseira SOS — Arquitetura e Fundação do Backend Firebase (Etapa 01.1)
 
-> **Data de atualização:** 20/11/2026 (Etapa 01.1 — Política fixa 96h fechada)  
-> **Referência principal:** `Docs/Pulseira_SOS_Android_v1.1.md` + decisões explícitas do proprietário  
+> **Data de atualização:** 24/11/2026 (Nota de compatibilidade v1.2 na Etapa 03; regras e política fixa de 96h preservadas)  
+> **Referência consolidada vigente:** `Docs/Pulseira_SOS_Android_v1.2.md` (substitui decisões conflitantes da v1.1: a pulseira usa **Arduino Uno R3 sem GPS/GNSS**, não existe `GPS_LOCATION` no BLE, e as coordenadas publicadas durante uma sessão SOS ativa têm origem exclusiva no **smartphone Android associado — `PHONE`**).  
 > **Plano Firebase atual:** **Firebase Spark** (sem migração para Blaze, sem Cloud Functions implantadas)  
 > **Região principal desejada:** `southamerica-east1` (São Paulo)  
 > **Política de retenção do histórico de coordenadas:** **FIXA em 96 horas** calculadas exclusivamente como `endedAt + 96 horas` após o encerramento (`CLOSED`) ou expiração (`EXPIRED`, onde `endedAt = expiresAt`). Não é configurável pelo cliente e aplica-se exclusivamente a coordenadas; dados cadastrais e logs técnicos seguem política separada.

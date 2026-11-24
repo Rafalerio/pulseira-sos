@@ -15,8 +15,8 @@ android {
             .get()
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0-etapa02"
+        versionCode = 2
+        versionName = "0.2.0-etapa03"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -28,6 +28,9 @@ android {
             buildConfigField("boolean", "IS_DEMO_MODE", "false")
             buildConfigField("String", "BUILD_MODE_LABEL", "\"DEBUG\"")
             buildConfigField("String", "BLE_SERVICE_UUID", "\"UNCONFIGURED\"")
+            buildConfigField("String", "BLE_SOS_EVENT_CHAR_UUID", "\"UNCONFIGURED\"")
+            buildConfigField("String", "BLE_DEVICE_STATUS_CHAR_UUID", "\"UNCONFIGURED\"")
+            buildConfigField("String", "BLE_APP_COMMAND_CHAR_UUID", "\"UNCONFIGURED\"")
             buildConfigField("String", "BACKEND_BASE_URL", "\"UNCONFIGURED\"")
             buildConfigField("int", "COORDINATE_RETENTION_HOURS", "96")
             buildConfigField("int", "PROTOCOL_VERSION", "1")
@@ -39,7 +42,10 @@ android {
             matchingFallbacks += listOf("debug")
             buildConfigField("boolean", "IS_DEMO_MODE", "true")
             buildConfigField("String", "BUILD_MODE_LABEL", "\"DEMO\"")
-            buildConfigField("String", "BLE_SERVICE_UUID", "\"DEMO_MOCK_UNCONFIGURED\"")
+            buildConfigField("String", "BLE_SERVICE_UUID", "\"UNCONFIGURED\"")
+            buildConfigField("String", "BLE_SOS_EVENT_CHAR_UUID", "\"UNCONFIGURED\"")
+            buildConfigField("String", "BLE_DEVICE_STATUS_CHAR_UUID", "\"UNCONFIGURED\"")
+            buildConfigField("String", "BLE_APP_COMMAND_CHAR_UUID", "\"UNCONFIGURED\"")
             buildConfigField("String", "BACKEND_BASE_URL", "\"DEMO_MOCK_LOCAL\"")
             buildConfigField("int", "COORDINATE_RETENTION_HOURS", "96")
             buildConfigField("int", "PROTOCOL_VERSION", "1")
@@ -49,6 +55,9 @@ android {
             buildConfigField("boolean", "IS_DEMO_MODE", "false")
             buildConfigField("String", "BUILD_MODE_LABEL", "\"RELEASE\"")
             buildConfigField("String", "BLE_SERVICE_UUID", "\"UNCONFIGURED\"")
+            buildConfigField("String", "BLE_SOS_EVENT_CHAR_UUID", "\"UNCONFIGURED\"")
+            buildConfigField("String", "BLE_DEVICE_STATUS_CHAR_UUID", "\"UNCONFIGURED\"")
+            buildConfigField("String", "BLE_APP_COMMAND_CHAR_UUID", "\"UNCONFIGURED\"")
             buildConfigField("String", "BACKEND_BASE_URL", "\"UNCONFIGURED\"")
             buildConfigField("int", "COORDINATE_RETENTION_HOURS", "96")
             buildConfigField("int", "PROTOCOL_VERSION", "1")
@@ -76,6 +85,17 @@ android {
 
 ksp {
     arg("room.schemaLocation", "$projectDir/schemas")
+}
+
+// Impede condição de corrida no arquivo compartilhado de schema do Room (schemas/.../2.json)
+// quando múltiplas variantes (debug, demo, release) executam KSP na mesma invocação Gradle.
+tasks.configureEach {
+    if (name == "kspDemoKotlin") {
+        mustRunAfter("kspDebugKotlin")
+    }
+    if (name == "kspReleaseKotlin") {
+        mustRunAfter("kspDebugKotlin", "kspDemoKotlin")
+    }
 }
 
 dependencies {

@@ -4,16 +4,19 @@
     <!-- Acesso remoto ao backend Firebase (quando integrado nas próximas etapas) -->
     <uses-permission android:name="android.permission.INTERNET" />
 
-    <!-- Comunicação BLE GATT com a pulseira Arduino em Android 12+ (API 31+) -->
+    <!-- Comunicação BLE GATT com o módulo BLE externo da pulseira Arduino Uno R3 -->
+    <uses-permission
+        android:name="android.permission.BLUETOOTH"
+        android:maxSdkVersion="30" />
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
 
     <!-- Notificações de monitoramento e emergência em Android 13+ (API 33+) -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
-    <!-- RESTRIÇÃO ARQUITETURAL v1.1:
-         O aplicativo NÃO captura localização do smartphone.
-         Não declarar ACCESS_FINE_LOCATION, ACCESS_COARSE_LOCATION,
-         ACCESS_BACKGROUND_LOCATION ou FOREGROUND_SERVICE_LOCATION. -->
+    <!-- ARQUITETURA v1.2 (Etapa 03):
+         A pulseira usa Arduino Uno R3 sem GPS/GNSS; não existe GPS_LOCATION no BLE.
+         A localização virá do smartphone Android exclusivamente durante sessão SOS ativa (Etapa 04).
+         Conformidade v1.2 §6: permissões de localização não são declaradas antes da Etapa 04. -->
 
     <application
         android:name=".app.SosApplication"

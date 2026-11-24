@@ -61,6 +61,12 @@ interface SosEventDao {
     @Query("SELECT * FROM sos_events ORDER BY receivedAtEpochMs DESC")
     fun observeAll(): Flow<List<SosEventEntity>>
 
+    @Query("SELECT * FROM sos_events WHERE eventId = :eventId LIMIT 1")
+    suspend fun getById(eventId: String): SosEventEntity?
+
+    @Query("SELECT MAX(deviceSequence) FROM sos_events WHERE deviceId = :deviceId")
+    suspend fun maxSequenceForDevice(deviceId: String): Long?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(event: SosEventEntity)
 }

@@ -34,7 +34,7 @@ fun SettingsScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text("Ajustes e Diagnóstico Técnico", style = MaterialTheme.typography.titleLarge)
+        Text("Ajustes e Diagnóstico Técnico (v1.2)", style = MaterialTheme.typography.titleLarge)
 
         SectionCard(
             title = "Identificação da Build",
@@ -47,14 +47,16 @@ fun SettingsScreen(
         ) {
             InfoRow("Versão do App", cfg.versionName)
             InfoRow("Application ID (dev)", cfg.applicationId)
-            InfoRow("Versão do Protocolo", "v${cfg.protocolVersion}")
-            InfoRow("Retenção de Coordenadas", "${cfg.coordinateRetentionHours}h (fixa)")
+            InfoRow("Versão do Protocolo BLE", "v${cfg.protocolVersion}")
+            InfoRow("Retenção de Coordenadas", "${cfg.coordinateRetentionHours}h após endedAt (fixa)")
+            InfoRow("UUIDs BLE Físicos", if (cfg.bleContractConfigured) "Configurados" else "UNCONFIGURED")
         }
 
         SectionCard(title = "Diagnóstico de Permissões e Rádios") {
             InfoRow("BLUETOOTH_CONNECT", if (uiState.permissions.bluetoothConnectGranted) "Concedida" else "Pendente")
             InfoRow("POST_NOTIFICATIONS", if (uiState.permissions.postNotificationsGranted) "Concedida" else "Pendente")
-            InfoRow("GPS do smartphone usado?", "Não (proibido pela v1.1)")
+            InfoRow("Fonte de Localização (v1.2)", "Smartphone Android (somente durante SOS — Etapa 04)")
+            InfoRow("GPS na Pulseira?", "Não existe (Arduino Uno R3 sem GNSS)")
             InfoRow("Bluetooth ativo", if (uiState.connectivity.bluetoothEnabled) "Sim" else "Não")
             InfoRow("Internet ativa", if (uiState.connectivity.internetAvailable) "Sim" else "Não")
             OutlinedButton(onClick = onRefreshDiagnostics, modifier = Modifier.fillMaxWidth()) {
@@ -63,14 +65,14 @@ fun SettingsScreen(
         }
 
         SectionCard(
-            title = "Pendências de Integração (Etapa 02)",
-            badge = { StatusBadge("Aguardando Contratos", BadgeTone.WARNING) },
+            title = "Pendências Técnicas e de Hardware (Etapa 03)",
+            badge = { StatusBadge("Documentadas", BadgeTone.WARNING) },
         ) {
-            Text("• UUIDs de serviço/características BLE e codec binário Arduino", style = MaterialTheme.typography.bodyMedium)
-            Text("• Companion Device Manager + FGS connectedDevice (etapas futuras)", style = MaterialTheme.typography.bodyMedium)
-            Text("• Definição do applicationId oficial e registro no Firebase Console", style = MaterialTheme.typography.bodyMedium)
-            Text("• Integração Firebase Auth (Google) + backend confiável no plano Spark", style = MaterialTheme.typography.bodyMedium)
-            Text("• Integração WhatsApp Cloud API exclusivamente no servidor", style = MaterialTheme.typography.bodyMedium)
+            Text("• Seleção do módulo BLE externo para o Arduino Uno R3 (exige BLE Peripheral/GATT Server + Notify + Write; SPP clássico não atende)", style = MaterialTheme.typography.bodyMedium)
+            Text("• Definição oficial dos UUIDs GATT (SOS_SERVICE, SOS_EVENT, DEVICE_STATUS, APP_COMMAND) e formato binário", style = MaterialTheme.typography.bodyMedium)
+            Text("• Validação elétrica da bancada: pinagem real do Uno R3, transistor NPN T1, corrente do motor M1, diodo flyback e alimentação/bateria", style = MaterialTheme.typography.bodyMedium)
+            Text("• Provedor de localização Android (FusedLocationProviderClient + FGS location) na Etapa 04", style = MaterialTheme.typography.bodyMedium)
+            Text("• Integração Firebase Auth / Firestore / RTDB e gateway WhatsApp exclusivo no servidor", style = MaterialTheme.typography.bodyMedium)
         }
     }
 }

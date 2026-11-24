@@ -1,12 +1,17 @@
 package br.edu.pulseirasos.android.app
 
 import android.content.Context
+import br.edu.pulseirasos.android.core.ble.BlePacketCodec
+import br.edu.pulseirasos.android.core.ble.BlePacketValidator
+import br.edu.pulseirasos.android.core.ble.BleSosCoordinator
+import br.edu.pulseirasos.android.core.ble.DemoMockBleSimulator
+import br.edu.pulseirasos.android.core.ble.ReferenceJsonBlePacketCodec
+import br.edu.pulseirasos.android.core.ble.SelectableBleTransport
 import br.edu.pulseirasos.android.data.local.SosDatabase
 import br.edu.pulseirasos.android.data.repository.RoomContactRepository
 import br.edu.pulseirasos.android.data.repository.RoomDeviceRepository
 import br.edu.pulseirasos.android.data.repository.RoomSosHistoryRepository
-import br.edu.pulseirasos.android.data.repository.Stage2EmergencyBackendContract
-import br.edu.pulseirasos.android.data.repository.UnconfiguredBleLinkContract
+import br.edu.pulseirasos.android.data.repository.Stage3EmergencyBackendContract
 import br.edu.pulseirasos.android.domain.repository.BleLinkContract
 import br.edu.pulseirasos.android.domain.repository.ContactRepository
 import br.edu.pulseirasos.android.domain.repository.DeviceRepository
@@ -16,8 +21,14 @@ import br.edu.pulseirasos.android.domain.statemachine.SosStateMachine
 import br.edu.pulseirasos.android.platform.AppRuntimeConfig
 import br.edu.pulseirasos.android.platform.ConnectivityStatusProvider
 import br.edu.pulseirasos.android.platform.PermissionStatusProvider
+import br.edu.pulseirasos.android.platform.ble.AndroidBleGattAdapter
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 
 class AppContainer(context: Context) {
+    private val appScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
     val runtimeConfig: AppRuntimeConfig = AppRuntimeConfig.fromBuildConfig()
 
     private val database: SosDatabase = SosDatabase.build(context)
@@ -30,10 +41,47 @@ class AppContainer(context: Context) {
         pendingDao = database.pendingOperationDao(),
     )
 
-    val bleLinkContract: BleLinkContract = UnconfiguredBleLinkContract(runtimeConfig.isDemoMode)
-    val backendContract: EmergencyBackendContract = Stage2EmergencyBackendContract(runtimeConfig.isDemoMode)
-
+    val backendContract: EmergencyBackendContract = Stage3EmergencyBackendContract(runtimeConfig.isDemoMode)
     val sosStateMachine: SosStateMachine = SosStateMachine()
+
+    val blePacketCodec: BlePacketCodec = ReferenceJsonBlePacketCodec(
+        supportedProtocolVersion = runtimeConfig.protocolVersion,
+    )
+    val blePacketValidator: BlePacketValidator = BlePacketValidator(
+        supportedProtocolVersion = runtimeConfig.protocolVersion,
+    )
+
+    private val physicalBleAdapter: AndroidBleGattAdapter = AndroidBleGattAdapter(
+        context = context,
+        config = runtimeConfig.bleGattConfig,
+        scope = appScope,
+    )
+
+    val demoMockBleSimulator: DemoMockBleSimulator? = if (runtimeConfig.allowInteractiveBleSimulator) {
+        DemoMockBleSimulator(codec = blePacketCodec)
+    } else {
+        null
+    }
+
+    val bleTransport: SelectableBleTransport = SelectableBleTransport(
+        physicalTransport = physicalBleAdapter,
+        demoSimulator = demoMockBleSimulator,
+        startInSimulatorMode = runtimeConfig.isDemoMode,
+    )
+
+    val bleCoordinator: BleSosCoordinator = BleSosCoordinator(
+        transport = bleTransport,
+        codec = blePacketCodec,
+        validator = blePacketValidator,
+        deviceRepository = deviceRepository,
+        contactRepository = contactRepository,
+        historyRepository = historyRepository,
+        backendContract = backendContract,
+        stateMachine = sosStateMachine,
+        scope = appScope,
+    ).also { it.start() }
+
+    val bleLinkContract: BleLinkContract = bleCoordinator
 
     val permissionStatusProvider: PermissionStatusProvider = PermissionStatusProvider(context)
     val connectivityStatusProvider: ConnectivityStatusProvider = ConnectivityStatusProvider(context)

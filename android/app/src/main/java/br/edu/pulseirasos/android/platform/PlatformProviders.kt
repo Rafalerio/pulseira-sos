@@ -12,30 +12,42 @@ import android.net.NetworkCapabilities
 import android.os.Build
 import androidx.core.content.ContextCompat
 import br.edu.pulseirasos.android.BuildConfig
+import br.edu.pulseirasos.android.core.ble.BleGattConfig
 
 data class AppRuntimeConfig(
     val buildModeLabel: String,
     val isDemoMode: Boolean,
+    val allowInteractiveBleSimulator: Boolean,
     val versionName: String,
     val applicationId: String,
     val protocolVersion: Int,
     val coordinateRetentionHours: Int,
+    val bleGattConfig: BleGattConfig,
     val bleContractConfigured: Boolean,
     val backendConfigured: Boolean,
 ) {
     companion object {
-        fun fromBuildConfig(): AppRuntimeConfig = AppRuntimeConfig(
-            buildModeLabel = BuildConfig.BUILD_MODE_LABEL,
-            isDemoMode = BuildConfig.IS_DEMO_MODE,
-            versionName = BuildConfig.VERSION_NAME,
-            applicationId = BuildConfig.APPLICATION_ID,
-            protocolVersion = BuildConfig.PROTOCOL_VERSION,
-            coordinateRetentionHours = BuildConfig.COORDINATE_RETENTION_HOURS,
-            bleContractConfigured = BuildConfig.BLE_SERVICE_UUID != "UNCONFIGURED" &&
-                BuildConfig.BLE_SERVICE_UUID != "DEMO_MOCK_UNCONFIGURED",
-            backendConfigured = BuildConfig.BACKEND_BASE_URL != "UNCONFIGURED" &&
-                BuildConfig.BACKEND_BASE_URL != "DEMO_MOCK_LOCAL",
-        )
+        fun fromBuildConfig(): AppRuntimeConfig {
+            val gattConfig = BleGattConfig(
+                serviceUuidRaw = BuildConfig.BLE_SERVICE_UUID,
+                sosEventCharUuidRaw = BuildConfig.BLE_SOS_EVENT_CHAR_UUID,
+                deviceStatusCharUuidRaw = BuildConfig.BLE_DEVICE_STATUS_CHAR_UUID,
+                appCommandCharUuidRaw = BuildConfig.BLE_APP_COMMAND_CHAR_UUID,
+            )
+            return AppRuntimeConfig(
+                buildModeLabel = BuildConfig.BUILD_MODE_LABEL,
+                isDemoMode = BuildConfig.IS_DEMO_MODE,
+                allowInteractiveBleSimulator = BuildConfig.DEBUG || BuildConfig.IS_DEMO_MODE,
+                versionName = BuildConfig.VERSION_NAME,
+                applicationId = BuildConfig.APPLICATION_ID,
+                protocolVersion = BuildConfig.PROTOCOL_VERSION,
+                coordinateRetentionHours = BuildConfig.COORDINATE_RETENTION_HOURS,
+                bleGattConfig = gattConfig,
+                bleContractConfigured = gattConfig.isConfigured,
+                backendConfigured = BuildConfig.BACKEND_BASE_URL != "UNCONFIGURED" &&
+                    BuildConfig.BACKEND_BASE_URL != "DEMO_MOCK_LOCAL",
+            )
+        }
     }
 }
 
@@ -51,8 +63,9 @@ data class PermissionSnapshot(
 }
 
 /**
- * Verifica apenas permissões de Bluetooth (API 31+) e Notificações (API 33+).
- * Nunca verifica ou solicita permissões de localização do smartphone (v1.1 §0.2.3).
+ * Na Etapa 03 (`v1.2`), valida permissões de Bluetooth (`BLUETOOTH_CONNECT`, API 31+) e
+ * Notificações (`POST_NOTIFICATIONS`, API 33+). As permissões de localização do smartphone
+ * pertencem à Etapa 04 e não são coletadas fora de sessão SOS.
  */
 class PermissionStatusProvider(private val context: Context) {
     fun currentSnapshot(): PermissionSnapshot {

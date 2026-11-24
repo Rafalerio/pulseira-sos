@@ -1,9 +1,10 @@
 package br.edu.pulseirasos.android.domain.model
 
+import kotlinx.coroutines.flow.Flow
 import java.time.Instant
 
 /**
- * Estados principais da máquina SOS conforme `Docs/Pulseira_SOS_Android_v1.1.md` §7.1.
+ * Estados principais da máquina SOS conforme `Docs/Pulseira_SOS_Android_v1.2.md` §7.1.
  */
 enum class SosState {
     IDLE,
@@ -12,7 +13,7 @@ enum class SosState {
     LOCAL_EVENT_SAVED,
     SESSION_CREATING,
     SESSION_CREATED,
-    WAITING_GNSS,
+    WAITING_LOCATION,
     ALERT_PENDING,
     ALERT_ACCEPTED,
     ALERT_SENT,
@@ -27,30 +28,42 @@ enum class SosState {
 }
 
 /**
- * Estado de prontidão do aplicativo conforme `Docs/Pulseira_SOS_Android_v1.1.md` §6.3.
+ * Estado de prontidão do aplicativo conforme `Docs/Pulseira_SOS_Android_v1.2.md` §11.1.D.
  */
 enum class ReadinessStatus {
     READY,
-    READY_GNSS_PENDING,
     NOT_READY,
     BLUETOOTH_DISABLED,
     DEVICE_DISCONNECTED,
-    GNSS_NO_FIX,
-    GNSS_STALE,
+    LOCATION_UNAVAILABLE,
+    LOCATION_STALE,
     NETWORK_UNAVAILABLE,
     MONITORING_INTERRUPTED,
 }
 
-enum class GnssFixType {
+/**
+ * Estado do provedor de localização do smartphone Android (`v1.2 §8`).
+ * A localização nunca é capturada antes de uma sessão SOS ativa.
+ */
+enum class PhoneLocationState {
     UNKNOWN,
-    NO_FIX,
-    FIX_2D,
-    FIX_3D,
-    DGPS,
-    RTK,
+    INACTIVE_OUTSIDE_SOS,
+    WAITING_PROVIDER,
+    VALID,
+    STALE,
+    PERMISSION_DENIED,
+    PROVIDER_DISABLED,
     ;
 
-    fun isValidFix(): Boolean = this in setOf(FIX_2D, FIX_3D, DGPS, RTK)
+    fun isUsableFix(): Boolean = this == VALID
+}
+
+/**
+ * Origem explícita da localização conforme `v1.2 §0.2.6` e `§8.6`.
+ * A pulseira (Arduino Uno R3) NÃO possui GPS/GNSS; a única fonte é o smartphone associado.
+ */
+enum class LocationOrigin {
+    PHONE,
 }
 
 enum class ConnectionState {
@@ -70,7 +83,7 @@ enum class AlertDeliveryState {
 }
 
 /**
- * Níveis distintos de confirmação para não confundir ACK BLE com entrega remota (v1.1 §13.1).
+ * Níveis distintos de confirmação para não confundir ACK BLE com entrega remota (`v1.2 §13.1`).
  */
 enum class ConfirmationLevel {
     BUTTON_TRIGGERED,
@@ -92,7 +105,8 @@ enum class SosEventProcessingState {
 
 enum class PendingOperationType {
     CREATE_SESSION,
-    PUBLISH_GNSS_SAMPLE,
+    PUBLISH_PHONE_LOCATION,
+    SEND_BLE_ACK,
     CLOSE_SESSION,
     PURGE_EXPIRED_COORDINATES,
 }
@@ -104,55 +118,60 @@ enum class PendingOperationStatus {
     FAILED,
 }
 
-sealed interface GnssValidationResult {
-    data object Valid : GnssValidationResult
-    data class Invalid(val reason: String) : GnssValidationResult
+sealed interface LocationValidationResult {
+    data object Valid : LocationValidationResult
+    data class Invalid(val reason: String) : LocationValidationResult
 }
 
 /**
- * Amostra GNSS recebida exclusivamente da pulseira Arduino via BLE (`v1.1 §8.3`).
- * `capturedAtUtc` deve permanecer `null` quando o firmware não fornecer horário confiável.
+ * Amostra de posição capturada pelo provedor de localização do smartphone Android
+ * exclusivamente durante uma sessão SOS ativa (`Docs/Pulseira_SOS_Android_v1.2.md` §8.3 e §8.6).
+ *
+ * Representa a posição do telefone associado, nunca a posição física da pulseira.
+ * `isMock == true` é rejeitado no fluxo de produção (`allowMockInDemo = false`).
  */
-data class GnssSample(
-    val deviceId: String,
-    val sessionEventId: String?,
+data class PhoneLocationSample(
     val latitude: Double,
     val longitude: Double,
     val accuracyMeters: Float?,
-    val hdop: Float?,
-    val satellitesUsed: Int?,
-    val fixType: GnssFixType,
-    val capturedAtUtc: Instant?,
+    val capturedAt: Instant,
     val receivedAt: Instant,
-    val sequence: Long,
+    val provider: String?,
+    val isMock: Boolean,
+    val origin: LocationOrigin = LocationOrigin.PHONE,
+    val sequence: Long = 0L,
+    val sessionEventId: String? = null,
 ) {
-    fun validate(): GnssValidationResult {
-        if (deviceId.isBlank()) {
-            return GnssValidationResult.Invalid("deviceId ausente")
-        }
+    fun validate(allowMockInDemo: Boolean = false): LocationValidationResult {
         if (sequence < 0L) {
-            return GnssValidationResult.Invalid("Sequência GNSS negativa")
+            return LocationValidationResult.Invalid("Sequência de localização negativa")
         }
-        if (!fixType.isValidFix()) {
-            return GnssValidationResult.Invalid("Fix GNSS inválido ($fixType)")
+        if (isMock && !allowMockInDemo) {
+            return LocationValidationResult.Invalid("Amostra simulada (isMock=true) rejeitada fora do modo DEMO")
         }
         if (!latitude.isFinite() || latitude < -90.0 || latitude > 90.0) {
-            return GnssValidationResult.Invalid("Latitude fora da faixa [-90, 90]")
+            return LocationValidationResult.Invalid("Latitude fora da faixa [-90, 90]")
         }
         if (!longitude.isFinite() || longitude < -180.0 || longitude > 180.0) {
-            return GnssValidationResult.Invalid("Longitude fora da faixa [-180, 180]")
+            return LocationValidationResult.Invalid("Longitude fora da faixa [-180, 180]")
         }
-        if (accuracyMeters != null && (!accuracyMeters.isFinite() || accuracyMeters < 0f)) {
-            return GnssValidationResult.Invalid("Precisão inválida")
+        if (accuracyMeters != null && (!accuracyMeters.isFinite() || accuracyMeters <= 0f)) {
+            return LocationValidationResult.Invalid("Precisão deve ser positiva e finita quando informada")
         }
-        if (hdop != null && (!hdop.isFinite() || hdop < 0f)) {
-            return GnssValidationResult.Invalid("HDOP inválido")
+        if (capturedAt.epochSecond <= 0L || receivedAt.epochSecond <= 0L) {
+            return LocationValidationResult.Invalid("Timestamp de localização inválido")
         }
-        if (satellitesUsed != null && satellitesUsed < 0) {
-            return GnssValidationResult.Invalid("Contagem de satélites inválida")
-        }
-        return GnssValidationResult.Valid
+        return LocationValidationResult.Valid
     }
+}
+
+/**
+ * Abstração de domínio para o provedor de localização do smartphone (`v1.2 §8.4`).
+ * A implementação Android real (`FusedLocationProviderClient` + FGS `location`) pertence à Etapa 04.
+ */
+interface PhoneLocationProvider {
+    fun observeLocation(): Flow<PhoneLocationSample>
+    suspend fun lastKnownLocation(): PhoneLocationSample?
 }
 
 data class PairedDevice(
@@ -160,8 +179,8 @@ data class PairedDevice(
     val displayName: String,
     val associationId: String?,
     val lastKnownBattery: Int?,
-    val lastGnssFixState: GnssFixType,
-    val lastGnssSampleReceivedAt: Instant?,
+    val lastPhoneLocationState: PhoneLocationState,
+    val lastPhoneLocationReceivedAt: Instant?,
     val lastSeenAt: Instant?,
     val connectionState: ConnectionState,
     val firmwareVersion: String?,
@@ -184,13 +203,17 @@ data class EmergencyContact(
     }
 }
 
+/**
+ * Evento físico de emergência recebido via BLE (`v1.2 §3.5` e `§10.1`).
+ * Não contém coordenadas nem estado de GPS da pulseira.
+ */
 data class SosEvent(
     val eventId: String,
     val deviceId: String,
     val deviceSequence: Long,
     val protocolVersion: Int,
     val receivedAt: Instant,
-    val gnssFixValid: Boolean?,
+    val locationAvailable: Boolean?,
     val lastLocationSequence: Long?,
     val triggeredAt: Instant?,
     val processingState: SosEventProcessingState,
@@ -205,11 +228,11 @@ data class EmergencySession(
     val startedAt: Instant,
     val endedAt: Instant?,
     val sessionState: SosState,
-    val gnssState: GnssFixType,
+    val phoneLocationState: PhoneLocationState,
     val alertState: AlertDeliveryState,
     val trackingUrl: String?,
-    val lastGnssSequence: Long?,
-    val lastGnssFixState: GnssFixType?,
+    val lastLocationSequence: Long?,
+    val lastPhoneLocationState: PhoneLocationState?,
     val expiresAt: Instant?,
     val isSimulatedDemo: Boolean = false,
 )

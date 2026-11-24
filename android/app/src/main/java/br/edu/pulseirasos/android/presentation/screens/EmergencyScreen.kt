@@ -2,7 +2,6 @@ package br.edu.pulseirasos.android.presentation.screens
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -31,8 +30,8 @@ import br.edu.pulseirasos.android.presentation.viewmodel.EmergencyUiState
 @Composable
 fun EmergencyScreen(
     uiState: EmergencyUiState,
-    onSimulateTrigger: (withGnssFix: Boolean) -> Unit,
-    onSimulateGnssSample: () -> Unit,
+    onTriggerSimulatedBleSos: () -> Unit,
+    onSimulatePhoneLocationSample: () -> Unit,
     onConfirmClose: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -45,7 +44,7 @@ fun EmergencyScreen(
             title = { Text("Confirmar encerramento da sessão SOS") },
             text = {
                 Text(
-                    "Ao confirmar, a publicação de coordenadas será interrompida e o encerramento será solicitado ao backend.",
+                    "Ao confirmar, o compartilhamento de localização do smartphone associado será interrompido e o encerramento será registrado.",
                 )
             },
             confirmButton = {
@@ -73,7 +72,7 @@ fun EmergencyScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text("Emergência SOS", style = MaterialTheme.typography.titleLarge)
+        Text("Emergência SOS (v1.2)", style = MaterialTheme.typography.titleLarge)
 
         SectionCard(
             title = "Estado da Sessão",
@@ -86,13 +85,14 @@ fun EmergencyScreen(
                 StatusBadge(snap.state.name, tone)
             },
         ) {
-            InfoRow("Evento BLE (idempotência)", snap.activeEventId ?: "Nenhum")
-            InfoRow("Sessão remota", snap.activeEmergencyId ?: "Não criada")
+            InfoRow("Evento BLE (event_id)", snap.activeEventId ?: "Nenhum")
+            InfoRow("Sessão", snap.activeEmergencyId ?: "Não criada")
             InfoRow("Nível de confirmação", snap.confirmationLevel?.name ?: "N/A")
             InfoRow("Estado do alerta", snap.alertDeliveryState.name)
+            InfoRow("Transporte BLE", uiState.bleStatus.transportModeLabel)
             InfoRow(
                 "Origem da sessão",
-                if (snap.isSimulatedSession) "SIMULADA (DEMO)" else "Aguardando hardware BLE real",
+                if (snap.isSimulatedSession) "DEMO / MOCK (Simulação Local — Sem Alerta Real)" else "Hardware BLE",
             )
             if (snap.lastErrorReason != null) {
                 Text(
@@ -104,24 +104,24 @@ fun EmergencyScreen(
         }
 
         SectionCard(
-            title = "Telemetria GNSS da Pulseira",
+            title = "Localização do Smartphone Associado",
             badge = {
                 StatusBadge(
-                    label = if (snap.hasValidGnssFix) "FIX VÁLIDO" else "SEM FIX / PENDENTE",
-                    tone = if (snap.hasValidGnssFix) BadgeTone.OK else BadgeTone.WARNING,
+                    label = snap.phoneLocationState.name,
+                    tone = if (snap.hasValidPhoneLocation) BadgeTone.OK else BadgeTone.WARNING,
                 )
             },
         ) {
-            val sample = snap.lastGnssSample
-            InfoRow("Última sequência", snap.lastGnssSequence?.toString() ?: "-")
-            InfoRow("Tipo de Fix", sample?.fixType?.name ?: "N/A")
+            val sample = snap.lastPhoneLocationSample
+            InfoRow("Origem da posição", sample?.origin?.name ?: "PHONE (Smartphone Android)")
+            InfoRow("Provedor Android", sample?.provider ?: "Pendente (Etapa 04)")
+            InfoRow("Última sequência", snap.lastLocationSequence?.toString() ?: "-")
             InfoRow("Precisão", sample?.accuracyMeters?.let { "± %.1f m".format(it) } ?: "-")
-            InfoRow("Satélites", sample?.satellitesUsed?.toString() ?: "-")
-            InfoRow("Capturado (UTC firmware)", sample?.capturedAtUtc?.toString() ?: "Não confirmado")
-            InfoRow("Recebido (Android)", sample?.receivedAt?.toString() ?: "-")
+            InfoRow("Capturado (provedor)", sample?.capturedAt?.toString() ?: "-")
+            InfoRow("Recebido (app)", sample?.receivedAt?.toString() ?: "-")
             Text(
-                text = "Observação: coordenadas não são exibidas no logcat e vêm somente do receptor GNSS embarcado.",
-                style = MaterialTheme.typography.bodyMedium,
+                text = "AVISO v1.2: A pulseira (Arduino Uno R3) NÃO possui GPS. A posição é a do smartphone Android associado (exclusivamente durante SOS ativo) e pode não coincidir com a posição física da pulseira.",
+                style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
@@ -136,43 +136,34 @@ fun EmergencyScreen(
             }
         }
 
-        SectionCard(
-            title = "Simulação Local (DEMO / Sem Hardware)",
-            badge = { StatusBadge("Somente Teste Local", BadgeTone.WARNING) },
-        ) {
-            Text(
-                text = "Estes controles simulam eventos da máquina de estados localmente no Room para validação da Etapa 02, sem envio real BLE ou WhatsApp.",
-                style = MaterialTheme.typography.bodyMedium,
-            )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+        if (uiState.allowSimulation) {
+            SectionCard(
+                title = "Ensaio Controlado (DEMO / MOCK)",
+                badge = { StatusBadge("Sem Alerta Externo Real", BadgeTone.WARNING) },
             ) {
-                OutlinedButton(
-                    onClick = { onSimulateTrigger(true) },
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Text("Simular SOS (com fix)")
-                }
-                OutlinedButton(
-                    onClick = { onSimulateTrigger(false) },
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Text("Simular SOS (sem fix)")
-                }
-            }
-            OutlinedButton(
-                onClick = onSimulateGnssSample,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text("Simular amostra GNSS da pulseira")
-            }
-            if (uiState.lastActionFeedback != null) {
                 Text(
-                    text = uiState.lastActionFeedback,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.primary,
+                    text = "Dispara um SOS_EVENT pelo Simulador BLE (persistindo no Room antes do ACK) ou injeta uma amostra simulada de posição do telefone para validar transições de estado.",
+                    style = MaterialTheme.typography.bodySmall,
                 )
+                OutlinedButton(
+                    onClick = onTriggerSimulatedBleSos,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("Acionar SOS via Simulador BLE (DEMO / MOCK)")
+                }
+                OutlinedButton(
+                    onClick = onSimulatePhoneLocationSample,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("Simular amostra de posição do Smartphone (DEMO)")
+                }
+                if (uiState.lastActionFeedback != null) {
+                    Text(
+                        text = uiState.lastActionFeedback,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
             }
         }
     }

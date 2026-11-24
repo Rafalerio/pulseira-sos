@@ -4,9 +4,9 @@ import br.edu.pulseirasos.android.domain.model.AlertDeliveryState
 import br.edu.pulseirasos.android.domain.model.ConnectionState
 import br.edu.pulseirasos.android.domain.model.EmergencyContact
 import br.edu.pulseirasos.android.domain.model.EmergencySession
-import br.edu.pulseirasos.android.domain.model.GnssSample
 import br.edu.pulseirasos.android.domain.model.PairedDevice
 import br.edu.pulseirasos.android.domain.model.PendingOperation
+import br.edu.pulseirasos.android.domain.model.PhoneLocationSample
 import br.edu.pulseirasos.android.domain.model.SosEvent
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
@@ -30,6 +30,8 @@ interface SosHistoryRepository {
     fun observeEvents(): Flow<List<SosEvent>>
     fun observeSessions(): Flow<List<EmergencySession>>
     fun observePendingOperations(): Flow<List<PendingOperation>>
+    suspend fun getEventById(eventId: String): SosEvent?
+    suspend fun getLastDeviceSequence(deviceId: String): Long?
     suspend fun saveEvent(event: SosEvent)
     suspend fun saveSession(session: EmergencySession)
     suspend fun enqueuePendingOperation(operation: PendingOperation)
@@ -37,12 +39,18 @@ interface SosHistoryRepository {
 
 data class BleLinkStatus(
     val isContractConfigured: Boolean = false,
+    val isSimulatedDemo: Boolean = false,
+    val transportModeLabel: String = "GATT FÍSICO (NÃO CONFIGURADO)",
+    val phaseName: String = "UNCONFIGURED",
     val connectionState: ConnectionState = ConnectionState.DISCONNECTED,
-    val statusNote: String = "Contrato BLE/UUIDs pendente de definição com firmware Arduino",
+    val connectedDeviceId: String? = null,
+    val statusNote: String = "Módulo BLE externo (GATT Server) e UUIDs ainda não definidos para o Arduino Uno R3",
+    val acksSentCount: Int = 0,
+    val lastAckedEventId: String? = null,
 )
 
 /**
- * Abstração desacoplada para comunicação BLE GATT com a pulseira Arduino (Etapa 03+).
+ * Abstração de alto nível observada pela camada de apresentação para status BLE e envio de ACK (`v1.2 §3.6`).
  */
 interface BleLinkContract {
     val linkStatus: StateFlow<BleLinkStatus>
@@ -70,12 +78,12 @@ data class BackendCreateSessionResponse(
 )
 
 /**
- * Abstração de backend desacoplada de Firebase/HTTP (`Docs/Pulseira_SOS_Android_v1.1.md` §9.7).
+ * Abstração de backend desacoplada de Firebase/HTTP (`Docs/Pulseira_SOS_Android_v1.2.md` §9.7).
  */
 interface EmergencyBackendContract {
     val isRealBackendConfigured: Boolean
     val gatewayMode: AlertGatewayMode
     suspend fun createEmergency(request: BackendCreateSessionRequest): Result<BackendCreateSessionResponse>
-    suspend fun publishLocation(emergencyId: String, sample: GnssSample): Result<Unit>
+    suspend fun publishLocation(emergencyId: String, sample: PhoneLocationSample): Result<Unit>
     suspend fun requestCloseEmergency(emergencyId: String): Result<Unit>
 }

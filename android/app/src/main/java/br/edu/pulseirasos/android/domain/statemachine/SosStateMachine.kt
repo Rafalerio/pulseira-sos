@@ -2,9 +2,9 @@ package br.edu.pulseirasos.android.domain.statemachine
 
 import br.edu.pulseirasos.android.domain.model.AlertDeliveryState
 import br.edu.pulseirasos.android.domain.model.ConfirmationLevel
-import br.edu.pulseirasos.android.domain.model.GnssFixType
-import br.edu.pulseirasos.android.domain.model.GnssSample
-import br.edu.pulseirasos.android.domain.model.GnssValidationResult
+import br.edu.pulseirasos.android.domain.model.LocationValidationResult
+import br.edu.pulseirasos.android.domain.model.PhoneLocationSample
+import br.edu.pulseirasos.android.domain.model.PhoneLocationState
 import br.edu.pulseirasos.android.domain.model.SosEvent
 import br.edu.pulseirasos.android.domain.model.SosState
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -19,9 +19,10 @@ data class SosStateSnapshot(
     val activeEmergencyId: String? = null,
     val alertDeliveryState: AlertDeliveryState = AlertDeliveryState.NOT_REQUESTED,
     val confirmationLevel: ConfirmationLevel? = null,
-    val lastGnssSample: GnssSample? = null,
-    val lastGnssSequence: Long? = null,
-    val hasValidGnssFix: Boolean = false,
+    val phoneLocationState: PhoneLocationState = PhoneLocationState.INACTIVE_OUTSIDE_SOS,
+    val lastPhoneLocationSample: PhoneLocationSample? = null,
+    val lastLocationSequence: Long? = null,
+    val hasValidPhoneLocation: Boolean = false,
     val sessionStartedAt: Instant? = null,
     val lastTransitionAt: Instant? = null,
     val lastErrorReason: String? = null,
@@ -40,7 +41,7 @@ data class SosStateSnapshot(
             SosState.LOCAL_EVENT_SAVED,
             SosState.SESSION_CREATING,
             SosState.SESSION_CREATED,
-            SosState.WAITING_GNSS,
+            SosState.WAITING_LOCATION,
             SosState.ALERT_PENDING,
             SosState.ALERT_ACCEPTED,
             SosState.ALERT_SENT,
@@ -50,9 +51,9 @@ data class SosStateSnapshot(
             SosState.RETRY_PENDING,
         )
 
-        val GNSS_ACCEPTING_STATES: Set<SosState> = setOf(
+        val LOCATION_ACCEPTING_STATES: Set<SosState> = setOf(
             SosState.SESSION_CREATED,
-            SosState.WAITING_GNSS,
+            SosState.WAITING_LOCATION,
             SosState.TRACKING,
             SosState.DEGRADED,
         )
@@ -66,6 +67,7 @@ data class SosStateSnapshot(
 }
 
 sealed interface SosAction {
+    data class HydrateProcessedEventIds(val eventIds: Set<String>) : SosAction
     data class ArmMonitoring(val deviceId: String) : SosAction
     data object DisarmMonitoring : SosAction
     data class ReceiveSosTrigger(val event: SosEvent) : SosAction
@@ -73,10 +75,13 @@ sealed interface SosAction {
     data class RequestRemoteSession(val eventId: String) : SosAction
     data class ConfirmSessionCreated(
         val emergencyId: String,
-        val hasGnssFix: Boolean,
+        val hasPhoneLocation: Boolean = false,
     ) : SosAction
     data class UpdateAlertState(val alertState: AlertDeliveryState) : SosAction
-    data class ReceiveGnssSample(val sample: GnssSample) : SosAction
+    data class ReceivePhoneLocationSample(
+        val sample: PhoneLocationSample,
+        val allowMockInDemo: Boolean = false,
+    ) : SosAction
     data class MarkDegraded(val reason: String) : SosAction
     data class MarkRetryPending(val reason: String) : SosAction
     data class MarkFailed(val reason: String) : SosAction
@@ -93,7 +98,8 @@ sealed interface SosTransitionResult {
 }
 
 /**
- * Máquina de estados SOS livre de dependências do Android Framework (testável em JVM).
+ * Máquina de estados SOS conforme `Docs/Pulseira_SOS_Android_v1.2.md` §7,
+ * livre de dependências do Android Framework (100% testável em JVM).
  */
 class SosStateMachine(
     initialSnapshot: SosStateSnapshot = SosStateSnapshot(),
@@ -108,6 +114,9 @@ class SosStateMachine(
         val now = clock()
 
         val result = when (action) {
+            is SosAction.HydrateProcessedEventIds -> SosTransitionResult.Applied(
+                current.copy(processedEventIds = current.processedEventIds + action.eventIds),
+            )
             is SosAction.ArmMonitoring -> handleArmMonitoring(current, action, now)
             SosAction.DisarmMonitoring -> handleDisarmMonitoring(current, now)
             is SosAction.ReceiveSosTrigger -> handleReceiveSosTrigger(current, action, now)
@@ -115,7 +124,7 @@ class SosStateMachine(
             is SosAction.RequestRemoteSession -> handleRequestRemoteSession(current, action, now)
             is SosAction.ConfirmSessionCreated -> handleConfirmSessionCreated(current, action, now)
             is SosAction.UpdateAlertState -> handleUpdateAlertState(current, action, now)
-            is SosAction.ReceiveGnssSample -> handleReceiveGnssSample(current, action, now)
+            is SosAction.ReceivePhoneLocationSample -> handleReceivePhoneLocationSample(current, action, now)
             is SosAction.MarkDegraded -> handleMarkDegraded(current, action, now)
             is SosAction.MarkRetryPending -> handleMarkRetryPending(current, action, now)
             is SosAction.MarkFailed -> handleMarkFailed(current, action, now)
@@ -146,6 +155,7 @@ class SosStateMachine(
             current.copy(
                 state = SosState.MONITORING,
                 armedDeviceId = action.deviceId,
+                phoneLocationState = PhoneLocationState.INACTIVE_OUTSIDE_SOS,
                 lastTransitionAt = now,
                 lastErrorReason = null,
             ),
@@ -160,6 +170,7 @@ class SosStateMachine(
             current.copy(
                 state = SosState.IDLE,
                 armedDeviceId = null,
+                phoneLocationState = PhoneLocationState.INACTIVE_OUTSIDE_SOS,
                 lastTransitionAt = now,
                 lastErrorReason = null,
             ),
@@ -193,9 +204,10 @@ class SosStateMachine(
                 activeEmergencyId = null,
                 alertDeliveryState = AlertDeliveryState.NOT_REQUESTED,
                 confirmationLevel = ConfirmationLevel.BLE_RECEIVED,
-                lastGnssSample = null,
-                lastGnssSequence = null,
-                hasValidGnssFix = event.gnssFixValid == true,
+                phoneLocationState = PhoneLocationState.WAITING_PROVIDER,
+                lastPhoneLocationSample = null,
+                lastLocationSequence = null,
+                hasValidPhoneLocation = event.locationAvailable == true,
                 sessionStartedAt = now,
                 lastTransitionAt = now,
                 lastErrorReason = null,
@@ -249,14 +261,16 @@ class SosStateMachine(
         if (current.state != SosState.SESSION_CREATING || action.emergencyId.isBlank()) {
             return SosTransitionResult.Rejected("Confirmação de sessão inválida em ${current.state}", current)
         }
-        val nextState = if (action.hasGnssFix) SosState.SESSION_CREATED else SosState.WAITING_GNSS
+        val nextState = if (action.hasPhoneLocation) SosState.SESSION_CREATED else SosState.WAITING_LOCATION
+        val locState = if (action.hasPhoneLocation) PhoneLocationState.VALID else PhoneLocationState.WAITING_PROVIDER
         return SosTransitionResult.Applied(
             current.copy(
                 state = nextState,
                 activeEmergencyId = action.emergencyId,
                 alertDeliveryState = AlertDeliveryState.ALERT_PENDING,
                 confirmationLevel = ConfirmationLevel.BACKEND_REGISTERED,
-                hasValidGnssFix = action.hasGnssFix,
+                phoneLocationState = locState,
+                hasValidPhoneLocation = action.hasPhoneLocation,
                 lastTransitionAt = now,
                 lastErrorReason = null,
             ),
@@ -286,28 +300,25 @@ class SosStateMachine(
         )
     }
 
-    private fun handleReceiveGnssSample(
+    private fun handleReceivePhoneLocationSample(
         current: SosStateSnapshot,
-        action: SosAction.ReceiveGnssSample,
+        action: SosAction.ReceivePhoneLocationSample,
         now: Instant,
     ): SosTransitionResult {
-        if (current.state !in SosStateSnapshot.GNSS_ACCEPTING_STATES) {
-            return SosTransitionResult.Rejected("Amostra GNSS rejeitada fora de sessão SOS ativa (${current.state})", current)
+        if (current.state !in SosStateSnapshot.LOCATION_ACCEPTING_STATES) {
+            return SosTransitionResult.Rejected("Localização do telefone rejeitada fora de sessão SOS ativa (${current.state})", current)
         }
         val sample = action.sample
-        val validation = sample.validate()
-        if (validation is GnssValidationResult.Invalid) {
+        val validation = sample.validate(allowMockInDemo = action.allowMockInDemo)
+        if (validation is LocationValidationResult.Invalid) {
             return SosTransitionResult.Rejected(validation.reason, current)
         }
-        if (current.armedDeviceId != null && sample.deviceId != current.armedDeviceId) {
-            return SosTransitionResult.Rejected("Amostra GNSS de dispositivo não associado (${sample.deviceId})", current)
-        }
         if (sample.sessionEventId != null && current.activeEventId != null && sample.sessionEventId != current.activeEventId) {
-            return SosTransitionResult.Rejected("Amostra GNSS pertence a outro event_id", current)
+            return SosTransitionResult.Rejected("Amostra de localização pertence a outro event_id", current)
         }
-        if (current.lastGnssSequence != null && sample.sequence <= current.lastGnssSequence) {
+        if (current.lastLocationSequence != null && sample.sequence <= current.lastLocationSequence) {
             return SosTransitionResult.IdempotentIgnored(
-                "Amostra GNSS duplicada ou regressiva (seq=${sample.sequence} <= ${current.lastGnssSequence})",
+                "Amostra de localização duplicada ou regressiva (seq=${sample.sequence} <= ${current.lastLocationSequence})",
                 current,
             )
         }
@@ -315,9 +326,10 @@ class SosStateMachine(
         return SosTransitionResult.Applied(
             current.copy(
                 state = SosState.TRACKING,
-                lastGnssSample = sample,
-                lastGnssSequence = sample.sequence,
-                hasValidGnssFix = sample.fixType != GnssFixType.NO_FIX && sample.fixType != GnssFixType.UNKNOWN,
+                phoneLocationState = PhoneLocationState.VALID,
+                lastPhoneLocationSample = sample,
+                lastLocationSequence = sample.sequence,
+                hasValidPhoneLocation = true,
                 lastTransitionAt = now,
                 lastErrorReason = null,
             ),
@@ -369,6 +381,7 @@ class SosStateMachine(
         return SosTransitionResult.Applied(
             current.copy(
                 state = SosState.FAILED,
+                phoneLocationState = PhoneLocationState.INACTIVE_OUTSIDE_SOS,
                 lastTransitionAt = now,
                 lastErrorReason = action.reason,
             ),
@@ -382,6 +395,7 @@ class SosStateMachine(
         return SosTransitionResult.Applied(
             current.copy(
                 state = SosState.CLOSING,
+                phoneLocationState = PhoneLocationState.INACTIVE_OUTSIDE_SOS,
                 lastTransitionAt = now,
             ),
         )
@@ -394,6 +408,7 @@ class SosStateMachine(
         return SosTransitionResult.Applied(
             current.copy(
                 state = SosState.CLOSED,
+                phoneLocationState = PhoneLocationState.INACTIVE_OUTSIDE_SOS,
                 lastTransitionAt = now,
             ),
         )
@@ -406,6 +421,7 @@ class SosStateMachine(
         return SosTransitionResult.Applied(
             current.copy(
                 state = SosState.EXPIRED,
+                phoneLocationState = PhoneLocationState.INACTIVE_OUTSIDE_SOS,
                 lastTransitionAt = now,
             ),
         )
@@ -430,6 +446,7 @@ class SosStateMachine(
             SosStateSnapshot(
                 state = nextState,
                 armedDeviceId = nextDeviceId,
+                phoneLocationState = PhoneLocationState.INACTIVE_OUTSIDE_SOS,
                 processedEventIds = current.processedEventIds,
                 lastTransitionAt = now,
             ),

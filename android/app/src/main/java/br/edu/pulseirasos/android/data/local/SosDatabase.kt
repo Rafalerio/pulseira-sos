@@ -23,7 +23,7 @@ import br.edu.pulseirasos.android.data.local.entity.SosEventEntity
         EmergencySessionEntity::class,
         PendingOperationEntity::class,
     ],
-    version = 1,
+    version = 2,
     exportSchema = true,
 )
 abstract class SosDatabase : RoomDatabase() {
@@ -39,6 +39,6 @@ abstract class SosDatabase : RoomDatabase() {
                 context.applicationContext,
                 SosDatabase::class.java,
                 "pulseira_sos_local.db",
-            ).build()
+            ).fallbackToDestructiveMigration(true).build()
     }
 }

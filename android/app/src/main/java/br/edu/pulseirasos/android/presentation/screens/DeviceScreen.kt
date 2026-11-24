@@ -12,12 +12,14 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import br.edu.pulseirasos.android.presentation.ui.BadgeTone
@@ -31,6 +33,18 @@ fun DeviceScreen(
     uiState: DeviceUiState,
     onSaveDevice: (deviceId: String, displayName: String, isSimulatedDemo: Boolean) -> Unit,
     onRemoveDevice: (deviceId: String) -> Unit,
+    onSelectSimulatorMode: (Boolean) -> Unit,
+    onConnectTransport: () -> Unit,
+    onDisconnectTransport: () -> Unit,
+    onToggleFailNextAck: () -> Unit,
+    onSimEmitValidSos: () -> Unit,
+    onSimEmitDeviceStatus: () -> Unit,
+    onSimEmitDuplicateSos: () -> Unit,
+    onSimEmitRegressiveSeq: () -> Unit,
+    onSimEmitMalformed: () -> Unit,
+    onSimEmitIncompatibleVersion: () -> Unit,
+    onSimEmitUnassociatedDevice: () -> Unit,
+    onSimConnectionLoss: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var deviceIdInput by remember { mutableStateOf("") }
@@ -43,26 +57,59 @@ fun DeviceScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text("Dispositivo (Pulseira SOS)", style = MaterialTheme.typography.titleLarge)
+        Text("Dispositivo e Contrato BLE (v1.2)", style = MaterialTheme.typography.titleLarge)
 
         SectionCard(
-            title = "Estado da Integração BLE",
-            badge = { StatusBadge("Contrato Pendente", BadgeTone.WARNING) },
+            title = "Estado do Transporte BLE",
+            badge = {
+                val label = when {
+                    uiState.bleStatus.isSimulatedDemo -> "DEMO / MOCK"
+                    uiState.bleStatus.isContractConfigured -> uiState.bleStatus.phaseName
+                    else -> "Hardware Pendente"
+                }
+                val tone = when {
+                    uiState.bleStatus.isSimulatedDemo -> BadgeTone.WARNING
+                    uiState.bleStatus.isContractConfigured -> BadgeTone.INFO
+                    else -> BadgeTone.WARNING
+                }
+                StatusBadge(label, tone)
+            },
         ) {
+            InfoRow("Modo ativo", uiState.bleStatus.transportModeLabel)
+            InfoRow("Fase GATT", uiState.bleStatus.phaseName)
+            InfoRow("Conexão", uiState.bleStatus.connectionState.name)
+            InfoRow("ACKs enviados", uiState.bleStatus.acksSentCount.toString())
+            InfoRow("Último ACK (event_id)", uiState.bleStatus.lastAckedEventId ?: "-")
             Text(uiState.bleStatus.statusNote, style = MaterialTheme.typography.bodyMedium)
-            InfoRow("Conexão GATT", uiState.bleStatus.connectionState.name)
             Text(
-                text = "UUIDs de serviço/características BLE e formato binário ainda aguardam contrato do firmware Arduino.",
-                style = MaterialTheme.typography.bodyMedium,
+                text = "Hardware v1.2: Arduino Uno R3 (ATmega328P) sem GPS/GNSS. Módulo BLE externo GATT Peripheral (Notify + Write) e UUIDs ainda não foram definidos.",
+                style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Button(
+                    onClick = onConnectTransport,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text("Conectar")
+                }
+                OutlinedButton(
+                    onClick = onDisconnectTransport,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text("Desconectar")
+                }
+            }
         }
 
-        SectionCard(title = "Cadastrar Registro Local (Room)") {
+        SectionCard(title = "Associar Pulseira Local (Room)") {
             OutlinedTextField(
                 value = deviceIdInput,
                 onValueChange = { deviceIdInput = it },
-                label = { Text("ID lógico (ex.: WRIST-001)") },
+                label = { Text("ID lógico / endereço (ex.: WRIST-001)") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
             )
@@ -87,12 +134,12 @@ fun DeviceScreen(
                 ) {
                     Text("Salvar local")
                 }
-                if (uiState.isDemoMode) {
+                if (uiState.isSimulatorAvailable) {
                     OutlinedButton(
-                        onClick = { onSaveDevice("DEMO-WRIST-001", "Pulseira Demo Arduino", true) },
+                        onClick = { onSaveDevice("DEMO-WRIST-001", "Pulseira Demo Uno R3", true) },
                         modifier = Modifier.weight(1f),
                     ) {
-                        Text("Simular (DEMO)")
+                        Text("Criar Demo (MOCK)")
                     }
                 }
             }
@@ -105,6 +152,106 @@ fun DeviceScreen(
             }
         }
 
+        if (uiState.isSimulatorAvailable) {
+            SectionCard(
+                title = "Simulador BLE (DEMO / MOCK)",
+                badge = { StatusBadge("Simulação Explícita", BadgeTone.WARNING) },
+            ) {
+                Text(
+                    text = "AVISO: Este simulador NÃO utiliza rádio Bluetooth físico e NÃO envia alertas externos reais. Exclusivo para validar protocolo, persistência antes do ACK e rejeição de falhas.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text("Usar transporte Simulador DEMO/MOCK", style = MaterialTheme.typography.bodyMedium)
+                    Switch(
+                        checked = uiState.isSimulatorSelected,
+                        onCheckedChange = onSelectSimulatorMode,
+                    )
+                }
+                if (uiState.isSimulatorSelected) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text("Falhar próximo envio de ACK", style = MaterialTheme.typography.bodyMedium)
+                        Switch(
+                            checked = uiState.failNextAckWrite,
+                            onCheckedChange = { onToggleFailNextAck() },
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Button(onClick = onSimEmitValidSos, modifier = Modifier.weight(1f)) {
+                            Text("Emitir SOS válido")
+                        }
+                        OutlinedButton(onClick = onSimEmitDeviceStatus, modifier = Modifier.weight(1f)) {
+                            Text("DEVICE_STATUS")
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedButton(onClick = onSimEmitDuplicateSos, modifier = Modifier.weight(1f)) {
+                            Text("Repetir duplicado")
+                        }
+                        OutlinedButton(onClick = onSimEmitRegressiveSeq, modifier = Modifier.weight(1f)) {
+                            Text("Seq. regressiva")
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedButton(onClick = onSimEmitMalformed, modifier = Modifier.weight(1f)) {
+                            Text("Payload inválido")
+                        }
+                        OutlinedButton(onClick = onSimEmitIncompatibleVersion, modifier = Modifier.weight(1f)) {
+                            Text("Versão v99")
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedButton(onClick = onSimEmitUnassociatedDevice, modifier = Modifier.weight(1f)) {
+                            Text("Disp. intruso")
+                        }
+                        OutlinedButton(onClick = onSimConnectionLoss, modifier = Modifier.weight(1f)) {
+                            Text("Queda de link")
+                        }
+                    }
+                    if (uiState.writtenAckFrames.isNotEmpty()) {
+                        Text(
+                            text = "Último quadro ACK gravado em APP_COMMAND: ${uiState.writtenAckFrames.last()}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        }
+
+        SectionCard(title = "Diagnóstico Sanitizado BLE (${uiState.diagnostics.size})") {
+            if (uiState.diagnostics.isEmpty()) {
+                Text("Nenhum evento diagnóstico BLE registrado.", style = MaterialTheme.typography.bodyMedium)
+            } else {
+                uiState.diagnostics.take(8).forEach { entry ->
+                    Text(
+                        text = "[${entry.category}] ${entry.message}",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+            }
+        }
+
         SectionCard(title = "Pulseiras Persistidas (${uiState.devices.size})") {
             if (uiState.devices.isEmpty()) {
                 Text("Nenhuma pulseira salva no Room.", style = MaterialTheme.typography.bodyMedium)
@@ -114,7 +261,7 @@ fun DeviceScreen(
                         title = device.displayName,
                         badge = {
                             StatusBadge(
-                                label = if (device.isSimulatedDemo) "DEMO" else device.connectionState.name,
+                                label = if (device.isSimulatedDemo) "DEMO / MOCK" else device.connectionState.name,
                                 tone = if (device.isSimulatedDemo) BadgeTone.WARNING else BadgeTone.INFO,
                             )
                         },
@@ -122,7 +269,8 @@ fun DeviceScreen(
                         InfoRow("ID", device.deviceId)
                         InfoRow("Principal", if (device.isPrimary) "Sim" else "Não")
                         InfoRow("Firmware", device.firmwareVersion ?: "Não informado")
-                        InfoRow("Fix GNSS", device.lastGnssFixState.name)
+                        InfoRow("Bateria", device.lastKnownBattery?.let { "$it%" } ?: "Não reportada")
+                        InfoRow("Estado Localização Tel.", device.lastPhoneLocationState.name)
                         OutlinedButton(
                             onClick = { onRemoveDevice(device.deviceId) },
                             modifier = Modifier.fillMaxWidth(),

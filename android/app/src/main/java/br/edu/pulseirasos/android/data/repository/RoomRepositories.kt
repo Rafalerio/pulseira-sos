@@ -8,26 +8,20 @@ import br.edu.pulseirasos.android.data.local.dao.SosEventDao
 import br.edu.pulseirasos.android.data.mapper.toDomain
 import br.edu.pulseirasos.android.data.mapper.toEntity
 import br.edu.pulseirasos.android.domain.model.AlertDeliveryState
-import br.edu.pulseirasos.android.domain.model.ConnectionState
 import br.edu.pulseirasos.android.domain.model.EmergencyContact
 import br.edu.pulseirasos.android.domain.model.EmergencySession
-import br.edu.pulseirasos.android.domain.model.GnssSample
 import br.edu.pulseirasos.android.domain.model.PairedDevice
 import br.edu.pulseirasos.android.domain.model.PendingOperation
+import br.edu.pulseirasos.android.domain.model.PhoneLocationSample
 import br.edu.pulseirasos.android.domain.model.SosEvent
 import br.edu.pulseirasos.android.domain.repository.AlertGatewayMode
 import br.edu.pulseirasos.android.domain.repository.BackendCreateSessionRequest
 import br.edu.pulseirasos.android.domain.repository.BackendCreateSessionResponse
-import br.edu.pulseirasos.android.domain.repository.BleLinkContract
-import br.edu.pulseirasos.android.domain.repository.BleLinkStatus
 import br.edu.pulseirasos.android.domain.repository.ContactRepository
 import br.edu.pulseirasos.android.domain.repository.DeviceRepository
 import br.edu.pulseirasos.android.domain.repository.EmergencyBackendContract
 import br.edu.pulseirasos.android.domain.repository.SosHistoryRepository
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.map
 
 class RoomDeviceRepository(
@@ -87,6 +81,12 @@ class RoomSosHistoryRepository(
     override fun observePendingOperations(): Flow<List<PendingOperation>> =
         pendingDao.observeAll().map { list -> list.map { it.toDomain() } }
 
+    override suspend fun getEventById(eventId: String): SosEvent? =
+        eventDao.getById(eventId)?.toDomain()
+
+    override suspend fun getLastDeviceSequence(deviceId: String): Long? =
+        eventDao.maxSequenceForDevice(deviceId)
+
     override suspend fun saveEvent(event: SosEvent) {
         eventDao.upsert(event.toEntity())
     }
@@ -101,35 +101,11 @@ class RoomSosHistoryRepository(
 }
 
 /**
- * Placeholder BLE explícito para a Etapa 02 enquanto UUIDs GATT e protocolo binário
- * do firmware Arduino ainda não estão definidos (`Docs/Pulseira_SOS_Android_v1.1.md` §16).
+ * Contrato de backend para a Etapa 03 (`v1.2 §9.6–9.7`):
+ * - Em `demo`: utiliza `MockAlertGateway` local explícito, sem chamadas de rede nem envio real de WhatsApp.
+ * - Em `debug`/`release`: sinaliza que o backend remoto confiável ainda não está integrado nesta etapa.
  */
-class UnconfiguredBleLinkContract(
-    private val isDemoMode: Boolean,
-) : BleLinkContract {
-    private val _linkStatus = MutableStateFlow(
-        BleLinkStatus(
-            isContractConfigured = false,
-            connectionState = ConnectionState.DISCONNECTED,
-            statusNote = if (isDemoMode) {
-                "DEMO: integração física BLE não configurada (somente simulação local disponível)"
-            } else {
-                "Contrato BLE/UUIDs pendente de definição com firmware Arduino"
-            },
-        ),
-    )
-    override val linkStatus: StateFlow<BleLinkStatus> = _linkStatus.asStateFlow()
-
-    override suspend fun sendAck(eventId: String): Result<Unit> =
-        Result.failure(IllegalStateException("Contrato BLE físico ainda não implementado na Etapa 02"))
-}
-
-/**
- * Contrato de backend para a Etapa 02:
- * - Em `demo`: utiliza simulação local explícita (`MockAlertGateway`), sem chamadas de rede reais.
- * - Em `debug`/`release`: sinaliza que o backend confiável real ainda está pendente.
- */
-class Stage2EmergencyBackendContract(
+class Stage3EmergencyBackendContract(
     private val isDemoMode: Boolean,
 ) : EmergencyBackendContract {
     override val isRealBackendConfigured: Boolean = false
@@ -139,7 +115,7 @@ class Stage2EmergencyBackendContract(
     override suspend fun createEmergency(request: BackendCreateSessionRequest): Result<BackendCreateSessionResponse> {
         if (!isDemoMode) {
             return Result.failure(
-                IllegalStateException("Backend confiável não configurado nesta etapa (Etapa 02)"),
+                IllegalStateException("Backend remoto confiável não integrado nesta etapa (Etapa 03)"),
             )
         }
         return Result.success(
@@ -152,10 +128,10 @@ class Stage2EmergencyBackendContract(
         )
     }
 
-    override suspend fun publishLocation(emergencyId: String, sample: GnssSample): Result<Unit> {
+    override suspend fun publishLocation(emergencyId: String, sample: PhoneLocationSample): Result<Unit> {
         if (!isDemoMode) {
             return Result.failure(
-                IllegalStateException("Backend confiável não configurado nesta etapa (Etapa 02)"),
+                IllegalStateException("Backend remoto confiável não integrado nesta etapa (Etapa 03)"),
             )
         }
         return Result.success(Unit)
@@ -164,7 +140,7 @@ class Stage2EmergencyBackendContract(
     override suspend fun requestCloseEmergency(emergencyId: String): Result<Unit> {
         if (!isDemoMode) {
             return Result.failure(
-                IllegalStateException("Backend confiável não configurado nesta etapa (Etapa 02)"),
+                IllegalStateException("Backend remoto confiável não integrado nesta etapa (Etapa 03)"),
             )
         }
         return Result.success(Unit)

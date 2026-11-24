@@ -168,7 +168,8 @@ fun SosRootApp(container: AppContainer) {
                         factory = viewModelFactory {
                             DeviceViewModel(
                                 deviceRepository = container.deviceRepository,
-                                bleLinkContract = container.bleLinkContract,
+                                selectableTransport = container.bleTransport,
+                                coordinator = container.bleCoordinator,
                                 runtimeConfig = container.runtimeConfig,
                             )
                         },
@@ -178,6 +179,18 @@ fun SosRootApp(container: AppContainer) {
                         uiState = state,
                         onSaveDevice = vm::saveManualDevice,
                         onRemoveDevice = vm::removeDevice,
+                        onSelectSimulatorMode = vm::selectSimulatorMode,
+                        onConnectTransport = vm::connectTransport,
+                        onDisconnectTransport = vm::disconnectTransport,
+                        onToggleFailNextAck = vm::toggleFailNextAckWrite,
+                        onSimEmitValidSos = vm::simEmitValidSos,
+                        onSimEmitDeviceStatus = vm::simEmitDeviceStatus,
+                        onSimEmitDuplicateSos = vm::simEmitDuplicateSos,
+                        onSimEmitRegressiveSeq = vm::simEmitRegressiveSequence,
+                        onSimEmitMalformed = vm::simEmitMalformedPayload,
+                        onSimEmitIncompatibleVersion = vm::simEmitIncompatibleVersion,
+                        onSimEmitUnassociatedDevice = vm::simEmitUnassociatedDevice,
+                        onSimConnectionLoss = vm::simConnectionLoss,
                     )
                 }
 
@@ -205,10 +218,9 @@ fun SosRootApp(container: AppContainer) {
                         factory = viewModelFactory {
                             EmergencyViewModel(
                                 stateMachine = container.sosStateMachine,
+                                bleLinkContract = container.bleLinkContract,
+                                simulator = container.demoMockBleSimulator,
                                 deviceRepository = container.deviceRepository,
-                                contactRepository = container.contactRepository,
-                                historyRepository = container.historyRepository,
-                                backendContract = container.backendContract,
                                 runtimeConfig = container.runtimeConfig,
                             )
                         },
@@ -216,8 +228,8 @@ fun SosRootApp(container: AppContainer) {
                     val state by vm.uiState.collectAsStateWithLifecycle()
                     EmergencyScreen(
                         uiState = state,
-                        onSimulateTrigger = vm::simulateDemoSosTrigger,
-                        onSimulateGnssSample = vm::simulateDemoGnssSample,
+                        onTriggerSimulatedBleSos = vm::triggerSimulatedBleSos,
+                        onSimulatePhoneLocationSample = vm::simulateDemoPhoneLocationSample,
                         onConfirmClose = vm::confirmAndCloseSession,
                     )
                 }

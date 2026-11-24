@@ -4,8 +4,10 @@ import androidx.room.Entity
 import androidx.room.PrimaryKey
 
 /**
- * Entidades Room alinhadas a `Docs/Pulseira_SOS_Android_v1.1.md` §10.1.
+ * Entidades Room alinhadas a `Docs/Pulseira_SOS_Android_v1.2.md` §10.1.
  * Por minimização LGPD, `PairedDeviceEntity` não armazena coordenadas geográficas.
+ * A pulseira (Arduino Uno R3) não possui GPS/GNSS; campos de posição referem-se exclusivamente
+ * ao estado da localização do smartphone associado durante uma sessão SOS ativa.
  */
 @Entity(tableName = "paired_devices")
 data class PairedDeviceEntity(
@@ -14,8 +16,8 @@ data class PairedDeviceEntity(
     val displayName: String,
     val associationId: String?,
     val lastKnownBattery: Int?,
-    val lastGnssFixState: String,
-    val lastGnssSampleReceivedAtEpochMs: Long?,
+    val lastPhoneLocationState: String,
+    val lastPhoneLocationReceivedAtEpochMs: Long?,
     val lastSeenAtEpochMs: Long?,
     val connectionState: String,
     val firmwareVersion: String?,
@@ -42,7 +44,7 @@ data class SosEventEntity(
     val deviceSequence: Long,
     val protocolVersion: Int,
     val receivedAtEpochMs: Long,
-    val gnssFixValid: Boolean?,
+    val locationAvailable: Boolean?,
     val lastLocationSequence: Long?,
     val triggeredAtEpochMs: Long?,
     val processingState: String,
@@ -59,11 +61,11 @@ data class EmergencySessionEntity(
     val startedAtEpochMs: Long,
     val endedAtEpochMs: Long?,
     val sessionState: String,
-    val gnssState: String,
+    val phoneLocationState: String,
     val alertState: String,
     val trackingUrl: String?,
-    val lastGnssSequence: Long?,
-    val lastGnssFixState: String?,
+    val lastLocationSequence: Long?,
+    val lastPhoneLocationState: String?,
     val expiresAtEpochMs: Long?,
     val isSimulatedDemo: Boolean,
 )

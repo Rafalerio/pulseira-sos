@@ -4,11 +4,11 @@ import br.edu.pulseirasos.android.domain.model.AlertDeliveryState
 import br.edu.pulseirasos.android.domain.model.ConnectionState
 import br.edu.pulseirasos.android.domain.model.EmergencyContact
 import br.edu.pulseirasos.android.domain.model.EmergencySession
-import br.edu.pulseirasos.android.domain.model.GnssFixType
 import br.edu.pulseirasos.android.domain.model.PairedDevice
 import br.edu.pulseirasos.android.domain.model.PendingOperation
 import br.edu.pulseirasos.android.domain.model.PendingOperationStatus
 import br.edu.pulseirasos.android.domain.model.PendingOperationType
+import br.edu.pulseirasos.android.domain.model.PhoneLocationState
 import br.edu.pulseirasos.android.domain.model.SosEvent
 import br.edu.pulseirasos.android.domain.model.SosEventProcessingState
 import br.edu.pulseirasos.android.domain.model.SosState
@@ -19,19 +19,19 @@ import java.time.Instant
 class EntityMappersTest {
 
     @Test
-    fun `round-trip mapping preserves all domain and Room entity fields`() {
-        val now = Instant.ofEpochMilli(1_795_000_000_000L)
+    fun `round-trip mapping preserves all v1_2 domain and Room entity fields`() {
+        val now = Instant.ofEpochMilli(1_795_500_000_000L)
 
         val device = PairedDevice(
             deviceId = "WRIST-001",
-            displayName = "Pulseira Principal",
+            displayName = "Pulseira Uno R3",
             associationId = "assoc-1",
-            lastKnownBattery = 90,
-            lastGnssFixState = GnssFixType.FIX_3D,
-            lastGnssSampleReceivedAt = now,
+            lastKnownBattery = null,
+            lastPhoneLocationState = PhoneLocationState.INACTIVE_OUTSIDE_SOS,
+            lastPhoneLocationReceivedAt = null,
             lastSeenAt = now,
-            connectionState = ConnectionState.BONDED,
-            firmwareVersion = "1.0.0",
+            connectionState = ConnectionState.CONNECTED,
+            firmwareVersion = "0.3.0",
             isPrimary = true,
             isSimulatedDemo = false,
         )
@@ -53,9 +53,9 @@ class EntityMappersTest {
             deviceSequence = 42L,
             protocolVersion = 1,
             receivedAt = now,
-            gnssFixValid = true,
-            lastLocationSequence = 7L,
-            triggeredAt = now.minusSeconds(2),
+            locationAvailable = false,
+            lastLocationSequence = null,
+            triggeredAt = null,
             processingState = SosEventProcessingState.LOCAL_EVENT_SAVED,
             emergencyId = null,
             lastError = null,
@@ -68,25 +68,25 @@ class EntityMappersTest {
             eventId = "evt-1",
             startedAt = now,
             endedAt = null,
-            sessionState = SosState.TRACKING,
-            gnssState = GnssFixType.FIX_3D,
+            sessionState = SosState.WAITING_LOCATION,
+            phoneLocationState = PhoneLocationState.WAITING_PROVIDER,
             alertState = AlertDeliveryState.ALERT_PENDING,
             trackingUrl = null,
-            lastGnssSequence = 7L,
-            lastGnssFixState = GnssFixType.FIX_3D,
+            lastLocationSequence = null,
+            lastPhoneLocationState = PhoneLocationState.WAITING_PROVIDER,
             expiresAt = now.plusSeconds(3600),
             isSimulatedDemo = true,
         )
         assertEquals(session, session.toEntity().toDomain())
 
         val op = PendingOperation(
-            operationId = "op-1",
-            operationType = PendingOperationType.CREATE_SESSION,
-            idempotencyKey = "evt-1",
+            operationId = "op-ack-1",
+            operationType = PendingOperationType.SEND_BLE_ACK,
+            idempotencyKey = "ack:evt-1",
             payloadReference = "sosEvents/evt-1",
             createdAt = now,
-            attemptCount = 2,
-            nextAttemptAt = now.plusSeconds(30),
+            attemptCount = 1,
+            nextAttemptAt = now.plusSeconds(5),
             status = PendingOperationStatus.PENDING,
         )
         assertEquals(op, op.toEntity().toDomain())

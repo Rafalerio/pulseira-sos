@@ -34,12 +34,11 @@ fun DashboardScreen(
 ) {
     val readinessTone = when (uiState.readiness) {
         ReadinessStatus.READY -> BadgeTone.OK
-        ReadinessStatus.READY_GNSS_PENDING -> BadgeTone.INFO
         ReadinessStatus.NOT_READY,
         ReadinessStatus.BLUETOOTH_DISABLED,
         ReadinessStatus.DEVICE_DISCONNECTED,
-        ReadinessStatus.GNSS_NO_FIX,
-        ReadinessStatus.GNSS_STALE,
+        ReadinessStatus.LOCATION_UNAVAILABLE,
+        ReadinessStatus.LOCATION_STALE,
         ReadinessStatus.NETWORK_UNAVAILABLE,
         ReadinessStatus.MONITORING_INTERRUPTED,
         -> BadgeTone.WARNING
@@ -66,13 +65,11 @@ fun DashboardScreen(
                 style = MaterialTheme.typography.bodyMedium,
             )
             InfoRow("Máquina SOS", uiState.sosSnapshot.state.name)
-            InfoRow(
-                "Contrato BLE",
-                if (uiState.bleStatus.isContractConfigured) "Configurado" else "Pendente de contrato",
-            )
+            InfoRow("Transporte BLE", uiState.bleStatus.transportModeLabel)
+            InfoRow("Fase BLE", uiState.bleStatus.phaseName)
             InfoRow(
                 "Backend Firebase",
-                if (uiState.runtimeConfig?.backendConfigured == true) "Conectado" else "Pendente (Etapa 02)",
+                if (uiState.runtimeConfig?.backendConfigured == true) "Conectado" else "Pendente (Etapa futura)",
             )
             OutlinedButton(
                 onClick = onRefreshStatus,
@@ -83,7 +80,7 @@ fun DashboardScreen(
         }
 
         SectionCard(
-            title = "Pulseira Associada",
+            title = "Pulseira Associada (Arduino Uno R3)",
             badge = {
                 StatusBadge(
                     label = if (uiState.primaryDevice != null) "Cadastrada (Room)" else "Ausente",
@@ -95,15 +92,15 @@ fun DashboardScreen(
             if (device != null) {
                 InfoRow("Dispositivo", "${device.displayName} (${device.deviceId})")
                 InfoRow("Conexão BLE", device.connectionState.name)
-                InfoRow("Bateria", device.lastKnownBattery?.let { "$it%" } ?: "Indisponível")
+                InfoRow("Bateria", device.lastKnownBattery?.let { "$it%" } ?: "Não reportada")
                 if (device.isSimulatedDemo) {
-                    StatusBadge("DEMO / Simulado", BadgeTone.WARNING)
+                    StatusBadge("DEMO / MOCK Simulado", BadgeTone.WARNING)
                 }
             } else {
                 Text("Nenhuma pulseira registrada localmente.", style = MaterialTheme.typography.bodyMedium)
             }
             OutlinedButton(onClick = onOpenDevice, modifier = Modifier.fillMaxWidth()) {
-                Text("Gerenciar Dispositivo")
+                Text("Gerenciar Dispositivo / Simulador BLE")
             }
         }
 
@@ -145,6 +142,10 @@ fun DashboardScreen(
             InfoRow(
                 "Permissões BLE/Notif.",
                 if (uiState.permissions.allEssentialPermissionsGranted) "Concedidas" else "Pendentes",
+            )
+            InfoRow(
+                "Fonte de localização",
+                "Smartphone (exclusivamente durante SOS — Etapa 04)",
             )
         }
 

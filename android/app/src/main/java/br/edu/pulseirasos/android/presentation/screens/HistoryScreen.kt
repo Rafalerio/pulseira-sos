@@ -40,7 +40,7 @@ fun HistoryScreen(
                         title = evt.eventId,
                         badge = {
                             StatusBadge(
-                                label = if (evt.isSimulatedDemo) "DEMO" else evt.processingState.name,
+                                label = if (evt.isSimulatedDemo) "DEMO / MOCK" else evt.processingState.name,
                                 tone = if (evt.isSimulatedDemo) BadgeTone.WARNING else BadgeTone.INFO,
                             )
                         },
@@ -49,6 +49,9 @@ fun HistoryScreen(
                         InfoRow("Sequência BLE", evt.deviceSequence.toString())
                         InfoRow("Estado", evt.processingState.name)
                         InfoRow("Recebido em", evt.receivedAt.toString())
+                        if (evt.lastError != null) {
+                            InfoRow("Aviso", evt.lastError)
+                        }
                     }
                 }
             }
@@ -63,7 +66,7 @@ fun HistoryScreen(
                         title = session.emergencyId,
                         badge = {
                             StatusBadge(
-                                label = if (session.isSimulatedDemo) "DEMO" else session.sessionState.name,
+                                label = if (session.isSimulatedDemo) "DEMO / MOCK" else session.sessionState.name,
                                 tone = if (session.isSimulatedDemo) BadgeTone.WARNING else BadgeTone.INFO,
                             )
                         },
@@ -71,7 +74,7 @@ fun HistoryScreen(
                         InfoRow("Evento", session.eventId)
                         InfoRow("Estado Sessão", session.sessionState.name)
                         InfoRow("Estado Alerta", session.alertState.name)
-                        InfoRow("GNSS", session.gnssState.name)
+                        InfoRow("Localização Smartphone", session.phoneLocationState.name)
                     }
                 }
             }

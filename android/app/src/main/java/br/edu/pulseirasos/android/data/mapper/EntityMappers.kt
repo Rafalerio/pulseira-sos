@@ -9,11 +9,11 @@ import br.edu.pulseirasos.android.domain.model.AlertDeliveryState
 import br.edu.pulseirasos.android.domain.model.ConnectionState
 import br.edu.pulseirasos.android.domain.model.EmergencyContact
 import br.edu.pulseirasos.android.domain.model.EmergencySession
-import br.edu.pulseirasos.android.domain.model.GnssFixType
 import br.edu.pulseirasos.android.domain.model.PairedDevice
 import br.edu.pulseirasos.android.domain.model.PendingOperation
 import br.edu.pulseirasos.android.domain.model.PendingOperationStatus
 import br.edu.pulseirasos.android.domain.model.PendingOperationType
+import br.edu.pulseirasos.android.domain.model.PhoneLocationState
 import br.edu.pulseirasos.android.domain.model.SosEvent
 import br.edu.pulseirasos.android.domain.model.SosEventProcessingState
 import br.edu.pulseirasos.android.domain.model.SosState
@@ -24,10 +24,12 @@ fun PairedDeviceEntity.toDomain(): PairedDevice = PairedDevice(
     displayName = displayName,
     associationId = associationId,
     lastKnownBattery = lastKnownBattery,
-    lastGnssFixState = runCatching { GnssFixType.valueOf(lastGnssFixState) }.getOrDefault(GnssFixType.UNKNOWN),
-    lastGnssSampleReceivedAt = lastGnssSampleReceivedAtEpochMs?.let(Instant::ofEpochMilli),
+    lastPhoneLocationState = runCatching { PhoneLocationState.valueOf(lastPhoneLocationState) }
+        .getOrDefault(PhoneLocationState.UNKNOWN),
+    lastPhoneLocationReceivedAt = lastPhoneLocationReceivedAtEpochMs?.let(Instant::ofEpochMilli),
     lastSeenAt = lastSeenAtEpochMs?.let(Instant::ofEpochMilli),
-    connectionState = runCatching { ConnectionState.valueOf(connectionState) }.getOrDefault(ConnectionState.DISCONNECTED),
+    connectionState = runCatching { ConnectionState.valueOf(connectionState) }
+        .getOrDefault(ConnectionState.DISCONNECTED),
     firmwareVersion = firmwareVersion,
     isPrimary = isPrimary,
     isSimulatedDemo = isSimulatedDemo,
@@ -38,8 +40,8 @@ fun PairedDevice.toEntity(): PairedDeviceEntity = PairedDeviceEntity(
     displayName = displayName,
     associationId = associationId,
     lastKnownBattery = lastKnownBattery,
-    lastGnssFixState = lastGnssFixState.name,
-    lastGnssSampleReceivedAtEpochMs = lastGnssSampleReceivedAt?.toEpochMilli(),
+    lastPhoneLocationState = lastPhoneLocationState.name,
+    lastPhoneLocationReceivedAtEpochMs = lastPhoneLocationReceivedAt?.toEpochMilli(),
     lastSeenAtEpochMs = lastSeenAt?.toEpochMilli(),
     connectionState = connectionState.name,
     firmwareVersion = firmwareVersion,
@@ -71,7 +73,7 @@ fun SosEventEntity.toDomain(): SosEvent = SosEvent(
     deviceSequence = deviceSequence,
     protocolVersion = protocolVersion,
     receivedAt = Instant.ofEpochMilli(receivedAtEpochMs),
-    gnssFixValid = gnssFixValid,
+    locationAvailable = locationAvailable,
     lastLocationSequence = lastLocationSequence,
     triggeredAt = triggeredAtEpochMs?.let(Instant::ofEpochMilli),
     processingState = runCatching { SosEventProcessingState.valueOf(processingState) }
@@ -87,7 +89,7 @@ fun SosEvent.toEntity(): SosEventEntity = SosEventEntity(
     deviceSequence = deviceSequence,
     protocolVersion = protocolVersion,
     receivedAtEpochMs = receivedAt.toEpochMilli(),
-    gnssFixValid = gnssFixValid,
+    locationAvailable = locationAvailable,
     lastLocationSequence = lastLocationSequence,
     triggeredAtEpochMs = triggeredAt?.toEpochMilli(),
     processingState = processingState.name,
@@ -102,12 +104,14 @@ fun EmergencySessionEntity.toDomain(): EmergencySession = EmergencySession(
     startedAt = Instant.ofEpochMilli(startedAtEpochMs),
     endedAt = endedAtEpochMs?.let(Instant::ofEpochMilli),
     sessionState = runCatching { SosState.valueOf(sessionState) }.getOrDefault(SosState.FAILED),
-    gnssState = runCatching { GnssFixType.valueOf(gnssState) }.getOrDefault(GnssFixType.UNKNOWN),
-    alertState = runCatching { AlertDeliveryState.valueOf(alertState) }.getOrDefault(AlertDeliveryState.NOT_REQUESTED),
+    phoneLocationState = runCatching { PhoneLocationState.valueOf(phoneLocationState) }
+        .getOrDefault(PhoneLocationState.UNKNOWN),
+    alertState = runCatching { AlertDeliveryState.valueOf(alertState) }
+        .getOrDefault(AlertDeliveryState.NOT_REQUESTED),
     trackingUrl = trackingUrl,
-    lastGnssSequence = lastGnssSequence,
-    lastGnssFixState = lastGnssFixState?.let {
-        runCatching { GnssFixType.valueOf(it) }.getOrDefault(GnssFixType.UNKNOWN)
+    lastLocationSequence = lastLocationSequence,
+    lastPhoneLocationState = lastPhoneLocationState?.let {
+        runCatching { PhoneLocationState.valueOf(it) }.getOrDefault(PhoneLocationState.UNKNOWN)
     },
     expiresAt = expiresAtEpochMs?.let(Instant::ofEpochMilli),
     isSimulatedDemo = isSimulatedDemo,
@@ -119,11 +123,11 @@ fun EmergencySession.toEntity(): EmergencySessionEntity = EmergencySessionEntity
     startedAtEpochMs = startedAt.toEpochMilli(),
     endedAtEpochMs = endedAt?.toEpochMilli(),
     sessionState = sessionState.name,
-    gnssState = gnssState.name,
+    phoneLocationState = phoneLocationState.name,
     alertState = alertState.name,
     trackingUrl = trackingUrl,
-    lastGnssSequence = lastGnssSequence,
-    lastGnssFixState = lastGnssFixState?.name,
+    lastLocationSequence = lastLocationSequence,
+    lastPhoneLocationState = lastPhoneLocationState?.name,
     expiresAtEpochMs = expiresAt?.toEpochMilli(),
     isSimulatedDemo = isSimulatedDemo,
 )
