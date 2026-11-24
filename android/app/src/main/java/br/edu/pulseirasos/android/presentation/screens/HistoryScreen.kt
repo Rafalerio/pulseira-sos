@@ -29,7 +29,7 @@ fun HistoryScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text("Histórico Local e Outbox (Room)", style = MaterialTheme.typography.titleLarge)
+        Text("Histórico Local e Outbox (Room v3)", style = MaterialTheme.typography.titleLarge)
 
         SectionCard(title = "Eventos SOS (${uiState.events.size})") {
             if (uiState.events.isEmpty()) {
@@ -45,7 +45,7 @@ fun HistoryScreen(
                             )
                         },
                     ) {
-                        InfoRow("Dispositivo", evt.deviceId)
+                        InfoRow("Dispositivo (deviceId)", evt.deviceId)
                         InfoRow("Sequência BLE", evt.deviceSequence.toString())
                         InfoRow("Estado", evt.processingState.name)
                         InfoRow("Recebido em", evt.receivedAt.toString())
@@ -75,14 +75,16 @@ fun HistoryScreen(
                         InfoRow("Estado Sessão", session.sessionState.name)
                         InfoRow("Estado Alerta", session.alertState.name)
                         InfoRow("Localização Smartphone", session.phoneLocationState.name)
+                        InfoRow("Link público", session.trackingUrl ?: "Revogado / Inativo")
+                        InfoRow("Retenção coordenadas até", session.coordinateRetentionUntil?.toString() ?: "Sessão ativa")
                     }
                 }
             }
         }
 
-        SectionCard(title = "Fila Outbox Pendente (${uiState.pendingOperations.size})") {
+        SectionCard(title = "Fila Outbox (${uiState.pendingOperations.size})") {
             if (uiState.pendingOperations.isEmpty()) {
-                Text("Nenhuma operação pendente na outbox.", style = MaterialTheme.typography.bodyMedium)
+                Text("Nenhuma operação registrada na outbox.", style = MaterialTheme.typography.bodyMedium)
             } else {
                 uiState.pendingOperations.forEach { op ->
                     SectionCard(

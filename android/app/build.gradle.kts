@@ -15,8 +15,8 @@ android {
             .get()
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
-        versionName = "0.2.0-etapa03"
+        versionCode = 3
+        versionName = "0.3.0-etapa04"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -78,6 +78,11 @@ android {
         buildConfig = true
     }
 
+    sourceSets {
+        getByName("test").assets.srcDir("$projectDir/schemas")
+        getByName("androidTest").assets.srcDir("$projectDir/schemas")
+    }
+
     testOptions {
         unitTests.isReturnDefaultValues = true
     }
@@ -87,7 +92,7 @@ ksp {
     arg("room.schemaLocation", "$projectDir/schemas")
 }
 
-// Impede condição de corrida no arquivo compartilhado de schema do Room (schemas/.../2.json)
+// Impede condição de corrida no arquivo compartilhado de schema do Room (schemas/.../3.json)
 // quando múltiplas variantes (debug, demo, release) executam KSP na mesma invocação Gradle.
 tasks.configureEach {
     if (name == "kspDemoKotlin") {
@@ -114,10 +119,17 @@ dependencies {
     implementation(libs.androidx.room.runtime)
     implementation(libs.androidx.room.ktx)
     ksp(libs.androidx.room.compiler)
+    implementation(libs.play.services.location)
     implementation(libs.kotlinx.coroutines.android)
 
     debugImplementation(libs.androidx.compose.ui.tooling)
 
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)
+    testImplementation(libs.sqlite.jdbc)
+
+    androidTestImplementation(libs.androidx.room.testing)
+    androidTestImplementation(libs.androidx.test.core)
+    androidTestImplementation(libs.androidx.test.runner)
+    androidTestImplementation(libs.androidx.test.ext.junit)
 }

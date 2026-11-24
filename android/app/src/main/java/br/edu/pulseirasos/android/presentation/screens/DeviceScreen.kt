@@ -31,7 +31,7 @@ import br.edu.pulseirasos.android.presentation.viewmodel.DeviceUiState
 @Composable
 fun DeviceScreen(
     uiState: DeviceUiState,
-    onSaveDevice: (deviceId: String, displayName: String, isSimulatedDemo: Boolean) -> Unit,
+    onSaveDevice: (deviceId: String, displayName: String, bluetoothAddress: String?, isSimulatedDemo: Boolean) -> Unit,
     onRemoveDevice: (deviceId: String) -> Unit,
     onSelectSimulatorMode: (Boolean) -> Unit,
     onConnectTransport: () -> Unit,
@@ -49,6 +49,7 @@ fun DeviceScreen(
 ) {
     var deviceIdInput by remember { mutableStateOf("") }
     var displayNameInput by remember { mutableStateOf("") }
+    var bluetoothAddressInput by remember { mutableStateOf("") }
 
     Column(
         modifier = modifier
@@ -65,7 +66,7 @@ fun DeviceScreen(
                 val label = when {
                     uiState.bleStatus.isSimulatedDemo -> "DEMO / MOCK"
                     uiState.bleStatus.isContractConfigured -> uiState.bleStatus.phaseName
-                    else -> "Hardware Pendente"
+                    else -> "UNCONFIGURED"
                 }
                 val tone = when {
                     uiState.bleStatus.isSimulatedDemo -> BadgeTone.WARNING
@@ -78,14 +79,11 @@ fun DeviceScreen(
             InfoRow("Modo ativo", uiState.bleStatus.transportModeLabel)
             InfoRow("Fase GATT", uiState.bleStatus.phaseName)
             InfoRow("Conexão", uiState.bleStatus.connectionState.name)
+            InfoRow("deviceId conectado", uiState.bleStatus.connectedDeviceId ?: "-")
+            InfoRow("bluetoothAddress", uiState.bleStatus.connectedBluetoothAddress ?: "Não configurado")
             InfoRow("ACKs enviados", uiState.bleStatus.acksSentCount.toString())
             InfoRow("Último ACK (event_id)", uiState.bleStatus.lastAckedEventId ?: "-")
             Text(uiState.bleStatus.statusNote, style = MaterialTheme.typography.bodyMedium)
-            Text(
-                text = "Hardware v1.2: Arduino Uno R3 (ATmega328P) sem GPS/GNSS. Módulo BLE externo GATT Peripheral (Notify + Write) e UUIDs ainda não foram definidos.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -105,11 +103,11 @@ fun DeviceScreen(
             }
         }
 
-        SectionCard(title = "Associar Pulseira Local (Room)") {
+        SectionCard(title = "Cadastrar Pulseira Local (Room)") {
             OutlinedTextField(
                 value = deviceIdInput,
                 onValueChange = { deviceIdInput = it },
-                label = { Text("ID lógico / endereço (ex.: WRIST-001)") },
+                label = { Text("Identificador lógico (deviceId)") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
             )
@@ -120,15 +118,28 @@ fun DeviceScreen(
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
             )
+            OutlinedTextField(
+                value = bluetoothAddressInput,
+                onValueChange = { bluetoothAddressInput = it },
+                label = { Text("Endereço Bluetooth físico opcional (bluetoothAddress)") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Text(
+                text = "O deviceId lógico identifica a pulseira no domínio; o bluetoothAddress físico só é preenchido quando disponível pela plataforma Android.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Button(
                     onClick = {
-                        onSaveDevice(deviceIdInput, displayNameInput, false)
+                        onSaveDevice(deviceIdInput, displayNameInput, bluetoothAddressInput, false)
                         deviceIdInput = ""
                         displayNameInput = ""
+                        bluetoothAddressInput = ""
                     },
                     modifier = Modifier.weight(1f),
                 ) {
@@ -136,7 +147,7 @@ fun DeviceScreen(
                 }
                 if (uiState.isSimulatorAvailable) {
                     OutlinedButton(
-                        onClick = { onSaveDevice("DEMO-WRIST-001", "Pulseira Demo Uno R3", true) },
+                        onClick = { onSaveDevice("DEMO-WRIST-001", "Pulseira Demo (MOCK)", null, true) },
                         modifier = Modifier.weight(1f),
                     ) {
                         Text("Criar Demo (MOCK)")
@@ -158,7 +169,7 @@ fun DeviceScreen(
                 badge = { StatusBadge("Simulação Explícita", BadgeTone.WARNING) },
             ) {
                 Text(
-                    text = "AVISO: Este simulador NÃO utiliza rádio Bluetooth físico e NÃO envia alertas externos reais. Exclusivo para validar protocolo, persistência antes do ACK e rejeição de falhas.",
+                    text = "AVISO: Simulador local sem rádio Bluetooth físico e sem envio de alertas reais.",
                     style = MaterialTheme.typography.bodySmall,
                 )
                 Row(
@@ -230,7 +241,7 @@ fun DeviceScreen(
                     }
                     if (uiState.writtenAckFrames.isNotEmpty()) {
                         Text(
-                            text = "Último quadro ACK gravado em APP_COMMAND: ${uiState.writtenAckFrames.last()}",
+                            text = "Último ACK gravado em APP_COMMAND: ${uiState.writtenAckFrames.last()}",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -266,7 +277,8 @@ fun DeviceScreen(
                             )
                         },
                     ) {
-                        InfoRow("ID", device.deviceId)
+                        InfoRow("deviceId lógico", device.deviceId)
+                        InfoRow("bluetoothAddress", device.bluetoothAddress ?: "UNCONFIGURED")
                         InfoRow("Principal", if (device.isPrimary) "Sim" else "Não")
                         InfoRow("Firmware", device.firmwareVersion ?: "Não informado")
                         InfoRow("Bateria", device.lastKnownBattery?.let { "$it%" } ?: "Não reportada")

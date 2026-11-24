@@ -6,10 +6,12 @@ import br.edu.pulseirasos.android.domain.model.EmergencyContact
 import br.edu.pulseirasos.android.domain.model.EmergencySession
 import br.edu.pulseirasos.android.domain.model.PairedDevice
 import br.edu.pulseirasos.android.domain.model.PendingOperation
+import br.edu.pulseirasos.android.domain.model.PersistedLocationSample
 import br.edu.pulseirasos.android.domain.model.PhoneLocationSample
 import br.edu.pulseirasos.android.domain.model.SosEvent
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
+import java.time.Instant
 
 interface DeviceRepository {
     fun observeDevices(): Flow<List<PairedDevice>>
@@ -31,27 +33,34 @@ interface SosHistoryRepository {
     fun observeSessions(): Flow<List<EmergencySession>>
     fun observePendingOperations(): Flow<List<PendingOperation>>
     suspend fun getEventById(eventId: String): SosEvent?
+    suspend fun getSessionById(emergencyId: String): EmergencySession?
     suspend fun getLastDeviceSequence(deviceId: String): Long?
     suspend fun saveEvent(event: SosEvent)
     suspend fun saveSession(session: EmergencySession)
+    suspend fun saveLocationSample(sample: PersistedLocationSample)
+    suspend fun getReadableLocationSamples(emergencyId: String, now: Instant): List<PersistedLocationSample>
+    suspend fun finalizeSessionAndApplyRetention(
+        emergencyId: String,
+        closedOrExpiredAt: Instant,
+        expiredByTimeout: Boolean,
+    ): EmergencySession?
+    suspend fun purgeExpiredCoordinates(now: Instant): Int
     suspend fun enqueuePendingOperation(operation: PendingOperation)
 }
 
 data class BleLinkStatus(
     val isContractConfigured: Boolean = false,
     val isSimulatedDemo: Boolean = false,
-    val transportModeLabel: String = "GATT FÍSICO (NÃO CONFIGURADO)",
+    val transportModeLabel: String = "BLE GATT Físico (UNCONFIGURED)",
     val phaseName: String = "UNCONFIGURED",
     val connectionState: ConnectionState = ConnectionState.DISCONNECTED,
     val connectedDeviceId: String? = null,
+    val connectedBluetoothAddress: String? = null,
     val statusNote: String = "Módulo BLE externo (GATT Server) e UUIDs ainda não definidos para o Arduino Uno R3",
     val acksSentCount: Int = 0,
     val lastAckedEventId: String? = null,
 )
 
-/**
- * Abstração de alto nível observada pela camada de apresentação para status BLE e envio de ACK (`v1.2 §3.6`).
- */
 interface BleLinkContract {
     val linkStatus: StateFlow<BleLinkStatus>
     suspend fun sendAck(eventId: String): Result<Unit>
@@ -79,6 +88,7 @@ data class BackendCreateSessionResponse(
 
 /**
  * Abstração de backend desacoplada de Firebase/HTTP (`Docs/Pulseira_SOS_Android_v1.2.md` §9.7).
+ * Nunca simula confirmação remota real quando o backend ainda não está configurado.
  */
 interface EmergencyBackendContract {
     val isRealBackendConfigured: Boolean

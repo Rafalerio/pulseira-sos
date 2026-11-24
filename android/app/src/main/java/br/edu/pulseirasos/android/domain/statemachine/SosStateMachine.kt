@@ -2,6 +2,7 @@ package br.edu.pulseirasos.android.domain.statemachine
 
 import br.edu.pulseirasos.android.domain.model.AlertDeliveryState
 import br.edu.pulseirasos.android.domain.model.ConfirmationLevel
+import br.edu.pulseirasos.android.domain.model.CoordinateRetentionPolicy
 import br.edu.pulseirasos.android.domain.model.LocationValidationResult
 import br.edu.pulseirasos.android.domain.model.PhoneLocationSample
 import br.edu.pulseirasos.android.domain.model.PhoneLocationState
@@ -52,10 +53,13 @@ data class SosStateSnapshot(
         )
 
         val LOCATION_ACCEPTING_STATES: Set<SosState> = setOf(
+            SosState.LOCAL_EVENT_SAVED,
+            SosState.SESSION_CREATING,
             SosState.SESSION_CREATED,
             SosState.WAITING_LOCATION,
             SosState.TRACKING,
             SosState.DEGRADED,
+            SosState.RETRY_PENDING,
         )
 
         val TERMINAL_STATES: Set<SosState> = setOf(
@@ -81,6 +85,11 @@ sealed interface SosAction {
     data class ReceivePhoneLocationSample(
         val sample: PhoneLocationSample,
         val allowMockInDemo: Boolean = false,
+        val maxSampleAgeMs: Long = CoordinateRetentionPolicy.MAX_FRESH_SAMPLE_AGE_MS,
+    ) : SosAction
+    data class ReportLocationUnavailable(
+        val locationState: PhoneLocationState,
+        val reason: String,
     ) : SosAction
     data class MarkDegraded(val reason: String) : SosAction
     data class MarkRetryPending(val reason: String) : SosAction
@@ -99,7 +108,7 @@ sealed interface SosTransitionResult {
 
 /**
  * Máquina de estados SOS conforme `Docs/Pulseira_SOS_Android_v1.2.md` §7,
- * livre de dependências do Android Framework (100% testável em JVM).
+ * 100% livre de dependências do Android Framework (testável em JVM).
  */
 class SosStateMachine(
     initialSnapshot: SosStateSnapshot = SosStateSnapshot(),
@@ -125,6 +134,7 @@ class SosStateMachine(
             is SosAction.ConfirmSessionCreated -> handleConfirmSessionCreated(current, action, now)
             is SosAction.UpdateAlertState -> handleUpdateAlertState(current, action, now)
             is SosAction.ReceivePhoneLocationSample -> handleReceivePhoneLocationSample(current, action, now)
+            is SosAction.ReportLocationUnavailable -> handleReportLocationUnavailable(current, action, now)
             is SosAction.MarkDegraded -> handleMarkDegraded(current, action, now)
             is SosAction.MarkRetryPending -> handleMarkRetryPending(current, action, now)
             is SosAction.MarkFailed -> handleMarkFailed(current, action, now)
@@ -261,8 +271,9 @@ class SosStateMachine(
         if (current.state != SosState.SESSION_CREATING || action.emergencyId.isBlank()) {
             return SosTransitionResult.Rejected("Confirmação de sessão inválida em ${current.state}", current)
         }
-        val nextState = if (action.hasPhoneLocation) SosState.SESSION_CREATED else SosState.WAITING_LOCATION
-        val locState = if (action.hasPhoneLocation) PhoneLocationState.VALID else PhoneLocationState.WAITING_PROVIDER
+        val effectiveHasLoc = action.hasPhoneLocation || current.hasValidPhoneLocation
+        val nextState = if (effectiveHasLoc) SosState.SESSION_CREATED else SosState.WAITING_LOCATION
+        val locState = if (effectiveHasLoc) PhoneLocationState.VALID else current.phoneLocationState
         return SosTransitionResult.Applied(
             current.copy(
                 state = nextState,
@@ -270,7 +281,7 @@ class SosStateMachine(
                 alertDeliveryState = AlertDeliveryState.ALERT_PENDING,
                 confirmationLevel = ConfirmationLevel.BACKEND_REGISTERED,
                 phoneLocationState = locState,
-                hasValidPhoneLocation = action.hasPhoneLocation,
+                hasValidPhoneLocation = effectiveHasLoc,
                 lastTransitionAt = now,
                 lastErrorReason = null,
             ),
@@ -313,6 +324,9 @@ class SosStateMachine(
         if (validation is LocationValidationResult.Invalid) {
             return SosTransitionResult.Rejected(validation.reason, current)
         }
+        if (sample.isStale(maxAgeMs = action.maxSampleAgeMs, referenceTime = sample.receivedAt)) {
+            return SosTransitionResult.Rejected("Amostra de localização antiga (stale) rejeitada como posição atual", current)
+        }
         if (sample.sessionEventId != null && current.activeEventId != null && sample.sessionEventId != current.activeEventId) {
             return SosTransitionResult.Rejected("Amostra de localização pertence a outro event_id", current)
         }
@@ -323,15 +337,37 @@ class SosStateMachine(
             )
         }
 
+        val nextState = if (current.state == SosState.RETRY_PENDING) SosState.RETRY_PENDING else SosState.TRACKING
         return SosTransitionResult.Applied(
             current.copy(
-                state = SosState.TRACKING,
+                state = nextState,
                 phoneLocationState = PhoneLocationState.VALID,
                 lastPhoneLocationSample = sample,
                 lastLocationSequence = sample.sequence,
                 hasValidPhoneLocation = true,
                 lastTransitionAt = now,
-                lastErrorReason = null,
+                lastErrorReason = if (nextState == SosState.RETRY_PENDING) current.lastErrorReason else null,
+            ),
+        )
+    }
+
+    private fun handleReportLocationUnavailable(
+        current: SosStateSnapshot,
+        action: SosAction.ReportLocationUnavailable,
+        now: Instant,
+    ): SosTransitionResult {
+        if (!current.isEmergencyActive) {
+            return SosTransitionResult.Rejected("Falha de localização só se aplica a emergência ativa", current)
+        }
+        // Preserva RETRY_PENDING caso o backend esteja offline; caso contrário transita para DEGRADED
+        val nextState = if (current.state == SosState.RETRY_PENDING) SosState.RETRY_PENDING else SosState.DEGRADED
+        return SosTransitionResult.Applied(
+            current.copy(
+                state = nextState,
+                phoneLocationState = action.locationState,
+                hasValidPhoneLocation = false,
+                lastTransitionAt = now,
+                lastErrorReason = action.reason,
             ),
         )
     }

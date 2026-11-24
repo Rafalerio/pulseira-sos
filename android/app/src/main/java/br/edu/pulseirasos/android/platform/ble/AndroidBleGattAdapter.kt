@@ -17,6 +17,7 @@ import android.os.Build
 import androidx.core.content.ContextCompat
 import br.edu.pulseirasos.android.core.ble.BleCharacteristicRole
 import br.edu.pulseirasos.android.core.ble.BleConnectionPhase
+import br.edu.pulseirasos.android.core.ble.BleConnectionTarget
 import br.edu.pulseirasos.android.core.ble.BleGattConfig
 import br.edu.pulseirasos.android.core.ble.BleInboundNotification
 import br.edu.pulseirasos.android.core.ble.BleProtocol
@@ -41,10 +42,10 @@ import java.util.UUID
 /**
  * Adaptador Android BLE Central / GATT Client configurável (`Docs/Pulseira_SOS_Android_v1.2.md` §3.3–3.8).
  *
- * - Não inventa UUIDs de produção: enquanto `config.isConfigured == false` (módulo BLE externo do
- *   Arduino Uno R3 ainda não definido), permanece em `BleConnectionPhase.UNCONFIGURED`.
- * - Não referencia nem descobre característica de localização (inexistente na v1.2).
- * - Libera `BluetoothGatt.close()` corretamente para evitar vazamento de recursos.
+ * - Separa explicitamente `target.deviceId` (identificador lógico da pulseira) de
+ *   `target.bluetoothAddress` (endereço Bluetooth físico quando disponível).
+ * - Permanece em `BleConnectionPhase.UNCONFIGURED` enquanto os UUIDs GATT ou o `bluetoothAddress`
+ *   físico não estiverem configurados, sem inventar UUIDs ou endereços MAC.
  */
 class AndroidBleGattAdapter(
     context: Context,
@@ -61,7 +62,7 @@ class AndroidBleGattAdapter(
     private var appCommandChar: BluetoothGattCharacteristic? = null
     private val pendingDescriptorQueue = ArrayDeque<BluetoothGattCharacteristic>()
 
-    private var targetDeviceAddressOrId: String? = null
+    private var activeTarget: BleConnectionTarget? = null
     private var userRequestedDisconnect: Boolean = false
     private var reconnectAttempt: Int = 0
     private var reconnectJob: Job? = null
@@ -76,16 +77,46 @@ class AndroidBleGattAdapter(
     override val inboundNotifications: Flow<BleInboundNotification> = _inboundNotifications.asSharedFlow()
 
     @SuppressLint("MissingPermission")
-    override suspend fun connect(deviceId: String): Result<Unit> {
+    override suspend fun connect(target: BleConnectionTarget): Result<Unit> {
+        val logicalId = target.deviceId.trim()
+        if (logicalId.isEmpty()) {
+            return Result.failure(IllegalArgumentException("deviceId lógico obrigatório"))
+        }
+
         if (!config.isConfigured) {
             val note = config.missingElementsSummary()
             _snapshot.value = _snapshot.value.copy(
                 phase = BleConnectionPhase.UNCONFIGURED,
                 isContractConfigured = false,
+                connectedDeviceId = null,
+                connectedBluetoothAddress = null,
                 lastError = note,
                 statusMessage = note,
             )
             return Result.failure(IllegalStateException(note))
+        }
+
+        val btAddress = target.bluetoothAddress?.trim()?.takeIf { it.isNotEmpty() }
+        if (btAddress == null) {
+            val note = "Endereço Bluetooth físico (bluetoothAddress) não configurado para a pulseira $logicalId (UNCONFIGURED)"
+            _snapshot.value = _snapshot.value.copy(
+                phase = BleConnectionPhase.UNCONFIGURED,
+                connectedDeviceId = null,
+                connectedBluetoothAddress = null,
+                lastError = note,
+                statusMessage = note,
+            )
+            return Result.failure(IllegalStateException(note))
+        }
+
+        if (!BluetoothAdapter.checkBluetoothAddress(btAddress)) {
+            val msg = "bluetoothAddress inválido para conexão GATT física ($btAddress)"
+            _snapshot.value = _snapshot.value.copy(
+                phase = BleConnectionPhase.ERROR,
+                lastError = msg,
+                statusMessage = msg,
+            )
+            return Result.failure(IllegalArgumentException(msg))
         }
 
         if (!hasBluetoothConnectPermission()) {
@@ -110,27 +141,18 @@ class AndroidBleGattAdapter(
             return Result.failure(IllegalStateException(msg))
         }
 
-        val cleanAddress = deviceId.trim()
-        if (!BluetoothAdapter.checkBluetoothAddress(cleanAddress)) {
-            val msg = "Endereço BLE físico inválido ($cleanAddress). Use associação Companion Device/MAC válido."
-            _snapshot.value = _snapshot.value.copy(
-                phase = BleConnectionPhase.ERROR,
-                lastError = msg,
-                statusMessage = msg,
-            )
-            return Result.failure(IllegalArgumentException(msg))
-        }
-
         return try {
             closeActiveGatt()
             userRequestedDisconnect = false
-            targetDeviceAddressOrId = cleanAddress
-            val remoteDevice: BluetoothDevice = adapter.getRemoteDevice(cleanAddress)
+            val normalizedTarget = BleConnectionTarget(deviceId = logicalId, bluetoothAddress = btAddress)
+            activeTarget = normalizedTarget
+            val remoteDevice: BluetoothDevice = adapter.getRemoteDevice(btAddress)
             _snapshot.value = _snapshot.value.copy(
                 phase = BleConnectionPhase.CONNECTING,
-                connectedDeviceId = cleanAddress,
+                connectedDeviceId = logicalId,
+                connectedBluetoothAddress = btAddress,
                 lastError = null,
-                statusMessage = "Conectando GATT ao módulo BLE ($cleanAddress)...",
+                statusMessage = "Conectando GATT à pulseira $logicalId...",
             )
             activeGatt = remoteDevice.connectGatt(
                 appContext,
@@ -151,6 +173,7 @@ class AndroidBleGattAdapter(
         userRequestedDisconnect = true
         reconnectJob?.cancel()
         reconnectAttempt = 0
+        activeTarget = null
         closeActiveGatt()
         _snapshot.value = initialSnapshot(config)
     }
@@ -416,7 +439,8 @@ class AndroidBleGattAdapter(
         _inboundNotifications.tryEmit(
             BleInboundNotification(
                 role = role,
-                sourceDeviceId = sourceAddress,
+                sourceDeviceId = activeTarget?.deviceId,
+                sourceBluetoothAddress = sourceAddress,
                 rawPayload = bytes,
                 receivedAt = clock(),
                 isSimulatedDemo = false,
@@ -425,7 +449,7 @@ class AndroidBleGattAdapter(
     }
 
     private fun scheduleBoundedReconnect() {
-        val target = targetDeviceAddressOrId ?: return
+        val target = activeTarget ?: return
         if (reconnectAttempt >= MAX_RECONNECT_ATTEMPTS) {
             _snapshot.value = _snapshot.value.copy(
                 phase = BleConnectionPhase.ERROR,
@@ -457,7 +481,7 @@ class AndroidBleGattAdapter(
                     isSimulatedDemo = false,
                     isContractConfigured = true,
                     phase = BleConnectionPhase.DISCONNECTED,
-                    statusMessage = "Adaptador GATT pronto (desconectado).",
+                    statusMessage = "Adaptador GATT pronto (aguardando bluetoothAddress da pulseira associada).",
                 )
             } else {
                 BleTransportSnapshot(

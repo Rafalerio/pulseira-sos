@@ -9,6 +9,7 @@ import br.edu.pulseirasos.android.data.local.entity.EmergencyContactEntity
 import br.edu.pulseirasos.android.data.local.entity.EmergencySessionEntity
 import br.edu.pulseirasos.android.data.local.entity.PairedDeviceEntity
 import br.edu.pulseirasos.android.data.local.entity.PendingOperationEntity
+import br.edu.pulseirasos.android.data.local.entity.SessionLocationSampleEntity
 import br.edu.pulseirasos.android.data.local.entity.SosEventEntity
 import kotlinx.coroutines.flow.Flow
 
@@ -76,8 +77,44 @@ interface EmergencySessionDao {
     @Query("SELECT * FROM emergency_sessions ORDER BY startedAtEpochMs DESC")
     fun observeAll(): Flow<List<EmergencySessionEntity>>
 
+    @Query("SELECT * FROM emergency_sessions WHERE emergencyId = :emergencyId LIMIT 1")
+    suspend fun getById(emergencyId: String): EmergencySessionEntity?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(session: EmergencySessionEntity)
+}
+
+@Dao
+interface SessionLocationSampleDao {
+    @Query(
+        """
+        SELECT * FROM session_location_samples
+        WHERE emergencyId = :emergencyId
+          AND (retainUntilEpochMs IS NULL OR :nowEpochMs < retainUntilEpochMs)
+        ORDER BY sequence ASC
+        """,
+    )
+    suspend fun getReadableSamplesForSession(emergencyId: String, nowEpochMs: Long): List<SessionLocationSampleEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(sample: SessionLocationSampleEntity)
+
+    @Query(
+        """
+        UPDATE session_location_samples
+        SET retainUntilEpochMs = :retainUntilEpochMs
+        WHERE emergencyId = :emergencyId
+        """,
+    )
+    suspend fun assignRetentionDeadline(emergencyId: String, retainUntilEpochMs: Long)
+
+    @Query(
+        """
+        DELETE FROM session_location_samples
+        WHERE retainUntilEpochMs IS NOT NULL AND retainUntilEpochMs <= :nowEpochMs
+        """,
+    )
+    suspend fun deleteExpiredSamples(nowEpochMs: Long): Int
 }
 
 @Dao
@@ -87,4 +124,15 @@ interface PendingOperationDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(operation: PendingOperationEntity)
+
+    @Query(
+        """
+        UPDATE pending_operations
+        SET status = 'CANCELLED'
+        WHERE operationType = 'PUBLISH_PHONE_LOCATION'
+          AND status = 'PENDING'
+          AND payloadReference LIKE :sessionPrefix
+        """,
+    )
+    suspend fun cancelPendingLocationUploadsForSession(sessionPrefix: String): Int
 }

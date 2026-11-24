@@ -29,7 +29,8 @@ import br.edu.pulseirasos.android.presentation.ui.StatusBadge
 @Composable
 fun OnboardingScreen(
     permissions: PermissionSnapshot,
-    missingPermissions: List<String>,
+    missingBleAndNotificationPermissions: List<String>,
+    missingLocationPermissions: List<String>,
     onPermissionsUpdated: () -> Unit,
     onContinueToDashboard: () -> Unit,
     modifier: Modifier = Modifier,
@@ -40,7 +41,7 @@ fun OnboardingScreen(
         contract = ActivityResultContracts.RequestMultiplePermissions(),
     ) {
         onPermissionsUpdated()
-        requestNote = "Estado de permissões atualizado."
+        requestNote = "Permissões atualizadas. Nenhuma coordenada é coletada fora de uma sessão SOS ativa."
     }
 
     Column(
@@ -55,39 +56,39 @@ fun OnboardingScreen(
             style = MaterialTheme.typography.titleLarge,
         )
         Text(
-            text = "Protótipo acadêmico de alerta de emergência com Arduino Uno R3 e smartphone Android.",
+            text = "Aplicativo Android de alerta e compartilhamento controlado de localização durante emergências.",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
 
         SectionCard(
-            title = "Arquitetura Vigente",
-            badge = { StatusBadge("Versão 1.2", BadgeTone.INFO) },
+            title = "Como funciona e limitações reais",
+            badge = { StatusBadge("Arquitetura v1.2", BadgeTone.INFO) },
         ) {
             Text(
-                text = "1. A pulseira utiliza Arduino Uno R3 (botão, LED e motor de vibração) e NÃO possui GPS/GNSS próprio.",
+                text = "1. O aplicativo recebe o acionamento SOS por Bluetooth Low Energy (BLE) a partir da pulseira associada.",
                 style = MaterialTheme.typography.bodyMedium,
             )
             Text(
-                text = "2. O acionamento SOS será transmitido por módulo BLE externo (GATT Peripheral com Notify/Write, em definição).",
+                text = "2. A pulseira não possui GPS. A posição compartilhada é exclusivamente a do smartphone Android associado e pode não coincidir com a posição física da pulseira.",
                 style = MaterialTheme.typography.bodyMedium,
             )
             Text(
-                text = "3. A localização compartilhada será a do smartphone Android associado (origem PHONE), capturada exclusivamente durante uma sessão SOS ativa (Etapa 04), podendo divergir da posição física da pulseira.",
+                text = "3. A localização do telefone NUNCA é solicitada, persistida ou transmitida antes de uma sessão SOS ativa, sendo interrompida imediatamente no encerramento.",
                 style = MaterialTheme.typography.bodyMedium,
             )
             Text(
-                text = "4. Execução em segundo plano respeita os limites oficiais do Android; não há garantia após Forçar Parada ou Bluetooth desligado.",
+                text = "4. Execução em segundo plano respeita os limites do Android; não há garantia após Forçar Parada, Bluetooth desligado ou revogação de permissões.",
                 style = MaterialTheme.typography.bodyMedium,
             )
         }
 
         SectionCard(
-            title = "Permissões desta Etapa (BLE e Notificações)",
+            title = "Etapa 1 — Permissões de Bluetooth e Notificações",
             badge = {
                 StatusBadge(
-                    label = if (permissions.allEssentialPermissionsGranted) "Concedidas" else "Pendentes",
-                    tone = if (permissions.allEssentialPermissionsGranted) BadgeTone.OK else BadgeTone.WARNING,
+                    label = if (permissions.allBleAndNotificationPermissionsGranted) "Concedidas" else "Pendentes",
+                    tone = if (permissions.allBleAndNotificationPermissionsGranted) BadgeTone.OK else BadgeTone.WARNING,
                 )
             },
         ) {
@@ -99,17 +100,43 @@ fun OnboardingScreen(
                 label = "Notificações (POST_NOTIFICATIONS)",
                 value = if (permissions.postNotificationsGranted) "Concedida" else "Pendente",
             )
-            Text(
-                text = "As permissões de localização do smartphone serão solicitadas apenas na implementação do provedor Android (Etapa 04) e nunca coletam coordenadas fora de uma emergência.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            if (missingPermissions.isNotEmpty()) {
+            if (missingBleAndNotificationPermissions.isNotEmpty()) {
                 OutlinedButton(
-                    onClick = { launcher.launch(missingPermissions.toTypedArray()) },
+                    onClick = { launcher.launch(missingBleAndNotificationPermissions.toTypedArray()) },
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text("Solicitar permissões BLE e Notificações")
+                    Text("Conceder Bluetooth e Notificações")
+                }
+            }
+        }
+
+        SectionCard(
+            title = "Etapa 2 — Permissão de Localização para Emergências SOS",
+            badge = {
+                StatusBadge(
+                    label = if (permissions.anyLocationPermissionGranted) "Autorizada" else "Pendente",
+                    tone = if (permissions.anyLocationPermissionGranted) BadgeTone.OK else BadgeTone.WARNING,
+                )
+            },
+        ) {
+            Text(
+                text = "Por que é necessária: quando um evento SOS válido for recebido, o aplicativo precisará capturar a posição deste smartphone para compartilhar com o seu contato principal. Nenhuma consulta de localização ocorre antes de uma emergência.",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            InfoRow(
+                label = "Localização precisa (FINE)",
+                value = if (permissions.fineLocationGranted) "Concedida" else "Não concedida",
+            )
+            InfoRow(
+                label = "Localização aproximada (COARSE)",
+                value = if (permissions.coarseLocationGranted) "Concedida" else "Não concedida",
+            )
+            if (missingLocationPermissions.isNotEmpty()) {
+                OutlinedButton(
+                    onClick = { launcher.launch(missingLocationPermissions.toTypedArray()) },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("Autorizar permissão para uso futuro em SOS")
                 }
             }
             if (requestNote != null) {

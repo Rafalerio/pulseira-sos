@@ -128,7 +128,8 @@ fun SosRootApp(container: AppContainer) {
                     val settingsState by settingsVm.uiState.collectAsStateWithLifecycle()
                     OnboardingScreen(
                         permissions = settingsState.permissions,
-                        missingPermissions = container.permissionStatusProvider.missingRuntimePermissions(),
+                        missingBleAndNotificationPermissions = container.permissionStatusProvider.missingBleAndNotificationPermissions(),
+                        missingLocationPermissions = container.permissionStatusProvider.missingLocationPermissions(),
                         onPermissionsUpdated = { settingsVm.refresh() },
                         onContinueToDashboard = {
                             navController.navigate(SosDestination.DASHBOARD.route) {
@@ -219,8 +220,12 @@ fun SosRootApp(container: AppContainer) {
                             EmergencyViewModel(
                                 stateMachine = container.sosStateMachine,
                                 bleLinkContract = container.bleLinkContract,
+                                locationCoordinator = container.sosLocationCoordinator,
                                 simulator = container.demoMockBleSimulator,
+                                demoLocationProvider = container.demoFakeLocationProvider,
                                 deviceRepository = container.deviceRepository,
+                                permissionStatusProvider = container.permissionStatusProvider,
+                                connectivityStatusProvider = container.connectivityStatusProvider,
                                 runtimeConfig = container.runtimeConfig,
                             )
                         },
@@ -228,6 +233,7 @@ fun SosRootApp(container: AppContainer) {
                     val state by vm.uiState.collectAsStateWithLifecycle()
                     EmergencyScreen(
                         uiState = state,
+                        onRefreshDiagnostics = vm::refreshDiagnostics,
                         onTriggerSimulatedBleSos = vm::triggerSimulatedBleSos,
                         onSimulatePhoneLocationSample = vm::simulateDemoPhoneLocationSample,
                         onConfirmClose = vm::confirmAndCloseSession,

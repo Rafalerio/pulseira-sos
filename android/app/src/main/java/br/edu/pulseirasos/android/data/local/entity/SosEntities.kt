@@ -1,19 +1,21 @@
 package br.edu.pulseirasos.android.data.local.entity
 
 import androidx.room.Entity
+import androidx.room.Index
 import androidx.room.PrimaryKey
 
 /**
- * Entidades Room alinhadas a `Docs/Pulseira_SOS_Android_v1.2.md` §10.1.
- * Por minimização LGPD, `PairedDeviceEntity` não armazena coordenadas geográficas.
- * A pulseira (Arduino Uno R3) não possui GPS/GNSS; campos de posição referem-se exclusivamente
- * ao estado da localização do smartphone associado durante uma sessão SOS ativa.
+ * Entidades Room alinhadas a `Docs/Pulseira_SOS_Android_v1.2.md` §10.1 e §12.2.
+ * - `PairedDeviceEntity` separa `deviceId` lógico de `bluetoothAddress` opcional e não armazena coordenadas.
+ * - `SessionLocationSampleEntity` mantém amostras geográficas temporárias capturadas pelo smartphone
+ *   exclusivamente durante sessão SOS ativa, sujeitas à retenção fixa `endedAt + 96 horas`.
  */
 @Entity(tableName = "paired_devices")
 data class PairedDeviceEntity(
     @PrimaryKey
     val deviceId: String,
     val displayName: String,
+    val bluetoothAddress: String?,
     val associationId: String?,
     val lastKnownBattery: Int?,
     val lastPhoneLocationState: String,
@@ -67,7 +69,33 @@ data class EmergencySessionEntity(
     val lastLocationSequence: Long?,
     val lastPhoneLocationState: String?,
     val expiresAtEpochMs: Long?,
+    val coordinateRetentionUntilEpochMs: Long?,
     val isSimulatedDemo: Boolean,
+)
+
+@Entity(
+    tableName = "session_location_samples",
+    indices = [
+        Index(value = ["emergencyId", "sequence"], unique = true),
+        Index(value = ["retainUntilEpochMs"]),
+    ],
+)
+data class SessionLocationSampleEntity(
+    @PrimaryKey
+    val sampleId: String,
+    val emergencyId: String,
+    val eventId: String,
+    val sequence: Long,
+    val latitude: Double,
+    val longitude: Double,
+    val accuracyMeters: Float?,
+    val capturedAtEpochMs: Long,
+    val receivedAtEpochMs: Long,
+    val provider: String?,
+    val isMock: Boolean,
+    val origin: String,
+    val syncStatus: String,
+    val retainUntilEpochMs: Long?,
 )
 
 @Entity(tableName = "pending_operations")

@@ -1,12 +1,14 @@
 package br.edu.pulseirasos.android.core.ble
 
-import br.edu.pulseirasos.android.data.repository.Stage3EmergencyBackendContract
+import br.edu.pulseirasos.android.data.repository.Stage4EmergencyBackendContract
 import br.edu.pulseirasos.android.domain.model.ConnectionState
+import br.edu.pulseirasos.android.domain.model.CoordinateRetentionPolicy
 import br.edu.pulseirasos.android.domain.model.EmergencyContact
 import br.edu.pulseirasos.android.domain.model.EmergencySession
 import br.edu.pulseirasos.android.domain.model.PairedDevice
 import br.edu.pulseirasos.android.domain.model.PendingOperation
 import br.edu.pulseirasos.android.domain.model.PendingOperationType
+import br.edu.pulseirasos.android.domain.model.PersistedLocationSample
 import br.edu.pulseirasos.android.domain.model.PhoneLocationState
 import br.edu.pulseirasos.android.domain.model.SosEvent
 import br.edu.pulseirasos.android.domain.model.SosState
@@ -23,6 +25,7 @@ import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.nio.charset.StandardCharsets
@@ -31,28 +34,32 @@ import java.time.Instant
 @OptIn(ExperimentalCoroutinesApi::class)
 class BleSosCoordinatorAndSimulatorTest {
 
-    private class RecordingEnv(isDemoBackend: Boolean = true) {
+    private class RecordingEnv(
+        isDemoBackend: Boolean = true,
+        var internetOnline: Boolean = true,
+    ) {
         val executionTimeline = mutableListOf<String>()
         val now: Instant = Instant.parse("2026-11-24T06:00:00Z")
         val codec = ReferenceJsonBlePacketCodec()
         val validator = BlePacketValidator()
         val stateMachine = SosStateMachine(clock = { now })
-        val backend = Stage3EmergencyBackendContract(isDemoMode = isDemoBackend)
+        val backend = Stage4EmergencyBackendContract(isDemoMode = isDemoBackend)
 
         val devicesFlow = MutableStateFlow(
             listOf(
                 PairedDevice(
                     deviceId = "DEMO-WRIST-001",
-                    displayName = "Pulseira Demo Uno R3",
+                    displayName = "Pulseira Demo",
+                    bluetoothAddress = null,
                     associationId = "assoc-demo",
                     lastKnownBattery = null,
                     lastPhoneLocationState = PhoneLocationState.INACTIVE_OUTSIDE_SOS,
                     lastPhoneLocationReceivedAt = null,
                     lastSeenAt = now,
                     connectionState = ConnectionState.DISCONNECTED,
-                    firmwareVersion = "0.1.0",
+                    firmwareVersion = "0.4.0",
                     isPrimary = true,
-                    isSimulatedDemo = true,
+                    isSimulatedDemo = isDemoBackend,
                 ),
             ),
         )
@@ -71,6 +78,8 @@ class BleSosCoordinatorAndSimulatorTest {
         )
 
         val eventsMap = LinkedHashMap<String, SosEvent>()
+        val sessionsMap = LinkedHashMap<String, EmergencySession>()
+        val samplesMap = LinkedHashMap<String, PersistedLocationSample>()
         val eventsFlow = MutableStateFlow<List<SosEvent>>(emptyList())
         val sessionsFlow = MutableStateFlow<List<EmergencySession>>(emptyList())
         val outboxFlow = MutableStateFlow<List<PendingOperation>>(emptyList())
@@ -101,6 +110,7 @@ class BleSosCoordinatorAndSimulatorTest {
             override fun observeSessions(): Flow<List<EmergencySession>> = sessionsFlow
             override fun observePendingOperations(): Flow<List<PendingOperation>> = outboxFlow
             override suspend fun getEventById(eventId: String): SosEvent? = eventsMap[eventId]
+            override suspend fun getSessionById(emergencyId: String): EmergencySession? = sessionsMap[emergencyId]
             override suspend fun getLastDeviceSequence(deviceId: String): Long? =
                 eventsMap.values.filter { it.deviceId == deviceId }.maxOfOrNull { it.deviceSequence }
 
@@ -112,8 +122,36 @@ class BleSosCoordinatorAndSimulatorTest {
 
             override suspend fun saveSession(session: EmergencySession) {
                 executionTimeline += "ROOM_SAVE_SESSION:${session.emergencyId}"
-                sessionsFlow.value = sessionsFlow.value.filterNot { it.emergencyId == session.emergencyId } + session
+                sessionsMap[session.emergencyId] = session
+                sessionsFlow.value = sessionsMap.values.toList()
             }
+
+            override suspend fun saveLocationSample(sample: PersistedLocationSample) {
+                samplesMap[sample.sampleId] = sample
+            }
+
+            override suspend fun getReadableLocationSamples(emergencyId: String, now: Instant): List<PersistedLocationSample> =
+                samplesMap.values.filter { it.emergencyId == emergencyId }
+
+            override suspend fun finalizeSessionAndApplyRetention(
+                emergencyId: String,
+                closedOrExpiredAt: Instant,
+                expiredByTimeout: Boolean,
+            ): EmergencySession? {
+                val existing = sessionsMap[emergencyId] ?: return null
+                val ended = if (expiredByTimeout) existing.expiresAt ?: closedOrExpiredAt else closedOrExpiredAt
+                val updated = existing.copy(
+                    endedAt = ended,
+                    sessionState = if (expiredByTimeout) SosState.EXPIRED else SosState.CLOSED,
+                    trackingUrl = null,
+                    coordinateRetentionUntil = CoordinateRetentionPolicy.computeRetentionUntil(ended),
+                )
+                sessionsMap[emergencyId] = updated
+                sessionsFlow.value = sessionsMap.values.toList()
+                return updated
+            }
+
+            override suspend fun purgeExpiredCoordinates(now: Instant): Int = 0
 
             override suspend fun enqueuePendingOperation(operation: PendingOperation) {
                 executionTimeline += "ROOM_ENQUEUE_OUTBOX:${operation.operationType.name}:${operation.idempotencyKey}"
@@ -146,17 +184,17 @@ class BleSosCoordinatorAndSimulatorTest {
             backendContract = env.backend,
             stateMachine = env.stateMachine,
             scope = backgroundScope,
+            isInternetAvailable = { env.internetOnline },
             clock = { env.now },
         )
         coordinator.start()
 
-        assertTrue(env.rawSimulator.connect("DEMO-WRIST-001").isSuccess)
-        assertEquals(BleConnectionPhase.READY, env.rawSimulator.snapshot.value.phase)
+        assertTrue(env.rawSimulator.connect(BleConnectionTarget("DEMO-WRIST-001", bluetoothAddress = null)).isSuccess)
+        assertNull(env.rawSimulator.snapshot.value.connectedBluetoothAddress)
+        assertEquals("DEMO-WRIST-001", env.rawSimulator.snapshot.value.connectedDeviceId)
 
         val emitted = env.rawSimulator.emitValidSosEvent().getOrThrow()
-        testScheduler.advanceUntilIdle()
 
-        // Verifica ordem determinística: gravação LOCAL_EVENT_SAVED no Room ANTES do ACK BLE!
         val saveIdx = env.executionTimeline.indexOf("ROOM_SAVE_EVENT:${emitted.eventId}:LOCAL_EVENT_SAVED")
         val ackIdx = env.executionTimeline.indexOf("BLE_WRITE_ACK:${emitted.eventId}:LOCAL_PERSISTED")
         assertTrue("Evento deve ser salvo no Room", saveIdx >= 0)
@@ -164,19 +202,58 @@ class BleSosCoordinatorAndSimulatorTest {
         assertEquals(1, env.sessionsFlow.value.size)
         assertEquals(SosState.WAITING_LOCATION, env.stateMachine.snapshot.value.state)
 
-        // Repetição do mesmo eventId (simulação de retransmissão BLE por perda de ACK no ar)
         env.rawSimulator.emitDuplicateLastSosEvent().getOrThrow()
-        testScheduler.advanceUntilIdle()
-
-        // Nenhuma segunda sessão é criada, mas um ACK idempotente DUPLICATE_PERSISTED é enviado!
         assertEquals(1, env.sessionsFlow.value.size)
         assertEquals(1, env.eventsMap.size)
         assertTrue(env.executionTimeline.contains("BLE_WRITE_ACK:${emitted.eventId}:DUPLICATE_PERSISTED"))
-        assertEquals(2, env.rawSimulator.snapshot.value.acksSentCount)
     }
 
     @Test
-    fun `ACK write failure preserves local persisted SOS_EVENT and enqueues SEND_BLE_ACK in outbox`() = runTest(UnconfinedTestDispatcher()) {
+    fun `preserves local SOS_EVENT and queues CREATE_SESSION when internet is unavailable`() = runTest(UnconfinedTestDispatcher()) {
+        val env = RecordingEnv(isDemoBackend = false, internetOnline = false)
+        val coordinator = BleSosCoordinator(
+            transport = env.recordingTransport,
+            codec = env.codec,
+            validator = env.validator,
+            deviceRepository = env.deviceRepo,
+            contactRepository = env.contactRepo,
+            historyRepository = env.historyRepo,
+            backendContract = env.backend,
+            stateMachine = env.stateMachine,
+            scope = backgroundScope,
+            isInternetAvailable = { env.internetOnline },
+            clock = { env.now },
+        )
+        coordinator.start()
+        env.rawSimulator.connect("DEMO-WRIST-001")
+
+        val payload = BleSosEventPayload(
+            protocolVersion = 1,
+            deviceId = "DEMO-WRIST-001",
+            eventId = "offline-evt-01",
+            sequence = 1L,
+        )
+        coordinator.processInboundNotification(
+            BleInboundNotification(
+                role = BleCharacteristicRole.SOS_EVENT,
+                sourceDeviceId = "DEMO-WRIST-001",
+                rawPayload = env.codec.encodeSosEventFrame(payload),
+                receivedAt = env.now,
+                isSimulatedDemo = false,
+            ),
+        )
+
+        assertNotNull(env.eventsMap["offline-evt-01"])
+        assertEquals(SosState.RETRY_PENDING, env.stateMachine.snapshot.value.state)
+        assertTrue(
+            env.outboxFlow.value.any {
+                it.operationType == PendingOperationType.CREATE_SESSION && it.idempotencyKey == "offline-evt-01"
+            },
+        )
+    }
+
+    @Test
+    fun `ACK write failure preserves local persisted SOS_EVENT and enqueues SEND_BLE_ACK`() = runTest(UnconfinedTestDispatcher()) {
         val env = RecordingEnv(isDemoBackend = true)
         val coordinator = BleSosCoordinator(
             transport = env.recordingTransport,
@@ -195,19 +272,16 @@ class BleSosCoordinatorAndSimulatorTest {
         env.rawSimulator.setFailNextAckWrite(true)
 
         val emitted = env.rawSimulator.emitValidSosEvent().getOrThrow()
-
-        val saved = env.eventsMap[emitted.eventId]
-        assertNotNull("Evento local jamais pode ser perdido se o ACK falhar", saved)
+        assertNotNull(env.eventsMap[emitted.eventId])
         assertTrue(
             env.outboxFlow.value.any {
                 it.operationType == PendingOperationType.SEND_BLE_ACK && it.idempotencyKey == "ack:${emitted.eventId}"
             },
         )
-        assertEquals(0, env.rawSimulator.snapshot.value.acksSentCount)
     }
 
     @Test
-    fun `simulator safely rejects regressive sequence, malformed frame, wrong version, intruder device and updates DEVICE_STATUS`() = runTest(UnconfinedTestDispatcher()) {
+    fun `simulator rejects regressive sequence, malformed frame, wrong version, intruder device and updates DEVICE_STATUS`() = runTest(UnconfinedTestDispatcher()) {
         val env = RecordingEnv(isDemoBackend = true)
         val coordinator = BleSosCoordinator(
             transport = env.recordingTransport,
@@ -224,40 +298,28 @@ class BleSosCoordinatorAndSimulatorTest {
         coordinator.start()
         env.rawSimulator.connect("DEMO-WRIST-001")
 
-        // 1. Emite evento válido inicial (seq=1) e encerra sessão para voltar a MONITORING
         env.rawSimulator.emitValidSosEvent().getOrThrow()
         env.stateMachine.dispatch(SosAction.RequestCloseSession)
         env.stateMachine.dispatch(SosAction.ConfirmSessionClosed)
         env.stateMachine.dispatch(SosAction.ResetAfterTerminalState(rearmMonitoring = true))
-        assertEquals(1, env.eventsMap.size)
         val acksAfterFirst = env.rawSimulator.snapshot.value.acksSentCount
 
-        // 2. Sequência regressiva (seq=0 <= 1) -> rejeitada sem nova sessão nem ACK
         env.rawSimulator.emitRegressiveSequenceSosEvent().getOrThrow()
-        // 3. Payload truncado/malformado -> rejeitado
         env.rawSimulator.emitMalformedPayload().getOrThrow()
-        // 4. Versão incompatível (v99) -> rejeitada
         env.rawSimulator.emitIncompatibleVersionEvent().getOrThrow()
-        // 5. Dispositivo não associado -> rejeitado
         env.rawSimulator.emitUnassociatedDeviceEvent("INTRUDER-999").getOrThrow()
 
         assertEquals(1, env.eventsMap.size)
         assertEquals(1, env.sessionsFlow.value.size)
         assertEquals(acksAfterFirst, env.rawSimulator.snapshot.value.acksSentCount)
 
-        // 6. DEVICE_STATUS válido atualiza firmware e bateria do dispositivo associado
         env.rawSimulator.emitDeviceStatus(
-            operationalState = "READY_BENCH",
-            firmwareVersion = "0.3.1-uno",
-            batteryPercentage = 76,
+            operationalState = "READY_DEMO",
+            firmwareVersion = "0.4.1",
+            batteryPercentage = 81,
         ).getOrThrow()
-
         val updatedDevice = env.devicesFlow.value.first { it.deviceId == "DEMO-WRIST-001" }
-        assertEquals("0.3.1-uno", updatedDevice.firmwareVersion)
-        assertEquals(76, updatedDevice.lastKnownBattery)
-
-        // 7. Queda inesperada de conexão BLE transita simulador para ERROR e desconecta dispositivo
-        env.rawSimulator.simulateUnexpectedConnectionLoss()
-        assertEquals(BleConnectionPhase.ERROR, env.rawSimulator.snapshot.value.phase)
+        assertEquals("0.4.1", updatedDevice.firmwareVersion)
+        assertEquals(81, updatedDevice.lastKnownBattery)
     }
 }

@@ -4,15 +4,19 @@ import br.edu.pulseirasos.android.data.local.entity.EmergencyContactEntity
 import br.edu.pulseirasos.android.data.local.entity.EmergencySessionEntity
 import br.edu.pulseirasos.android.data.local.entity.PairedDeviceEntity
 import br.edu.pulseirasos.android.data.local.entity.PendingOperationEntity
+import br.edu.pulseirasos.android.data.local.entity.SessionLocationSampleEntity
 import br.edu.pulseirasos.android.data.local.entity.SosEventEntity
 import br.edu.pulseirasos.android.domain.model.AlertDeliveryState
 import br.edu.pulseirasos.android.domain.model.ConnectionState
 import br.edu.pulseirasos.android.domain.model.EmergencyContact
 import br.edu.pulseirasos.android.domain.model.EmergencySession
+import br.edu.pulseirasos.android.domain.model.LocationOrigin
+import br.edu.pulseirasos.android.domain.model.LocationSyncStatus
 import br.edu.pulseirasos.android.domain.model.PairedDevice
 import br.edu.pulseirasos.android.domain.model.PendingOperation
 import br.edu.pulseirasos.android.domain.model.PendingOperationStatus
 import br.edu.pulseirasos.android.domain.model.PendingOperationType
+import br.edu.pulseirasos.android.domain.model.PersistedLocationSample
 import br.edu.pulseirasos.android.domain.model.PhoneLocationState
 import br.edu.pulseirasos.android.domain.model.SosEvent
 import br.edu.pulseirasos.android.domain.model.SosEventProcessingState
@@ -22,6 +26,7 @@ import java.time.Instant
 fun PairedDeviceEntity.toDomain(): PairedDevice = PairedDevice(
     deviceId = deviceId,
     displayName = displayName,
+    bluetoothAddress = bluetoothAddress,
     associationId = associationId,
     lastKnownBattery = lastKnownBattery,
     lastPhoneLocationState = runCatching { PhoneLocationState.valueOf(lastPhoneLocationState) }
@@ -38,6 +43,7 @@ fun PairedDeviceEntity.toDomain(): PairedDevice = PairedDevice(
 fun PairedDevice.toEntity(): PairedDeviceEntity = PairedDeviceEntity(
     deviceId = deviceId,
     displayName = displayName,
+    bluetoothAddress = bluetoothAddress,
     associationId = associationId,
     lastKnownBattery = lastKnownBattery,
     lastPhoneLocationState = lastPhoneLocationState.name,
@@ -114,6 +120,7 @@ fun EmergencySessionEntity.toDomain(): EmergencySession = EmergencySession(
         runCatching { PhoneLocationState.valueOf(it) }.getOrDefault(PhoneLocationState.UNKNOWN)
     },
     expiresAt = expiresAtEpochMs?.let(Instant::ofEpochMilli),
+    coordinateRetentionUntil = coordinateRetentionUntilEpochMs?.let(Instant::ofEpochMilli),
     isSimulatedDemo = isSimulatedDemo,
 )
 
@@ -129,7 +136,42 @@ fun EmergencySession.toEntity(): EmergencySessionEntity = EmergencySessionEntity
     lastLocationSequence = lastLocationSequence,
     lastPhoneLocationState = lastPhoneLocationState?.name,
     expiresAtEpochMs = expiresAt?.toEpochMilli(),
+    coordinateRetentionUntilEpochMs = coordinateRetentionUntil?.toEpochMilli(),
     isSimulatedDemo = isSimulatedDemo,
+)
+
+fun SessionLocationSampleEntity.toDomain(): PersistedLocationSample = PersistedLocationSample(
+    sampleId = sampleId,
+    emergencyId = emergencyId,
+    eventId = eventId,
+    sequence = sequence,
+    latitude = latitude,
+    longitude = longitude,
+    accuracyMeters = accuracyMeters,
+    capturedAt = Instant.ofEpochMilli(capturedAtEpochMs),
+    receivedAt = Instant.ofEpochMilli(receivedAtEpochMs),
+    provider = provider,
+    isMock = isMock,
+    origin = runCatching { LocationOrigin.valueOf(origin) }.getOrDefault(LocationOrigin.PHONE),
+    syncStatus = runCatching { LocationSyncStatus.valueOf(syncStatus) }.getOrDefault(LocationSyncStatus.PENDING_BACKEND),
+    retainUntil = retainUntilEpochMs?.let(Instant::ofEpochMilli),
+)
+
+fun PersistedLocationSample.toEntity(): SessionLocationSampleEntity = SessionLocationSampleEntity(
+    sampleId = sampleId,
+    emergencyId = emergencyId,
+    eventId = eventId,
+    sequence = sequence,
+    latitude = latitude,
+    longitude = longitude,
+    accuracyMeters = accuracyMeters,
+    capturedAtEpochMs = capturedAt.toEpochMilli(),
+    receivedAtEpochMs = receivedAt.toEpochMilli(),
+    provider = provider,
+    isMock = isMock,
+    origin = origin.name,
+    syncStatus = syncStatus.name,
+    retainUntilEpochMs = retainUntil?.toEpochMilli(),
 )
 
 fun PendingOperationEntity.toDomain(): PendingOperation = PendingOperation(

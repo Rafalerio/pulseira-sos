@@ -21,6 +21,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import br.edu.pulseirasos.android.domain.model.SosState
 import br.edu.pulseirasos.android.presentation.ui.BadgeTone
 import br.edu.pulseirasos.android.presentation.ui.InfoRow
 import br.edu.pulseirasos.android.presentation.ui.SectionCard
@@ -30,6 +31,7 @@ import br.edu.pulseirasos.android.presentation.viewmodel.EmergencyUiState
 @Composable
 fun EmergencyScreen(
     uiState: EmergencyUiState,
+    onRefreshDiagnostics: () -> Unit,
     onTriggerSimulatedBleSos: () -> Unit,
     onSimulatePhoneLocationSample: () -> Unit,
     onConfirmClose: () -> Unit,
@@ -37,6 +39,10 @@ fun EmergencyScreen(
 ) {
     var showCloseDialog by remember { mutableStateOf(false) }
     val snap = uiState.snapshot
+    val locCap = uiState.locationCapture
+    val sample = snap.lastPhoneLocationSample
+    val isDegraded = snap.state == SosState.DEGRADED ||
+        (snap.isEmergencyActive && !snap.hasValidPhoneLocation)
 
     if (showCloseDialog) {
         AlertDialog(
@@ -44,7 +50,7 @@ fun EmergencyScreen(
             title = { Text("Confirmar encerramento da sessão SOS") },
             text = {
                 Text(
-                    "Ao confirmar, o compartilhamento de localização do smartphone associado será interrompido e o encerramento será registrado.",
+                    "Ao confirmar, a captura de localização do smartphone será interrompida imediatamente, o link público será revogado e a retenção fixa de 96 horas após endedAt será aplicada.",
                 )
             },
             confirmButton = {
@@ -75,9 +81,10 @@ fun EmergencyScreen(
         Text("Emergência SOS (v1.2)", style = MaterialTheme.typography.titleLarge)
 
         SectionCard(
-            title = "Estado da Sessão",
+            title = "Estado da Sessão SOS",
             badge = {
                 val tone = when {
+                    snap.state == SosState.DEGRADED -> BadgeTone.WARNING
                     snap.isEmergencyActive -> BadgeTone.DANGER
                     snap.isTerminal -> BadgeTone.WARNING
                     else -> BadgeTone.INFO
@@ -87,16 +94,20 @@ fun EmergencyScreen(
         ) {
             InfoRow("Evento BLE (event_id)", snap.activeEventId ?: "Nenhum")
             InfoRow("Sessão", snap.activeEmergencyId ?: "Não criada")
+            InfoRow("Início da sessão", snap.sessionStartedAt?.toString() ?: "-")
             InfoRow("Nível de confirmação", snap.confirmationLevel?.name ?: "N/A")
             InfoRow("Estado do alerta", snap.alertDeliveryState.name)
             InfoRow("Transporte BLE", uiState.bleStatus.transportModeLabel)
             InfoRow(
-                "Origem da sessão",
-                if (snap.isSimulatedSession) "DEMO / MOCK (Simulação Local — Sem Alerta Real)" else "Hardware BLE",
+                "Natureza da sessão",
+                if (snap.isSimulatedSession) "DEMO / MOCK (Simulação Local — Sem Alerta Real)" else "Operacional",
             )
+            if (isDegraded && snap.isEmergencyActive) {
+                StatusBadge("MODO DEGRADADO — Sem localização válida atual", BadgeTone.WARNING)
+            }
             if (snap.lastErrorReason != null) {
                 Text(
-                    text = "Último aviso: ${snap.lastErrorReason}",
+                    text = "Detalhe diagnóstico: ${snap.lastErrorReason}",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.error,
                 )
@@ -106,24 +117,70 @@ fun EmergencyScreen(
         SectionCard(
             title = "Localização do Smartphone Associado",
             badge = {
-                StatusBadge(
-                    label = snap.phoneLocationState.name,
-                    tone = if (snap.hasValidPhoneLocation) BadgeTone.OK else BadgeTone.WARNING,
-                )
+                val label = when {
+                    sample?.isMock == true -> "DEMO / MOCK (SIMULADA)"
+                    snap.hasValidPhoneLocation -> "POSIÇÃO REAL VÁLIDA"
+                    else -> snap.phoneLocationState.name
+                }
+                val tone = when {
+                    sample?.isMock == true -> BadgeTone.WARNING
+                    snap.hasValidPhoneLocation -> BadgeTone.OK
+                    else -> BadgeTone.WARNING
+                }
+                StatusBadge(label, tone)
             },
         ) {
-            val sample = snap.lastPhoneLocationSample
-            InfoRow("Origem da posição", sample?.origin?.name ?: "PHONE (Smartphone Android)")
-            InfoRow("Provedor Android", sample?.provider ?: "Pendente (Etapa 04)")
-            InfoRow("Última sequência", snap.lastLocationSequence?.toString() ?: "-")
-            InfoRow("Precisão", sample?.accuracyMeters?.let { "± %.1f m".format(it) } ?: "-")
-            InfoRow("Capturado (provedor)", sample?.capturedAt?.toString() ?: "-")
-            InfoRow("Recebido (app)", sample?.receivedAt?.toString() ?: "-")
+            InfoRow(
+                "Origem explícita",
+                "SMARTPHONE ANDROID (PHONE — pode divergir da pulseira)",
+            )
+            InfoRow(
+                "Permissão de localização",
+                when {
+                    uiState.permissions.fineLocationGranted -> "Precisa concedida (FINE)"
+                    uiState.permissions.coarseLocationGranted -> "Aproximada concedida (COARSE)"
+                    else -> "Negada / Pendente"
+                },
+            )
+            InfoRow(
+                "Provedor do sistema",
+                if (uiState.connectivity.locationServicesEnabled) {
+                    "Ativo (${locCap.providerAvailability.name})"
+                } else {
+                    "Desativado (${locCap.providerAvailability.name})"
+                },
+            )
+            InfoRow("Estado da captura", locCap.captureState.name)
+            InfoRow(
+                "Disponibilidade da última posição",
+                when {
+                    sample == null -> "Indisponível"
+                    sample.isMock -> "Simulada (DEMO / MOCK — NÃO é posição real)"
+                    else -> "Disponível (seq=${snap.lastLocationSequence ?: "-"})"
+                },
+            )
+            InfoRow(
+                "Precisão",
+                sample?.accuracyMeters?.let { "± %.1f m".format(it) } ?: "Indisponível",
+            )
+            InfoRow("Horário de captura (provedor)", sample?.capturedAt?.toString() ?: "-")
+            InfoRow("Horário de recebimento (app)", sample?.receivedAt?.toString() ?: "-")
+            InfoRow("Amostras aceitas / fila offline", "${locCap.acceptedSamplesCount} / ${locCap.queuedOfflineSamplesCount}")
             Text(
-                text = "AVISO v1.2: A pulseira (Arduino Uno R3) NÃO possui GPS. A posição é a do smartphone Android associado (exclusivamente durante SOS ativo) e pode não coincidir com a posição física da pulseira.",
+                text = locCap.statusNote,
+                style = MaterialTheme.typography.bodySmall,
+            )
+            Text(
+                text = "AVISO OBRIGATÓRIO: A posição compartilhada pertence ao smartphone Android associado (coletada exclusivamente durante uma sessão SOS ativa) e pode não coincidir com a posição física da pulseira.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            OutlinedButton(
+                onClick = onRefreshDiagnostics,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text("Atualizar estado de permissões e provedor")
+            }
         }
 
         if (snap.isEmergencyActive) {
@@ -132,7 +189,7 @@ fun EmergencyScreen(
                 colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Text("Solicitar encerramento da emergência")
+                Text("Encerrar sessão SOS e parar localização")
             }
         }
 
@@ -142,7 +199,7 @@ fun EmergencyScreen(
                 badge = { StatusBadge("Sem Alerta Externo Real", BadgeTone.WARNING) },
             ) {
                 Text(
-                    text = "Dispara um SOS_EVENT pelo Simulador BLE (persistindo no Room antes do ACK) ou injeta uma amostra simulada de posição do telefone para validar transições de estado.",
+                    text = "Permite testar o ciclo SOS simulado e emitir amostras explicitamente marcadas como DEMO/MOCK (nunca aceitas como localização real em produção).",
                     style = MaterialTheme.typography.bodySmall,
                 )
                 OutlinedButton(
@@ -155,7 +212,7 @@ fun EmergencyScreen(
                     onClick = onSimulatePhoneLocationSample,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text("Simular amostra de posição do Smartphone (DEMO)")
+                    Text("Emitir posição simulada do Smartphone (DEMO / MOCK)")
                 }
                 if (uiState.lastActionFeedback != null) {
                     Text(

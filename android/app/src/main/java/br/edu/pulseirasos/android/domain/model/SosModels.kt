@@ -3,6 +3,28 @@ package br.edu.pulseirasos.android.domain.model
 import kotlinx.coroutines.flow.Flow
 import java.time.Instant
 
+object CoordinateRetentionPolicy {
+    const val FIXED_RETENTION_HOURS: Long = 96L
+    const val FIXED_RETENTION_MS: Long = FIXED_RETENTION_HOURS * 60L * 60L * 1000L // 345_600_000L
+    const val MAX_FRESH_SAMPLE_AGE_MS: Long = 120_000L
+    const val MAX_FUTURE_CLOCK_SKEW_MS: Long = 60_000L
+
+    fun computeRetentionUntil(endedAt: Instant): Instant =
+        endedAt.plusMillis(FIXED_RETENTION_MS)
+
+    fun isReadableAt(retainUntil: Instant?, isSessionClosedOrExpired: Boolean, now: Instant): Boolean {
+        if (!isSessionClosedOrExpired) return true
+        // Fail-closed: ausência de retainUntil em sessão encerrada/expirada bloqueia leitura
+        if (retainUntil == null) return false
+        return now.isBefore(retainUntil)
+    }
+
+    fun isEligibleForPurge(retainUntil: Instant?, isSessionClosedOrExpired: Boolean, now: Instant): Boolean {
+        if (!isSessionClosedOrExpired || retainUntil == null) return false
+        return !now.isBefore(retainUntil)
+    }
+}
+
 /**
  * Estados principais da máquina SOS conforme `Docs/Pulseira_SOS_Android_v1.2.md` §7.1.
  */
@@ -27,9 +49,6 @@ enum class SosState {
     FAILED,
 }
 
-/**
- * Estado de prontidão do aplicativo conforme `Docs/Pulseira_SOS_Android_v1.2.md` §11.1.D.
- */
 enum class ReadinessStatus {
     READY,
     NOT_READY,
@@ -41,16 +60,13 @@ enum class ReadinessStatus {
     MONITORING_INTERRUPTED,
 }
 
-/**
- * Estado do provedor de localização do smartphone Android (`v1.2 §8`).
- * A localização nunca é capturada antes de uma sessão SOS ativa.
- */
 enum class PhoneLocationState {
     UNKNOWN,
     INACTIVE_OUTSIDE_SOS,
     WAITING_PROVIDER,
     VALID,
     STALE,
+    UNAVAILABLE,
     PERMISSION_DENIED,
     PROVIDER_DISABLED,
     ;
@@ -58,10 +74,24 @@ enum class PhoneLocationState {
     fun isUsableFix(): Boolean = this == VALID
 }
 
-/**
- * Origem explícita da localização conforme `v1.2 §0.2.6` e `§8.6`.
- * A pulseira (Arduino Uno R3) NÃO possui GPS/GNSS; a única fonte é o smartphone associado.
- */
+enum class PhoneLocationAvailability {
+    AVAILABLE,
+    PERMISSION_DENIED,
+    PROVIDER_DISABLED,
+    UNAVAILABLE,
+}
+
+enum class LocationCaptureState {
+    INACTIVE,
+    STARTING,
+    CAPTURING,
+    DEGRADED_NO_PERMISSION,
+    DEGRADED_PROVIDER_DISABLED,
+    DEGRADED_UNAVAILABLE,
+    DEGRADED_SERVICE_RESTRICTED,
+    STOPPED,
+}
+
 enum class LocationOrigin {
     PHONE,
 }
@@ -82,9 +112,6 @@ enum class AlertDeliveryState {
     FAILED,
 }
 
-/**
- * Níveis distintos de confirmação para não confundir ACK BLE com entrega remota (`v1.2 §13.1`).
- */
 enum class ConfirmationLevel {
     BUTTON_TRIGGERED,
     BLE_RECEIVED,
@@ -115,6 +142,14 @@ enum class PendingOperationStatus {
     PENDING,
     IN_PROGRESS,
     COMPLETED,
+    CANCELLED,
+    FAILED,
+}
+
+enum class LocationSyncStatus {
+    PENDING_BACKEND,
+    PUBLISHED_DEMO_MOCK,
+    PUBLISHED_REMOTE,
     FAILED,
 }
 
@@ -123,12 +158,18 @@ sealed interface LocationValidationResult {
     data class Invalid(val reason: String) : LocationValidationResult
 }
 
+data class LocationRequestConfig(
+    val intervalMs: Long = 5_000L,
+    val minUpdateIntervalMs: Long = 2_000L,
+    val maxInitialAgeMs: Long = CoordinateRetentionPolicy.MAX_FRESH_SAMPLE_AGE_MS,
+)
+
 /**
- * Amostra de posição capturada pelo provedor de localização do smartphone Android
- * exclusivamente durante uma sessão SOS ativa (`Docs/Pulseira_SOS_Android_v1.2.md` §8.3 e §8.6).
+ * Amostra de posição capturada pelo provedor do smartphone Android exclusivamente
+ * durante uma sessão SOS ativa (`Docs/Pulseira_SOS_Android_v1.2.md` §8.3 e §8.6).
  *
- * Representa a posição do telefone associado, nunca a posição física da pulseira.
- * `isMock == true` é rejeitado no fluxo de produção (`allowMockInDemo = false`).
+ * Representa a posição do telefone associado, podendo divergir da posição física da pulseira.
+ * `isMock == true` é rejeitado fora do fluxo explícito `DEMO / MOCK`.
  */
 data class PhoneLocationSample(
     val latitude: Double,
@@ -142,12 +183,23 @@ data class PhoneLocationSample(
     val sequence: Long = 0L,
     val sessionEventId: String? = null,
 ) {
-    fun validate(allowMockInDemo: Boolean = false): LocationValidationResult {
+    fun ageMillis(referenceTime: Instant = receivedAt): Long =
+        (referenceTime.toEpochMilli() - capturedAt.toEpochMilli()).coerceAtLeast(0L)
+
+    fun isStale(
+        maxAgeMs: Long = CoordinateRetentionPolicy.MAX_FRESH_SAMPLE_AGE_MS,
+        referenceTime: Instant = receivedAt,
+    ): Boolean = ageMillis(referenceTime) > maxAgeMs
+
+    fun validate(
+        allowMockInDemo: Boolean = false,
+        maxFutureSkewMs: Long = CoordinateRetentionPolicy.MAX_FUTURE_CLOCK_SKEW_MS,
+    ): LocationValidationResult {
         if (sequence < 0L) {
             return LocationValidationResult.Invalid("Sequência de localização negativa")
         }
         if (isMock && !allowMockInDemo) {
-            return LocationValidationResult.Invalid("Amostra simulada (isMock=true) rejeitada fora do modo DEMO")
+            return LocationValidationResult.Invalid("Amostra simulada (isMock=true) rejeitada fora do modo DEMO/MOCK")
         }
         if (!latitude.isFinite() || latitude < -90.0 || latitude > 90.0) {
             return LocationValidationResult.Invalid("Latitude fora da faixa [-90, 90]")
@@ -158,8 +210,11 @@ data class PhoneLocationSample(
         if (accuracyMeters != null && (!accuracyMeters.isFinite() || accuracyMeters <= 0f)) {
             return LocationValidationResult.Invalid("Precisão deve ser positiva e finita quando informada")
         }
-        if (capturedAt.epochSecond <= 0L || receivedAt.epochSecond <= 0L) {
-            return LocationValidationResult.Invalid("Timestamp de localização inválido")
+        if (capturedAt.toEpochMilli() <= 0L || receivedAt.toEpochMilli() <= 0L) {
+            return LocationValidationResult.Invalid("Timestamp de localização inválido (<= 0)")
+        }
+        if (capturedAt.toEpochMilli() > receivedAt.toEpochMilli() + maxFutureSkewMs) {
+            return LocationValidationResult.Invalid("Timestamp inconsistente: capturedAt no futuro em relação a receivedAt")
         }
         return LocationValidationResult.Valid
     }
@@ -167,16 +222,23 @@ data class PhoneLocationSample(
 
 /**
  * Abstração de domínio para o provedor de localização do smartphone (`v1.2 §8.4`).
- * A implementação Android real (`FusedLocationProviderClient` + FGS `location`) pertence à Etapa 04.
+ * Livre de dependências diretas do Google Play services.
  */
 interface PhoneLocationProvider {
-    fun observeLocation(): Flow<PhoneLocationSample>
-    suspend fun lastKnownLocation(): PhoneLocationSample?
+    fun currentAvailability(): PhoneLocationAvailability
+    fun observeLocation(config: LocationRequestConfig = LocationRequestConfig()): Flow<PhoneLocationSample>
+    suspend fun lastKnownLocation(maxAgeMs: Long = CoordinateRetentionPolicy.MAX_FRESH_SAMPLE_AGE_MS): PhoneLocationSample?
 }
 
+/**
+ * Pulseira cadastrada localmente (`v1.2 §10.1`), separando explicitamente:
+ * - `deviceId`: identificador lógico da pulseira;
+ * - `bluetoothAddress`: endereço físico Bluetooth (MAC) quando disponível na plataforma.
+ */
 data class PairedDevice(
     val deviceId: String,
     val displayName: String,
+    val bluetoothAddress: String? = null,
     val associationId: String?,
     val lastKnownBattery: Int?,
     val lastPhoneLocationState: PhoneLocationState,
@@ -203,10 +265,6 @@ data class EmergencyContact(
     }
 }
 
-/**
- * Evento físico de emergência recebido via BLE (`v1.2 §3.5` e `§10.1`).
- * Não contém coordenadas nem estado de GPS da pulseira.
- */
 data class SosEvent(
     val eventId: String,
     val deviceId: String,
@@ -234,7 +292,25 @@ data class EmergencySession(
     val lastLocationSequence: Long?,
     val lastPhoneLocationState: PhoneLocationState?,
     val expiresAt: Instant?,
+    val coordinateRetentionUntil: Instant? = null,
     val isSimulatedDemo: Boolean = false,
+)
+
+data class PersistedLocationSample(
+    val sampleId: String,
+    val emergencyId: String,
+    val eventId: String,
+    val sequence: Long,
+    val latitude: Double,
+    val longitude: Double,
+    val accuracyMeters: Float?,
+    val capturedAt: Instant,
+    val receivedAt: Instant,
+    val provider: String?,
+    val isMock: Boolean,
+    val origin: LocationOrigin = LocationOrigin.PHONE,
+    val syncStatus: LocationSyncStatus,
+    val retainUntil: Instant? = null,
 )
 
 data class PendingOperation(

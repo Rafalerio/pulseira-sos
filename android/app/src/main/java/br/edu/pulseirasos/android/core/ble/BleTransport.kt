@@ -26,12 +26,23 @@ enum class BleConnectionPhase {
     ERROR,
 }
 
+/**
+ * Alvo de conexão BLE que separa explicitamente:
+ * - `deviceId`: identificador lógico da pulseira cadastrada no domínio/backend;
+ * - `bluetoothAddress`: endereço físico Bluetooth (MAC) quando disponível e permitido pela plataforma.
+ */
+data class BleConnectionTarget(
+    val deviceId: String,
+    val bluetoothAddress: String? = null,
+)
+
 data class BleTransportSnapshot(
     val mode: BleTransportMode,
     val isSimulatedDemo: Boolean,
     val isContractConfigured: Boolean,
     val phase: BleConnectionPhase,
     val connectedDeviceId: String? = null,
+    val connectedBluetoothAddress: String? = null,
     val discoveredCharacteristics: Set<BleCharacteristicRole> = emptySet(),
     val notificationsEnabled: Set<BleCharacteristicRole> = emptySet(),
     val statusMessage: String,
@@ -59,12 +70,13 @@ data class BleTransportSnapshot(
             BleTransportMode.PHYSICAL_GATT -> if (isContractConfigured) {
                 "BLE GATT Físico"
             } else {
-                "BLE GATT Físico (UUIDs Pendentes)"
+                "BLE GATT Físico (UNCONFIGURED)"
             }
         },
         phaseName = phase.name,
         connectionState = toConnectionState(),
         connectedDeviceId = connectedDeviceId,
+        connectedBluetoothAddress = connectedBluetoothAddress,
         statusNote = statusMessage,
         acksSentCount = acksSentCount,
         lastAckedEventId = lastAckedEventId,
@@ -74,30 +86,27 @@ data class BleTransportSnapshot(
 data class BleInboundNotification(
     val role: BleCharacteristicRole,
     val sourceDeviceId: String?,
+    val sourceBluetoothAddress: String? = null,
     val rawPayload: ByteArray,
     val receivedAt: Instant,
     val isSimulatedDemo: Boolean,
 )
 
 /**
- * Abstração de transporte BLE independente de modelo de módulo externo (`v1.2 §3.3, §4.4`).
- * Suporta tanto o cliente GATT Android real quanto o simulador explícito `DEMO / MOCK`.
+ * Abstração de transporte BLE independente do módulo externo (`v1.2 §3.3, §4.4`).
+ * Separa o `deviceId` lógico da pulseira do `bluetoothAddress` físico da plataforma Android.
  */
 interface BleTransport {
     val snapshot: StateFlow<BleTransportSnapshot>
     val inboundNotifications: Flow<BleInboundNotification>
 
-    suspend fun connect(deviceId: String): Result<Unit>
+    suspend fun connect(target: BleConnectionTarget): Result<Unit>
     suspend fun disconnect()
     suspend fun readDeviceStatus(): Result<ByteArray>
     suspend fun writeAppCommand(payload: ByteArray, correlatedEventId: String? = null): Result<Unit>
     fun close()
 }
 
-/**
- * Roteador explícito entre o adaptador GATT físico e o simulador `DEMO / MOCK`.
- * Nunca ativa simulação silenciosamente em `release` e preserva o rótulo `DEMO / MOCK` em todos os estados.
- */
 @OptIn(ExperimentalCoroutinesApi::class)
 class SelectableBleTransport(
     private val physicalTransport: BleTransport,
@@ -135,8 +144,8 @@ class SelectableBleTransport(
         return Result.success(Unit)
     }
 
-    override suspend fun connect(deviceId: String): Result<Unit> =
-        currentDelegate().connect(deviceId).also { _snapshot.value = currentDelegate().snapshot.value }
+    override suspend fun connect(target: BleConnectionTarget): Result<Unit> =
+        currentDelegate().connect(target).also { _snapshot.value = currentDelegate().snapshot.value }
 
     override suspend fun disconnect() {
         currentDelegate().disconnect()

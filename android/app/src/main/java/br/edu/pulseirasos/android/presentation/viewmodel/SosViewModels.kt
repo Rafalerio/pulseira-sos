@@ -3,17 +3,19 @@ package br.edu.pulseirasos.android.presentation.viewmodel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import br.edu.pulseirasos.android.core.ble.BleConnectionTarget
 import br.edu.pulseirasos.android.core.ble.BleDiagnosticEntry
 import br.edu.pulseirasos.android.core.ble.BleSosCoordinator
 import br.edu.pulseirasos.android.core.ble.DemoMockBleSimulator
 import br.edu.pulseirasos.android.core.ble.SelectableBleTransport
+import br.edu.pulseirasos.android.core.location.FakePhoneLocationProvider
+import br.edu.pulseirasos.android.core.location.SosLocationCaptureSnapshot
+import br.edu.pulseirasos.android.core.location.SosLocationCoordinator
 import br.edu.pulseirasos.android.domain.model.ConnectionState
 import br.edu.pulseirasos.android.domain.model.EmergencyContact
 import br.edu.pulseirasos.android.domain.model.EmergencySession
-import br.edu.pulseirasos.android.domain.model.LocationOrigin
 import br.edu.pulseirasos.android.domain.model.PairedDevice
 import br.edu.pulseirasos.android.domain.model.PendingOperation
-import br.edu.pulseirasos.android.domain.model.PhoneLocationSample
 import br.edu.pulseirasos.android.domain.model.PhoneLocationState
 import br.edu.pulseirasos.android.domain.model.ReadinessStatus
 import br.edu.pulseirasos.android.domain.model.SosEvent
@@ -25,7 +27,6 @@ import br.edu.pulseirasos.android.domain.repository.SosHistoryRepository
 import br.edu.pulseirasos.android.domain.statemachine.SosAction
 import br.edu.pulseirasos.android.domain.statemachine.SosStateMachine
 import br.edu.pulseirasos.android.domain.statemachine.SosStateSnapshot
-import br.edu.pulseirasos.android.domain.statemachine.SosTransitionResult
 import br.edu.pulseirasos.android.platform.AppRuntimeConfig
 import br.edu.pulseirasos.android.platform.ConnectivitySnapshot
 import br.edu.pulseirasos.android.platform.ConnectivityStatusProvider
@@ -51,7 +52,7 @@ fun <T : ViewModel> viewModelFactory(creator: () -> T): ViewModelProvider.Factor
 
 data class DashboardUiState(
     val readiness: ReadinessStatus = ReadinessStatus.NOT_READY,
-    val readinessExplanation: String = "Módulo BLE externo do Arduino Uno R3, UUIDs e backend ainda pendentes.",
+    val readinessExplanation: String = "Módulo BLE externo, UUIDs e backend ainda pendentes de integração.",
     val primaryDevice: PairedDevice? = null,
     val primaryContact: EmergencyContact? = null,
     val sosSnapshot: SosStateSnapshot = SosStateSnapshot(),
@@ -66,6 +67,7 @@ data class DashboardUiState(
         bluetoothSupported = false,
         bluetoothEnabled = false,
         internetAvailable = false,
+        locationServicesEnabled = false,
     ),
     val runtimeConfig: AppRuntimeConfig? = null,
 )
@@ -123,18 +125,26 @@ class DashboardViewModel(
         if (ble.isSimulatedDemo) {
             if (device == null || contact == null) {
                 return ReadinessStatus.NOT_READY to
-                    "DEMO / MOCK ativo: cadastre pulseira simulada e contato principal para testar o fluxo."
+                    "DEMO / MOCK ativo: cadastre pulseira simulada e contato principal para ensaio local."
             }
             if (ble.connectionState != ConnectionState.CONNECTED) {
                 return ReadinessStatus.DEVICE_DISCONNECTED to
                     "DEMO / MOCK ativo: conecte o simulador BLE na aba Pulseira (sem rádio físico)."
             }
             return ReadinessStatus.NOT_READY to
-                "DEMO / MOCK conectado (não equivale a prontidão física real; alertas reais desativados)."
+                "DEMO / MOCK conectado (ensaio local; não equivale a prontidão física real)."
         }
 
-        if (!perms.allEssentialPermissionsGranted) {
+        if (!perms.allBleAndNotificationPermissionsGranted) {
             return ReadinessStatus.NOT_READY to "Permissões de Bluetooth/Notificações pendentes."
+        }
+        if (!perms.anyLocationPermissionGranted) {
+            return ReadinessStatus.LOCATION_UNAVAILABLE to
+                "Permissão de localização do smartphone pendente para uso durante emergências SOS."
+        }
+        if (!conn.locationServicesEnabled) {
+            return ReadinessStatus.LOCATION_UNAVAILABLE to
+                "Serviço de localização (GPS/Rede) do smartphone está desativado."
         }
         if (conn.bluetoothSupported && !conn.bluetoothEnabled) {
             return ReadinessStatus.BLUETOOTH_DISABLED to "Bluetooth do smartphone está desligado."
@@ -144,7 +154,7 @@ class DashboardViewModel(
         }
         if (!ble.isContractConfigured) {
             return ReadinessStatus.NOT_READY to
-                "Módulo BLE externo do Arduino Uno R3 e UUIDs GATT ainda não configurados (Etapa 03)."
+                "Integração BLE física em estado UNCONFIGURED (módulo BLE externo e UUIDs pendentes)."
         }
         if (ble.connectionState != ConnectionState.CONNECTED && ble.connectionState != ConnectionState.BONDED) {
             return ReadinessStatus.DEVICE_DISCONNECTED to "Pulseira desconectada."
@@ -152,7 +162,7 @@ class DashboardViewModel(
         if (!conn.internetAvailable) {
             return ReadinessStatus.NETWORK_UNAVAILABLE to "Sem conectividade com a internet."
         }
-        return ReadinessStatus.READY to "Monitoramento BLE físico pronto (localização do telefone sob demanda em SOS)."
+        return ReadinessStatus.READY to "Monitoramento pronto (localização do smartphone ativada somente em SOS)."
     }
 }
 
@@ -212,11 +222,17 @@ class DeviceViewModel(
         ),
     )
 
-    fun saveManualDevice(deviceId: String, displayName: String, isSimulatedDemo: Boolean) {
+    fun saveManualDevice(
+        deviceId: String,
+        displayName: String,
+        bluetoothAddress: String?,
+        isSimulatedDemo: Boolean,
+    ) {
         val cleanId = deviceId.trim()
         val cleanName = displayName.trim()
+        val cleanBtAddr = bluetoothAddress?.trim()?.takeIf { it.isNotEmpty() }
         if (cleanId.isBlank() || cleanName.isBlank()) {
-            _feedback.value = "Informe identificador lógico e nome da pulseira."
+            _feedback.value = "Informe o deviceId lógico e o nome da pulseira."
             return
         }
         viewModelScope.launch {
@@ -225,21 +241,22 @@ class DeviceViewModel(
                 PairedDevice(
                     deviceId = cleanId,
                     displayName = cleanName,
+                    bluetoothAddress = if (isSimulatedDemo) null else cleanBtAddr,
                     associationId = if (isSimulatedDemo) "DEMO-ASSOC-$cleanId" else null,
-                    lastKnownBattery = null, // Uno R3 de bancada não confirma bateria na lista de componentes
+                    lastKnownBattery = null,
                     lastPhoneLocationState = PhoneLocationState.INACTIVE_OUTSIDE_SOS,
                     lastPhoneLocationReceivedAt = null,
                     lastSeenAt = now,
                     connectionState = ConnectionState.DISCONNECTED,
-                    firmwareVersion = if (isSimulatedDemo) "DEMO-UNO-0.3" else null,
+                    firmwareVersion = if (isSimulatedDemo) "DEMO-MOCK-0.4" else null,
                     isPrimary = true,
                     isSimulatedDemo = isSimulatedDemo,
                 ),
             )
             _feedback.value = if (isSimulatedDemo) {
-                "DEMO / MOCK: pulseira simulada ($cleanId) salva no Room."
+                "DEMO / MOCK: pulseira simulada ($cleanId) salva sem bluetoothAddress físico."
             } else {
-                "Registro local salvo ($cleanId). Conexão física aguarda módulo BLE externo e UUIDs."
+                "Pulseira salva (deviceId=$cleanId, bluetoothAddress=${cleanBtAddr ?: "UNCONFIGURED"})."
             }
         }
     }
@@ -259,7 +276,7 @@ class DeviceViewModel(
                 if (enabled) {
                     "Modo DEMO / MOCK ativado explicitamente (nenhum Bluetooth físico ou alerta real)."
                 } else {
-                    "Modo BLE GATT físico selecionado (atualmente UNCONFIGURED aguardando UUIDs)."
+                    "Modo BLE GATT físico selecionado (UNCONFIGURED enquanto UUIDs/endereço não definidos)."
                 }
             } else {
                 res.exceptionOrNull()?.message
@@ -274,12 +291,16 @@ class DeviceViewModel(
                 _feedback.value = "Cadastre primeiro uma pulseira principal no Room antes de conectar."
                 return@launch
             }
-            val res = selectableTransport.connect(primary.deviceId)
+            val target = BleConnectionTarget(
+                deviceId = primary.deviceId,
+                bluetoothAddress = primary.bluetoothAddress,
+            )
+            val res = selectableTransport.connect(target)
             _feedback.value = if (res.isSuccess) {
                 if (selectableTransport.useSimulator.value) {
-                    "DEMO / MOCK: conectado a ${primary.deviceId}."
+                    "DEMO / MOCK: conectado ao deviceId lógico ${primary.deviceId}."
                 } else {
-                    "Solicitação de conexão GATT física iniciada para ${primary.deviceId}."
+                    "Conexão GATT física iniciada para ${primary.deviceId}."
                 }
             } else {
                 res.exceptionOrNull()?.message
@@ -319,7 +340,7 @@ class DeviceViewModel(
         viewModelScope.launch {
             val res = simulator?.emitDeviceStatus() ?: return@launch
             _feedback.value = res.fold(
-                onSuccess = { "DEMO / MOCK: DEVICE_STATUS emitido (fw=${it.firmwareVersion}, bat=N/D)." },
+                onSuccess = { "DEMO / MOCK: DEVICE_STATUS emitido (fw=${it.firmwareVersion})." },
                 onFailure = { it.message },
             )
         }
@@ -426,7 +447,7 @@ class ContactsViewModel(
                     contactId = "contact-${UUID.randomUUID().toString().take(8)}",
                     name = cleanName,
                     phoneE164 = cleanPhone,
-                    isVerified = false, // Verificação exclusiva de backend confiável
+                    isVerified = false,
                     notificationOptIn = optIn,
                     isPrimary = isPrimary,
                 ),
@@ -458,6 +479,19 @@ class ContactsViewModel(
 data class EmergencyUiState(
     val snapshot: SosStateSnapshot = SosStateSnapshot(),
     val bleStatus: BleLinkStatus = BleLinkStatus(),
+    val locationCapture: SosLocationCaptureSnapshot = SosLocationCaptureSnapshot(),
+    val permissions: PermissionSnapshot = PermissionSnapshot(
+        bluetoothConnectRequired = false,
+        bluetoothConnectGranted = true,
+        postNotificationsRequired = false,
+        postNotificationsGranted = true,
+    ),
+    val connectivity: ConnectivitySnapshot = ConnectivitySnapshot(
+        bluetoothSupported = false,
+        bluetoothEnabled = false,
+        internetAvailable = false,
+        locationServicesEnabled = false,
+    ),
     val allowSimulation: Boolean = false,
     val lastActionFeedback: String? = null,
 )
@@ -465,22 +499,33 @@ data class EmergencyUiState(
 class EmergencyViewModel(
     private val stateMachine: SosStateMachine,
     private val bleLinkContract: BleLinkContract,
+    private val locationCoordinator: SosLocationCoordinator,
     private val simulator: DemoMockBleSimulator?,
+    private val demoLocationProvider: FakePhoneLocationProvider?,
     private val deviceRepository: DeviceRepository,
+    private val permissionStatusProvider: PermissionStatusProvider,
+    private val connectivityStatusProvider: ConnectivityStatusProvider,
     private val runtimeConfig: AppRuntimeConfig,
 ) : ViewModel() {
 
     private val _feedback = MutableStateFlow<String?>(null)
-    private var demoPhoneLocSeq: Long = 1L
+    private val _platformRefresh = MutableStateFlow(0)
 
     val uiState: StateFlow<EmergencyUiState> = combine(
-        stateMachine.snapshot,
-        bleLinkContract.linkStatus,
+        combine(
+            stateMachine.snapshot,
+            bleLinkContract.linkStatus,
+            locationCoordinator.captureSnapshot,
+        ) { snap, ble, locCap -> Triple(snap, ble, locCap) },
         _feedback,
-    ) { snapshot, ble, feedback ->
+        _platformRefresh,
+    ) { (snapshot, ble, locCap), feedback, _ ->
         EmergencyUiState(
             snapshot = snapshot,
             bleStatus = ble,
+            locationCapture = locCap,
+            permissions = permissionStatusProvider.currentSnapshot(),
+            connectivity = connectivityStatusProvider.currentSnapshot(),
             allowSimulation = runtimeConfig.allowInteractiveBleSimulator,
             lastActionFeedback = feedback,
         )
@@ -489,6 +534,11 @@ class EmergencyViewModel(
         started = SharingStarted.WhileSubscribed(5_000),
         initialValue = EmergencyUiState(allowSimulation = runtimeConfig.allowInteractiveBleSimulator),
     )
+
+    fun refreshDiagnostics() {
+        locationCoordinator.refreshAvailabilityOutsideSos()
+        _platformRefresh.value += 1
+    }
 
     fun triggerSimulatedBleSos() {
         viewModelScope.launch {
@@ -503,14 +553,15 @@ class EmergencyViewModel(
                 deviceRepository.saveDevice(
                     PairedDevice(
                         deviceId = targetId,
-                        displayName = "Pulseira Demo Uno R3",
+                        displayName = "Pulseira Demo (MOCK)",
+                        bluetoothAddress = null,
                         associationId = "DEMO-ASSOC-$targetId",
                         lastKnownBattery = null,
                         lastPhoneLocationState = PhoneLocationState.INACTIVE_OUTSIDE_SOS,
                         lastPhoneLocationReceivedAt = null,
                         lastSeenAt = Instant.now(),
                         connectionState = ConnectionState.CONNECTED,
-                        firmwareVersion = "DEMO-UNO-0.3",
+                        firmwareVersion = "DEMO-MOCK-0.4",
                         isPrimary = true,
                         isSimulatedDemo = true,
                     ),
@@ -532,52 +583,30 @@ class EmergencyViewModel(
     fun simulateDemoPhoneLocationSample() {
         viewModelScope.launch {
             val snap = stateMachine.snapshot.value
-            val now = Instant.now()
-            val sample = PhoneLocationSample(
-                latitude = -23.550520 + (demoPhoneLocSeq * 0.0001),
-                longitude = -46.633308 + (demoPhoneLocSeq * 0.0001),
-                accuracyMeters = 8.0f,
-                capturedAt = now.minusSeconds(1),
-                receivedAt = now,
-                provider = "DEMO_MOCK_PHONE_PROVIDER",
-                isMock = true,
-                origin = LocationOrigin.PHONE,
-                sequence = demoPhoneLocSeq++,
-                sessionEventId = snap.activeEventId,
-            )
-            when (
-                val res = stateMachine.dispatch(
-                    SosAction.ReceivePhoneLocationSample(
-                        sample = sample,
-                        allowMockInDemo = true,
-                    ),
-                )
-            ) {
-                is SosTransitionResult.Applied -> {
-                    _feedback.value =
-                        "DEMO / MOCK: amostra simulada da posição do SMARTPHONE (seq=${sample.sequence}, origem=PHONE)."
-                }
-                is SosTransitionResult.IdempotentIgnored -> _feedback.value = res.reason
-                is SosTransitionResult.Rejected -> _feedback.value = res.reason
+            if (!snap.isEmergencyActive || !snap.isSimulatedSession) {
+                _feedback.value = "Inicie primeiro uma sessão SOS simulada (DEMO / MOCK) para emitir posição simulada."
+                return@launch
             }
+            val fake = demoLocationProvider
+            if (fake == null) {
+                _feedback.value = "Provedor DEMO/MOCK indisponível nesta build."
+                return@launch
+            }
+            fake.emitDemoMockStep()
+            _feedback.value = "DEMO / MOCK: amostra simulada da posição do SMARTPHONE emitida (isMock=true)."
         }
     }
 
     fun confirmAndCloseSession() {
         viewModelScope.launch {
-            val snap = stateMachine.snapshot.value
-            val req = stateMachine.dispatch(SosAction.RequestCloseSession)
-            if (req is SosTransitionResult.Rejected) {
-                _feedback.value = req.reason
+            val closeRes = locationCoordinator.requestCloseActiveSession()
+            if (closeRes.isFailure) {
+                _feedback.value = closeRes.exceptionOrNull()?.message
                 return@launch
             }
-            if (snap.isSimulatedSession || runtimeConfig.isDemoMode) {
-                stateMachine.dispatch(SosAction.ConfirmSessionClosed)
-                stateMachine.dispatch(SosAction.ResetAfterTerminalState(rearmMonitoring = true))
-                _feedback.value = "DEMO / MOCK: sessão simulada encerrada e monitoramento rearmado."
-            } else {
-                _feedback.value = "Encerramento solicitado (CLOSING). Confirmação final depende do backend."
-            }
+            stateMachine.dispatch(SosAction.ResetAfterTerminalState(rearmMonitoring = true))
+            _feedback.value =
+                "Sessão SOS encerrada: captura de localização interrompida, link público revogado e retenção fixa de 96h aplicada."
         }
     }
 }

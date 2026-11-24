@@ -52,11 +52,13 @@ fun SettingsScreen(
             InfoRow("UUIDs BLE Físicos", if (cfg.bleContractConfigured) "Configurados" else "UNCONFIGURED")
         }
 
-        SectionCard(title = "Diagnóstico de Permissões e Rádios") {
+        SectionCard(title = "Diagnóstico de Permissões, Localização e Rádios") {
             InfoRow("BLUETOOTH_CONNECT", if (uiState.permissions.bluetoothConnectGranted) "Concedida" else "Pendente")
             InfoRow("POST_NOTIFICATIONS", if (uiState.permissions.postNotificationsGranted) "Concedida" else "Pendente")
-            InfoRow("Fonte de Localização (v1.2)", "Smartphone Android (somente durante SOS — Etapa 04)")
-            InfoRow("GPS na Pulseira?", "Não existe (Arduino Uno R3 sem GNSS)")
+            InfoRow("ACCESS_FINE_LOCATION", if (uiState.permissions.fineLocationGranted) "Concedida" else "Pendente")
+            InfoRow("ACCESS_COARSE_LOCATION", if (uiState.permissions.coarseLocationGranted) "Concedida" else "Pendente")
+            InfoRow("Serviço de Localização", if (uiState.connectivity.locationServicesEnabled) "Ativo" else "Desativado")
+            InfoRow("Origem da Posição (v1.2)", "Smartphone Android (PHONE — somente durante SOS)")
             InfoRow("Bluetooth ativo", if (uiState.connectivity.bluetoothEnabled) "Sim" else "Não")
             InfoRow("Internet ativa", if (uiState.connectivity.internetAvailable) "Sim" else "Não")
             OutlinedButton(onClick = onRefreshDiagnostics, modifier = Modifier.fillMaxWidth()) {
@@ -65,14 +67,12 @@ fun SettingsScreen(
         }
 
         SectionCard(
-            title = "Pendências Técnicas e de Hardware (Etapa 03)",
-            badge = { StatusBadge("Documentadas", BadgeTone.WARNING) },
+            title = "Dependências Externas de Integração",
+            badge = { StatusBadge("Escopo de Software", BadgeTone.WARNING) },
         ) {
-            Text("• Seleção do módulo BLE externo para o Arduino Uno R3 (exige BLE Peripheral/GATT Server + Notify + Write; SPP clássico não atende)", style = MaterialTheme.typography.bodyMedium)
-            Text("• Definição oficial dos UUIDs GATT (SOS_SERVICE, SOS_EVENT, DEVICE_STATUS, APP_COMMAND) e formato binário", style = MaterialTheme.typography.bodyMedium)
-            Text("• Validação elétrica da bancada: pinagem real do Uno R3, transistor NPN T1, corrente do motor M1, diodo flyback e alimentação/bateria", style = MaterialTheme.typography.bodyMedium)
-            Text("• Provedor de localização Android (FusedLocationProviderClient + FGS location) na Etapa 04", style = MaterialTheme.typography.bodyMedium)
-            Text("• Integração Firebase Auth / Firestore / RTDB e gateway WhatsApp exclusivo no servidor", style = MaterialTheme.typography.bodyMedium)
+            Text("• Contrato BLE físico externo (módulo GATT Peripheral com Notify/Write e UUIDs para a placa de referência Arduino Uno R3)", style = MaterialTheme.typography.bodyMedium)
+            Text("• Integração remota Firebase Auth / Firestore / RTDB e endpoint confiável de sessão", style = MaterialTheme.typography.bodyMedium)
+            Text("• Gateway de alerta WhatsApp Cloud API operado exclusivamente no servidor", style = MaterialTheme.typography.bodyMedium)
         }
     }
 }

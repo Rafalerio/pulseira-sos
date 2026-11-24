@@ -1,22 +1,29 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- Acesso remoto ao backend Firebase (quando integrado nas próximas etapas) -->
+    <!-- Acesso remoto ao backend Firebase (quando integrado) -->
     <uses-permission android:name="android.permission.INTERNET" />
 
-    <!-- Comunicação BLE GATT com o módulo BLE externo da pulseira Arduino Uno R3 -->
+    <!-- Comunicação BLE GATT com dispositivo associado (sem BLUETOOTH_SCAN, pois não há varredura livre) -->
     <uses-permission
         android:name="android.permission.BLUETOOTH"
         android:maxSdkVersion="30" />
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
 
+    <!-- Localização do smartphone Android exclusivamente durante uma sessão SOS ativa (v1.2 §6 e §8).
+         ACCESS_BACKGROUND_LOCATION não é declarada sem comprovação de indispensabilidade técnica. -->
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+
+    <!-- Foreground Services separados por responsabilidade (v1.2 §5.1–5.2 e §8.5):
+         - connectedDevice: monitoramento/conexão BLE com a pulseira;
+         - location: captura de coordenadas do telefone somente durante sessão SOS ativa. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
+
     <!-- Notificações de monitoramento e emergência em Android 13+ (API 33+) -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-
-    <!-- ARQUITETURA v1.2 (Etapa 03):
-         A pulseira usa Arduino Uno R3 sem GPS/GNSS; não existe GPS_LOCATION no BLE.
-         A localização virá do smartphone Android exclusivamente durante sessão SOS ativa (Etapa 04).
-         Conformidade v1.2 §6: permissões de localização não são declaradas antes da Etapa 04. -->
 
     <application
         android:name=".app.SosApplication"
@@ -35,6 +42,20 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- Serviço dedicado exclusivamente à conexão BLE com a pulseira (nunca coleta localização) -->
+        <service
+            android:name=".platform.service.BleMonitorForegroundService"
+            android:enabled="true"
+            android:exported="false"
+            android:foregroundServiceType="connectedDevice" />
+
+        <!-- Serviço dedicado exclusivamente à captura de localização do smartphone durante SOS ativo -->
+        <service
+            android:name=".platform.service.SosLocationForegroundService"
+            android:enabled="true"
+            android:exported="false"
+            android:foregroundServiceType="location" />
     </application>
 
 </manifest>

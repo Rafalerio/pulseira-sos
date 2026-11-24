@@ -11,12 +11,8 @@ import java.nio.charset.StandardCharsets
 import java.time.Instant
 
 /**
- * Simulador BLE explícito (`DEMO / MOCK`) para validação da Etapa 03 sem hardware físico (`v1.2 §0.1.4`).
- *
- * GARANTIAS OBRIGATÓRIAS:
- * - Identificado explicitamente como `DEMO_MOCK` (`isSimulatedDemo = true`).
- * - NUNCA se apresenta como conexão Bluetooth física nem dispara alertas externos reais.
- * - NÃO gera ou transporta coordenadas de GPS/GNSS pela pulseira.
+ * Simulador BLE explícito (`DEMO / MOCK`) para validação sem hardware físico (`v1.2 §0.1.4`).
+ * Opera sobre o `deviceId` lógico sem inventar endereço Bluetooth físico (`bluetoothAddress = null`).
  */
 class DemoMockBleSimulator(
     private val codec: BlePacketCodec = ReferenceJsonBlePacketCodec(),
@@ -50,15 +46,15 @@ class DemoMockBleSimulator(
     )
     override val inboundNotifications: Flow<BleInboundNotification> = _inboundNotifications.asSharedFlow()
 
-    override suspend fun connect(deviceId: String): Result<Unit> {
-        val cleanId = deviceId.trim()
+    override suspend fun connect(target: BleConnectionTarget): Result<Unit> {
+        val cleanId = target.deviceId.trim()
         if (cleanId.isEmpty()) {
-            return Result.failure(IllegalArgumentException("Informe o deviceId para conectar o simulador DEMO/MOCK"))
+            return Result.failure(IllegalArgumentException("Informe o deviceId lógico para conectar o simulador DEMO/MOCK"))
         }
-        // Percorre explicitamente as fases do protocolo GATT cliente
         _snapshot.value = _snapshot.value.copy(
             phase = BleConnectionPhase.CONNECTING,
             connectedDeviceId = cleanId,
+            connectedBluetoothAddress = null,
             lastError = null,
             statusMessage = "DEMO / MOCK: iniciando conexão simulada com $cleanId...",
         )
@@ -69,7 +65,7 @@ class DemoMockBleSimulator(
                 BleCharacteristicRole.DEVICE_STATUS,
                 BleCharacteristicRole.APP_COMMAND,
             ),
-            statusMessage = "DEMO / MOCK: serviços lógicos descobertos (SOS_EVENT, DEVICE_STATUS, APP_COMMAND — sem localização).",
+            statusMessage = "DEMO / MOCK: serviços lógicos descobertos (SOS_EVENT, DEVICE_STATUS, APP_COMMAND).",
         )
         _snapshot.value = _snapshot.value.copy(
             phase = BleConnectionPhase.ENABLING_NOTIFICATIONS,
@@ -86,10 +82,14 @@ class DemoMockBleSimulator(
         return Result.success(Unit)
     }
 
+    suspend fun connect(deviceId: String): Result<Unit> =
+        connect(BleConnectionTarget(deviceId = deviceId, bluetoothAddress = null))
+
     override suspend fun disconnect() {
         _snapshot.value = _snapshot.value.copy(
             phase = BleConnectionPhase.DISCONNECTED,
             connectedDeviceId = null,
+            connectedBluetoothAddress = null,
             discoveredCharacteristics = emptySet(),
             notificationsEnabled = emptySet(),
             lastError = null,
@@ -106,9 +106,9 @@ class DemoMockBleSimulator(
             BleDeviceStatusPayload(
                 protocolVersion = BleProtocol.SUPPORTED_PROTOCOL_VERSION,
                 deviceId = current.connectedDeviceId,
-                operationalState = "READY_DEMO_UNO_R3",
-                firmwareVersion = "DEMO-UNO-0.3",
-                batteryPercentage = null, // Uno R3 de bancada não confirma circuito de bateria
+                operationalState = "READY_DEMO_MOCK",
+                firmwareVersion = "DEMO-MOCK-0.4",
+                batteryPercentage = null,
             ),
         )
         return Result.success(frame)
@@ -188,8 +188,8 @@ class DemoMockBleSimulator(
     }
 
     suspend fun emitDeviceStatus(
-        operationalState: String = "ARMED_BENCH_DEMO",
-        firmwareVersion: String? = "DEMO-UNO-0.3",
+        operationalState: String = "READY_DEMO_MOCK",
+        firmwareVersion: String? = "DEMO-MOCK-0.4",
         batteryPercentage: Int? = null,
     ): Result<BleDeviceStatusPayload> {
         val devId = resolveActiveDeviceId(null)
@@ -245,6 +245,7 @@ class DemoMockBleSimulator(
         _snapshot.value = _snapshot.value.copy(
             phase = BleConnectionPhase.ERROR,
             connectedDeviceId = null,
+            connectedBluetoothAddress = null,
             discoveredCharacteristics = emptySet(),
             notificationsEnabled = emptySet(),
             lastError = "DEMO / MOCK: perda inesperada de enlace BLE com ${prevDevice ?: "pulseira"}",
@@ -256,6 +257,7 @@ class DemoMockBleSimulator(
         _snapshot.value = _snapshot.value.copy(
             phase = BleConnectionPhase.DISCONNECTED,
             connectedDeviceId = null,
+            connectedBluetoothAddress = null,
         )
     }
 
@@ -270,6 +272,7 @@ class DemoMockBleSimulator(
             BleInboundNotification(
                 role = role,
                 sourceDeviceId = sourceDeviceId,
+                sourceBluetoothAddress = null,
                 rawPayload = bytes,
                 receivedAt = clock(),
                 isSimulatedDemo = true,

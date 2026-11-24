@@ -7,11 +7,15 @@ import br.edu.pulseirasos.android.core.ble.BleSosCoordinator
 import br.edu.pulseirasos.android.core.ble.DemoMockBleSimulator
 import br.edu.pulseirasos.android.core.ble.ReferenceJsonBlePacketCodec
 import br.edu.pulseirasos.android.core.ble.SelectableBleTransport
+import br.edu.pulseirasos.android.core.location.FakePhoneLocationProvider
+import br.edu.pulseirasos.android.core.location.SosLocationCoordinator
+import br.edu.pulseirasos.android.core.location.SosServiceController
 import br.edu.pulseirasos.android.data.local.SosDatabase
 import br.edu.pulseirasos.android.data.repository.RoomContactRepository
 import br.edu.pulseirasos.android.data.repository.RoomDeviceRepository
 import br.edu.pulseirasos.android.data.repository.RoomSosHistoryRepository
-import br.edu.pulseirasos.android.data.repository.Stage3EmergencyBackendContract
+import br.edu.pulseirasos.android.data.repository.Stage4EmergencyBackendContract
+import br.edu.pulseirasos.android.domain.model.PhoneLocationProvider
 import br.edu.pulseirasos.android.domain.repository.BleLinkContract
 import br.edu.pulseirasos.android.domain.repository.ContactRepository
 import br.edu.pulseirasos.android.domain.repository.DeviceRepository
@@ -22,6 +26,8 @@ import br.edu.pulseirasos.android.platform.AppRuntimeConfig
 import br.edu.pulseirasos.android.platform.ConnectivityStatusProvider
 import br.edu.pulseirasos.android.platform.PermissionStatusProvider
 import br.edu.pulseirasos.android.platform.ble.AndroidBleGattAdapter
+import br.edu.pulseirasos.android.platform.location.AndroidPhoneLocationProvider
+import br.edu.pulseirasos.android.platform.service.AndroidSosServiceController
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -31,6 +37,9 @@ class AppContainer(context: Context) {
 
     val runtimeConfig: AppRuntimeConfig = AppRuntimeConfig.fromBuildConfig()
 
+    val permissionStatusProvider: PermissionStatusProvider = PermissionStatusProvider(context)
+    val connectivityStatusProvider: ConnectivityStatusProvider = ConnectivityStatusProvider(context)
+
     private val database: SosDatabase = SosDatabase.build(context)
 
     val deviceRepository: DeviceRepository = RoomDeviceRepository(database.pairedDeviceDao())
@@ -38,10 +47,11 @@ class AppContainer(context: Context) {
     val historyRepository: SosHistoryRepository = RoomSosHistoryRepository(
         eventDao = database.sosEventDao(),
         sessionDao = database.emergencySessionDao(),
+        locationSampleDao = database.sessionLocationSampleDao(),
         pendingDao = database.pendingOperationDao(),
     )
 
-    val backendContract: EmergencyBackendContract = Stage3EmergencyBackendContract(runtimeConfig.isDemoMode)
+    val backendContract: EmergencyBackendContract = Stage4EmergencyBackendContract(runtimeConfig.isDemoMode)
     val sosStateMachine: SosStateMachine = SosStateMachine()
 
     val blePacketCodec: BlePacketCodec = ReferenceJsonBlePacketCodec(
@@ -79,10 +89,28 @@ class AppContainer(context: Context) {
         backendContract = backendContract,
         stateMachine = sosStateMachine,
         scope = appScope,
+        isInternetAvailable = { connectivityStatusProvider.currentSnapshot().internetAvailable },
     ).also { it.start() }
 
     val bleLinkContract: BleLinkContract = bleCoordinator
 
-    val permissionStatusProvider: PermissionStatusProvider = PermissionStatusProvider(context)
-    val connectivityStatusProvider: ConnectivityStatusProvider = ConnectivityStatusProvider(context)
+    val phoneLocationProvider: PhoneLocationProvider = AndroidPhoneLocationProvider(context)
+    val demoFakeLocationProvider: FakePhoneLocationProvider? = if (runtimeConfig.allowInteractiveBleSimulator) {
+        FakePhoneLocationProvider()
+    } else {
+        null
+    }
+
+    val serviceController: SosServiceController = AndroidSosServiceController(context)
+
+    val sosLocationCoordinator: SosLocationCoordinator = SosLocationCoordinator(
+        stateMachine = sosStateMachine,
+        realLocationProvider = phoneLocationProvider,
+        demoLocationProvider = demoFakeLocationProvider,
+        deviceRepository = deviceRepository,
+        historyRepository = historyRepository,
+        backendContract = backendContract,
+        serviceController = serviceController,
+        scope = appScope,
+    ).also { it.start() }
 }

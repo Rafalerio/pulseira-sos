@@ -34,3 +34,4 @@ android/local.properties
 # Arquivos temporários de SO / IDE
 .DS_Store
 Thumbs.db
+.vscode/

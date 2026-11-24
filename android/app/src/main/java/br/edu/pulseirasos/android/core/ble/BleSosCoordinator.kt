@@ -1,5 +1,6 @@
 package br.edu.pulseirasos.android.core.ble
 
+import br.edu.pulseirasos.android.domain.model.AlertDeliveryState
 import br.edu.pulseirasos.android.domain.model.ConnectionState
 import br.edu.pulseirasos.android.domain.model.EmergencySession
 import br.edu.pulseirasos.android.domain.model.PendingOperation
@@ -42,10 +43,6 @@ enum class BleDiagnosticCategory {
     SESSION_WORKFLOW,
 }
 
-/**
- * Registro diagnóstico sanitizado para auditoria BLE local (`v1.2 §12.1 SEG08/SEG10`).
- * Nunca contém coordenadas geográficas, tokens ou números de telefone.
- */
 data class BleDiagnosticEntry(
     val timestamp: Instant,
     val category: BleDiagnosticCategory,
@@ -54,13 +51,12 @@ data class BleDiagnosticEntry(
 )
 
 /**
- * Coordenador de domínio/dados que conecta `BleTransport`, `BlePacketCodec`, `BlePacketValidator`,
- * persistência Room e `SosStateMachine` (`Docs/Pulseira_SOS_Android_v1.2.md` §3.6, §7.2, §7.4, §13).
+ * Coordenador entre transporte BLE, codec, validador, Room e `SosStateMachine` (`v1.2 §3.6, §7.2, §7.4`).
  *
- * GARANTIAS CRÍTICAS:
- * 1. Persistência local no Room (`LOCAL_EVENT_SAVED`) ocorre ESTRITAMENTE ANTES do envio do ACK BLE.
- * 2. Repetição do mesmo `eventId` NÃO cria segunda sessão SOS e reenvia ACK idempotente (`DUPLICATE_PERSISTED`).
- * 3. Falha ao gravar o ACK preserva o evento local já persistido e registra operação pendente na outbox.
+ * - Persistência local no Room (`LOCAL_EVENT_SAVED`) ocorre ESTRITAMENTE ANTES do envio do ACK BLE.
+ * - Eventos duplicados (`eventId`) recebem ACK idempotente sem criar nova sessão SOS.
+ * - Quando não há internet ou o backend real não está integrado, preserva o evento local e a sessão
+ *   local pendente (`RETRY_PENDING`) sem simular confirmação remota real.
  */
 class BleSosCoordinator(
     private val transport: BleTransport,
@@ -72,6 +68,7 @@ class BleSosCoordinator(
     private val backendContract: EmergencyBackendContract,
     private val stateMachine: SosStateMachine,
     private val scope: CoroutineScope,
+    private val isInternetAvailable: () -> Boolean = { true },
     private val clock: () -> Instant = { Instant.now() },
 ) : BleLinkContract {
 
@@ -88,7 +85,6 @@ class BleSosCoordinator(
     fun start() {
         if (collectionJob != null) return
         collectionJob = scope.launch {
-            // Hidrata eventIds já processados no Room para preservar deduplicação entre reinícios
             val existingEvents = runCatching { historyRepository.observeEvents().first() }.getOrDefault(emptyList())
             if (existingEvents.isNotEmpty()) {
                 stateMachine.dispatch(
@@ -112,9 +108,6 @@ class BleSosCoordinator(
         }
     }
 
-    /**
-     * Exposto para processamento determinístico direto em testes ou reprocessamento controlado.
-     */
     suspend fun processInboundNotification(inbound: BleInboundNotification) {
         when (val decoded = codec.decodeNotification(inbound.role, inbound.rawPayload)) {
             is BleDecodeResult.Rejected -> {
@@ -180,7 +173,6 @@ class BleSosCoordinator(
             }
 
             is SosPacketValidationOutcome.DuplicateEvent -> {
-                // Idempotência: NÃO cria nova sessão, apenas reenvia ACK correlacionado ao mesmo event_id
                 val ackResult = writeAckInternal(
                     eventId = payload.eventId,
                     protocolVersion = payload.protocolVersion,
@@ -208,9 +200,9 @@ class BleSosCoordinator(
                     deviceSequence = payload.sequence,
                     protocolVersion = payload.protocolVersion,
                     receivedAt = receivedAt,
-                    locationAvailable = null, // Pulseira não tem GPS; localização virá do smartphone na Etapa 04
+                    locationAvailable = null,
                     lastLocationSequence = null,
-                    triggeredAt = null, // Uno R3 não possui relógio UTC confiável
+                    triggeredAt = null,
                     processingState = SosEventProcessingState.TRIGGER_RECEIVED,
                     emergencyId = null,
                     lastError = null,
@@ -236,12 +228,12 @@ class BleSosCoordinator(
                     }
 
                     is SosTransitionResult.Applied -> {
-                        // PASSO 1 OBRIGATÓRIO: Persistir no Room ANTES de enviar ACK à pulseira (v1.2 §3.6, §7.2)
+                        // PASSO 1: Persistir no Room ANTES do ACK BLE
                         val savedEvent = initialEvent.copy(processingState = SosEventProcessingState.LOCAL_EVENT_SAVED)
                         historyRepository.saveEvent(savedEvent)
                         lastAcceptedSequenceByDevice[payload.deviceId] = payload.sequence
 
-                        // PASSO 2: Confirmar persistência local na máquina de estados (LOCAL_PERSISTED)
+                        // PASSO 2: Confirmar persistência local na máquina SOS
                         stateMachine.dispatch(SosAction.ConfirmLocalEventSaved(payload.eventId))
                         appendDiagnostic(
                             category = BleDiagnosticCategory.EVENT_PERSISTED,
@@ -249,7 +241,7 @@ class BleSosCoordinator(
                             isDemo = isSimulatedDemo,
                         )
 
-                        // PASSO 3: Enviar ACK correlacionado SOMENTE após a persistência local concluir
+                        // PASSO 3: Enviar ACK correlacionado somente após persistência local
                         val ackRes = writeAckInternal(
                             eventId = payload.eventId,
                             protocolVersion = payload.protocolVersion,
@@ -283,7 +275,7 @@ class BleSosCoordinator(
                             )
                         }
 
-                        // PASSO 4: Iniciar fluxo de sessão sem bloquear por localização (v1.2 §7.2–7.3)
+                        // PASSO 4: Iniciar criação da sessão SOS sem esperar localização (v1.2 §7.2–7.3)
                         initiateEmergencySessionFlow(savedEvent, receivedAt)
                     }
                 }
@@ -295,8 +287,16 @@ class BleSosCoordinator(
         val contactId = contactRepository.observePrimaryContact().first()?.contactId ?: "unconfigured-contact"
         stateMachine.dispatch(SosAction.RequestRemoteSession(savedEvent.eventId))
 
+        if (!isInternetAvailable() && !savedEvent.isSimulatedDemo) {
+            enqueueOfflineSession(
+                savedEvent = savedEvent,
+                now = now,
+                reason = "Sem conectividade de internet; evento SOS e sessão local retidos na outbox",
+            )
+            return
+        }
+
         if (savedEvent.isSimulatedDemo && !backendContract.isRealBackendConfigured) {
-            // Em simulação DEMO/MOCK explícita, cria sessão local simulada sem chamada externa real
             val demoEmergencyId = "demo-session-${savedEvent.eventId}"
             stateMachine.dispatch(
                 SosAction.ConfirmSessionCreated(
@@ -319,30 +319,36 @@ class BleSosCoordinator(
                     sessionState = stateMachine.snapshot.value.state,
                     phoneLocationState = PhoneLocationState.WAITING_PROVIDER,
                     alertState = stateMachine.snapshot.value.alertDeliveryState,
-                    trackingUrl = null,
+                    trackingUrl = "https://demo.local.invalid/s/$demoEmergencyId",
                     lastLocationSequence = null,
                     lastPhoneLocationState = PhoneLocationState.WAITING_PROVIDER,
                     expiresAt = now.plusSeconds(3600),
+                    coordinateRetentionUntil = null,
                     isSimulatedDemo = true,
                 ),
             )
             appendDiagnostic(
                 category = BleDiagnosticCategory.SESSION_WORKFLOW,
-                message = "DEMO / MOCK: sessão local simulada ($demoEmergencyId) em WAITING_LOCATION (sem envio real)",
+                message = "DEMO / MOCK: sessão local simulada ($demoEmergencyId) iniciada sem esperar localização",
                 isDemo = true,
             )
             return
         }
 
-        val backendRes = backendContract.createEmergency(
-            BackendCreateSessionRequest(
-                deviceId = savedEvent.deviceId,
-                eventId = savedEvent.eventId,
-                protocolVersion = savedEvent.protocolVersion,
-                deviceSequence = savedEvent.deviceSequence,
-                contactId = contactId,
-            ),
-        )
+        val backendRes = if (isInternetAvailable()) {
+            backendContract.createEmergency(
+                BackendCreateSessionRequest(
+                    deviceId = savedEvent.deviceId,
+                    eventId = savedEvent.eventId,
+                    protocolVersion = savedEvent.protocolVersion,
+                    deviceSequence = savedEvent.deviceSequence,
+                    contactId = contactId,
+                ),
+            )
+        } else {
+            Result.failure(IllegalStateException("Internet indisponível"))
+        }
+
         if (backendRes.isSuccess) {
             val resp = backendRes.getOrThrow()
             stateMachine.dispatch(
@@ -370,6 +376,7 @@ class BleSosCoordinator(
                     lastLocationSequence = null,
                     lastPhoneLocationState = PhoneLocationState.WAITING_PROVIDER,
                     expiresAt = now.plusSeconds(3600),
+                    coordinateRetentionUntil = null,
                     isSimulatedDemo = resp.isSimulatedDemo,
                 ),
             )
@@ -379,27 +386,62 @@ class BleSosCoordinator(
                 isDemo = resp.isSimulatedDemo,
             )
         } else {
-            stateMachine.dispatch(
-                SosAction.MarkRetryPending("Backend remoto ainda não integrado nesta etapa; evento retido na outbox"),
-            )
-            historyRepository.enqueuePendingOperation(
-                PendingOperation(
-                    operationId = "op-${UUID.randomUUID().toString().take(8)}",
-                    operationType = PendingOperationType.CREATE_SESSION,
-                    idempotencyKey = savedEvent.eventId,
-                    payloadReference = "sosEvents/${savedEvent.eventId}",
-                    createdAt = now,
-                    attemptCount = 1,
-                    nextAttemptAt = now.plusSeconds(30),
-                    status = PendingOperationStatus.PENDING,
-                ),
-            )
-            appendDiagnostic(
-                category = BleDiagnosticCategory.SESSION_WORKFLOW,
-                message = "Backend não configurado; operação CREATE_SESSION enfileirada na outbox (${savedEvent.eventId})",
-                isDemo = savedEvent.isSimulatedDemo,
+            enqueueOfflineSession(
+                savedEvent = savedEvent,
+                now = now,
+                reason = backendRes.exceptionOrNull()?.message
+                    ?: "Backend indisponível; evento SOS preservado na outbox local",
             )
         }
+    }
+
+    private suspend fun enqueueOfflineSession(
+        savedEvent: SosEvent,
+        now: Instant,
+        reason: String,
+    ) {
+        val localEmergencyId = "local-session-${savedEvent.eventId}"
+        stateMachine.dispatch(SosAction.MarkRetryPending(reason))
+        historyRepository.saveEvent(
+            savedEvent.copy(
+                emergencyId = localEmergencyId,
+                lastError = reason,
+            ),
+        )
+        historyRepository.saveSession(
+            EmergencySession(
+                emergencyId = localEmergencyId,
+                eventId = savedEvent.eventId,
+                startedAt = now,
+                endedAt = null,
+                sessionState = stateMachine.snapshot.value.state,
+                phoneLocationState = PhoneLocationState.WAITING_PROVIDER,
+                alertState = AlertDeliveryState.NOT_REQUESTED,
+                trackingUrl = null,
+                lastLocationSequence = null,
+                lastPhoneLocationState = PhoneLocationState.WAITING_PROVIDER,
+                expiresAt = now.plusSeconds(3600),
+                coordinateRetentionUntil = null,
+                isSimulatedDemo = savedEvent.isSimulatedDemo,
+            ),
+        )
+        historyRepository.enqueuePendingOperation(
+            PendingOperation(
+                operationId = "op-${UUID.randomUUID().toString().take(8)}",
+                operationType = PendingOperationType.CREATE_SESSION,
+                idempotencyKey = savedEvent.eventId,
+                payloadReference = "sosEvents/${savedEvent.eventId}",
+                createdAt = now,
+                attemptCount = 1,
+                nextAttemptAt = now.plusSeconds(30),
+                status = PendingOperationStatus.PENDING,
+            ),
+        )
+        appendDiagnostic(
+            category = BleDiagnosticCategory.SESSION_WORKFLOW,
+            message = "Evento e sessão local ($localEmergencyId) preservados na outbox: $reason",
+            isDemo = savedEvent.isSimulatedDemo,
+        )
     }
 
     private suspend fun handleDecodedDeviceStatus(

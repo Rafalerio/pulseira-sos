@@ -41,7 +41,7 @@ fun DashboardScreen(
         ReadinessStatus.LOCATION_STALE,
         ReadinessStatus.NETWORK_UNAVAILABLE,
         ReadinessStatus.MONITORING_INTERRUPTED,
-        -> BadgeTone.WARNING
+            -> BadgeTone.WARNING
     }
 
     Column(
@@ -69,7 +69,7 @@ fun DashboardScreen(
             InfoRow("Fase BLE", uiState.bleStatus.phaseName)
             InfoRow(
                 "Backend Firebase",
-                if (uiState.runtimeConfig?.backendConfigured == true) "Conectado" else "Pendente (Etapa futura)",
+                if (uiState.runtimeConfig?.backendConfigured == true) "Conectado" else "Pendente de integração",
             )
             OutlinedButton(
                 onClick = onRefreshStatus,
@@ -80,7 +80,7 @@ fun DashboardScreen(
         }
 
         SectionCard(
-            title = "Pulseira Associada (Arduino Uno R3)",
+            title = "Pulseira Associada",
             badge = {
                 StatusBadge(
                     label = if (uiState.primaryDevice != null) "Cadastrada (Room)" else "Ausente",
@@ -90,7 +90,8 @@ fun DashboardScreen(
         ) {
             val device = uiState.primaryDevice
             if (device != null) {
-                InfoRow("Dispositivo", "${device.displayName} (${device.deviceId})")
+                InfoRow("deviceId lógico", "${device.displayName} (${device.deviceId})")
+                InfoRow("bluetoothAddress", device.bluetoothAddress ?: "UNCONFIGURED")
                 InfoRow("Conexão BLE", device.connectionState.name)
                 InfoRow("Bateria", device.lastKnownBattery?.let { "$it%" } ?: "Não reportada")
                 if (device.isSimulatedDemo) {
@@ -136,16 +137,24 @@ fun DashboardScreen(
                 },
             )
             InfoRow(
+                "Permissão Localização",
+                when {
+                    uiState.permissions.fineLocationGranted -> "Precisa (FINE)"
+                    uiState.permissions.coarseLocationGranted -> "Aproximada (COARSE)"
+                    else -> "Pendente / Negada"
+                },
+            )
+            InfoRow(
+                "Provedor Localização",
+                if (uiState.connectivity.locationServicesEnabled) "Ativo" else "Desativado",
+            )
+            InfoRow(
                 "Internet",
                 if (uiState.connectivity.internetAvailable) "Disponível" else "Indisponível",
             )
             InfoRow(
-                "Permissões BLE/Notif.",
-                if (uiState.permissions.allEssentialPermissionsGranted) "Concedidas" else "Pendentes",
-            )
-            InfoRow(
-                "Fonte de localização",
-                "Smartphone (exclusivamente durante SOS — Etapa 04)",
+                "Coleta de posição",
+                if (uiState.sosSnapshot.isEmergencyActive) "Ativa durante SOS" else "Inativa fora de SOS",
             )
         }
 
@@ -163,7 +172,7 @@ fun DashboardScreen(
                 onClick = onOpenOnboarding,
                 modifier = Modifier.weight(1f),
             ) {
-                Text("Onboarding")
+                Text("Permissões")
             }
         }
     }

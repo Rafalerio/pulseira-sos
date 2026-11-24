@@ -19,7 +19,7 @@ Você é o agente de engenharia de software responsável por desenvolver o aplic
 ### 0.1. Regras de trabalho
 
 1. Antes de alterar arquivos, inspecione o repositório existente, identifique a estrutura, as tecnologias, os padrões e o que já está implementado. Não recrie um projeto existente sem necessidade.
-2. Desenvolva somente o aplicativo Android neste escopo. O firmware da placa Arduino, o provedor de localização do smartphone, o backend e o mapa web são componentes integrados externos; crie interfaces e contratos para eles, sem presumir que seus códigos já existem.
+2. Desenvolva somente software neste repositório. O hardware e o firmware da pulseira Arduino são dependências externas de integração e não são entregáveis deste projeto. No escopo do aplicativo Android estão incluídos o cliente BLE GATT, o provedor de localização do smartphone durante SOS ativo, a persistência local e os contratos de integração com backend.
 3. Não invente UUIDs BLE, formatos binários, endpoints de produção, credenciais Firebase, tokens, números de telefone ou identificadores de dispositivo. Quando uma informação de integração não estiver definida, crie uma abstração configurável e documente a pendência.
 4. Não substitua requisitos por simulações silenciosas. Recursos simulados devem ser explicitamente identificados como `mock`, `fake` ou `demo` e nunca apresentados como operação real.
 5. Não implemente automação de tela, cliques simulados, macros de interface ou serviços de acessibilidade para controlar o WhatsApp.
@@ -52,12 +52,10 @@ Em caso de conflito, siga esta ordem:
 
 1. Decisões explícitas mais recentes do proprietário do projeto nesta conversa.
 2. Este artefato, versão 1.2, é a referência consolidada vigente.
-3. O esquemático `SHEI LA.pdf` e a lista de componentes definem o hardware de referência atual; lacunas do desenho não autorizam inferir pinagem.
+3. O hardware de referência externo é o Arduino Uno R3 com módulo BLE externo pendente; hardware e firmware são dependências externas e não autorizam inferir contratos físicos não confirmados.
 4. A especificação Android v1.1 e o PDF técnico v1.0 são referências históricas. Qualquer menção a GNSS embarcado, característica BLE de localização, ausência de permissões Android de localização ou placa Arduino indefinida está obsoleta e não deve ser implementada.
-5. Contratos físicos posteriormente confirmados pela equipe de hardware/firmware.
-6. Documentação oficial atual do Android, Arduino, BLE, Firebase e Meta.
-4. Contratos reais fornecidos pela equipe do firmware e do backend.
-5. Documentação oficial atual do Android, Arduino, localização, Firebase e Meta.
+5. Contratos reais de integração posteriormente fornecidos para o módulo BLE externo e para o backend.
+6. Documentação oficial atual do Android, BLE, localização Android, Firebase e Meta.
 
 Quando uma API ou biblioteca tiver mudado, consulte sua documentação oficial atual antes de implementar. Não copie exemplos antigos sem verificar compatibilidade com o `compileSdk`, `targetSdk` e versão do Android usados no projeto.
 
@@ -139,8 +137,8 @@ O aplicativo deve distinguir **acionamento**, **recebimento BLE**, **registro no
 ### 2.2. Fora do escopo
 
 - Aplicativo iOS.
-- Desenvolvimento de hardware de produção e validação elétrica final; o firmware do protótipo Arduino é tratado em etapa própria.
-- Provedor de localização do smartphone Android, sem receptor GPS na pulseira.
+- Desenvolvimento de hardware, eletrônica, esquemáticos, pinagem e firmware da pulseira Arduino (tratados exclusivamente como dependências externas de integração, fora dos entregáveis deste repositório).
+- Receptor GPS/GNSS embarcado na pulseira ou transporte de coordenadas via BLE.
 - Comunicação celular própria na pulseira.
 - Rastreamento quando o smartphone está indisponível, sem permissões ou sem provedor de localização.
 - Detecção automática de perigo por áudio, voz, movimento ou IA.
@@ -181,18 +179,18 @@ O aplicativo deve distinguir **acionamento**, **recebimento BLE**, **registro no
 
 **Pendência obrigatória:** o Arduino Uno R3 não tem BLE integrado. É necessário módulo BLE externo compatível, ainda não selecionado, com BLE Peripheral/GATT Server, Notify e Write. Bluetooth clássico SPP isolado não atende.
 
-### 3.2. Leitura do esquemático
+### 3.2. Escopo da integração física
 
-O esquemático `SHEI LA.pdf` mostra o Uno R3, botão, LED vermelho com resistor de 220 Ω e motor acionado por transistor NPN com resistor de 1 kΩ. O desenho não deve ser usado para inferir números de pinos quando as conexões não estiverem inequivocamente identificadas. Registrar a pinagem após confirmação da montagem.
+O Arduino Uno R3 e seus componentes físicos constituem uma dependência externa ao software desenvolvido neste repositório. Este projeto desenvolve somente software e não implementa firmware, circuitos, pinagem ou controle elétrico de componentes; o aplicativo Android consome exclusivamente o contrato lógico BLE quando disponibilizado.
 
-Antes de energizar, confirmar modelo/pinagem do transistor, tensão e corrente do motor, proteção contra tensão reversa (flyback), alimentação, corrente disponível, aterramento comum, resistor de base, pinos efetivamente conectados e compatibilidade do módulo BLE. Não alimentar o motor diretamente por GPIO. A lista não comprova circuito de bateria/alimentação vestível validado.
+Módulo BLE externo e definição de UUIDs GATT permanecem pendentes de integração externa.
 
 ### 3.3. Papéis Bluetooth
 
 - Pulseira/módulo BLE: **BLE Peripheral / GATT Server**.
 - Android: **BLE Central / GATT Client**.
 
-O Uno R3 executa a lógica do botão e dos atuadores. O módulo externo fornece rádio GATT. O contrato observado pelo Android deve ser independente do modelo do módulo.
+O contrato observado pelo Android deve ser independente do modelo do módulo BLE externo que vier a ser integrado.
 
 ### 3.4. Serviço e características lógicas
 
@@ -227,9 +225,9 @@ Os campos e sua representação física dependem do contrato de firmware/módulo
 
 ACK significa somente que o aplicativo recebeu, validou e persistiu localmente o evento. Não significa registro remoto, alerta enviado ou mensagem entregue. Deve referenciar `event_id`. Repetições do mesmo evento são idempotentes.
 
-### 3.7. Comportamento físico
+### 3.7. Contrato externo de acionamento
 
-Debounce, duração de pressão, sinalização LED e padrões de vibração devem ser definidos no firmware e documentados. O parâmetro de 2 segundos da versão anterior é apenas referência inicial até confirmação. Não inventar pinos ou padrões ausentes do esquemático.
+Parâmetros físicos do dispositivo externo (como debounce, tempo mínimo de pressão e sinalização local) pertencem exclusivamente ao componente externo da pulseira e não são implementados neste repositório. Para fins de testes e aceite funcional da integração, considera-se apenas a recepção de um único `SOS_EVENT` válido pelo Android após acionamento intencional.
 
 ### 3.8. Reconexão e falhas
 
@@ -713,7 +711,7 @@ Funções:
 
 - explicar para que serve a Pulseira SOS;
 - apresentar limitações e dependência do smartphone como ponte BLE/internet;
-- explicar que a posição é capturada pelo localização do smartphone na pulseira;
+- explicar que a posição é capturada pelo smartphone Android associado (e não pela pulseira), exclusivamente durante uma sessão SOS ativa;
 - conduzir permissões BLE e notificações em etapas, explicando permissões de localização do telefone para o fluxo SOS;
 - associar a pulseira;
 - cadastrar contato principal;
@@ -881,8 +879,8 @@ O ACK Bluetooth confirma no máximo o nível `LOCAL_PERSISTED` (ou estado equiva
 | AT05 | Minimizar aplicativo. | Evento é processado conforme política Android e serviço BLE ativo. |
 | AT06 | Desligar Bluetooth. | Aplicativo detecta indisponibilidade. |
 | AT07 | Revogar permissão BLE/dispositivos próximos. | Aplicativo identifica permissão ausente sem crash e atualiza prontidão. |
-| AT08 | Simular ausência de provedor/localização na pulseira. | SOS é registrado sem posição atual; mapa sinaliza localização pendente. |
-| AT09 | Receber uma amostra de localização do telefone válida via BLE. | Aplicativo valida e encaminha as coordenadas originadas no dispositivo. |
+| AT08 | Simular ausência de permissão ou provedor de localização no smartphone. | SOS é registrado sem posição atual; interface/mapa sinaliza localização pendente ou degradada. |
+| AT09 | Obter uma amostra válida de localização do provedor Android do smartphone durante SOS ativo. | Aplicativo valida e encaminha as coordenadas originadas no smartphone (`PHONE`). |
 | AT10 | Desativar internet. | Evento e amostras ficam pendentes para sincronização. |
 | AT11 | Reenviar o mesmo `event_id`. | Não cria emergência duplicada. |
 | AT12 | Receber duas amostras de localização do telefone com sequências. | Backend recebe dados ordenados e mapa atualiza. |
@@ -913,8 +911,8 @@ As metas são critérios experimentais, não garantias. Medir separadamente: rec
 - [ ] O evento é persistido localmente antes do ACK.
 - [ ] Eventos duplicados não criam sessões duplicadas.
 - [ ] O app cria uma sessão SOS sem interação adicional com a tela nas condições Android suportadas.
-- [ ] O app não solicita localização do smartphone para o rastreamento.
-- [ ] O app recebe, valida e publica coordenadas originadas no localização do smartphone durante a sessão ativa.
+- [ ] O app não solicita, persiste nem transmite localização do smartphone fora de uma sessão SOS ativa.
+- [ ] O app obtém, valida e publica coordenadas originadas no provedor de localização do smartphone durante a sessão ativa.
 - [ ] O app trata estados sem fix, posição antiga e desconexão BLE.
 - [ ] O app distingue falha de rede, fix localização do smartphone, Bluetooth, backend e provedor.
 - [ ] O app encerra a publicação de coordenadas e a sessão ao receber comando de encerramento.
@@ -939,7 +937,7 @@ Ordem lógica de dependências:
 5. Serviço de monitoramento e notificação persistente.
 6. Motor de estados SOS e idempotência.
 7. Permissões BLE e validação do FGS `connectedDevice` em segundo plano.
-8. Recepção de amostras de localização do telefone via BLE e envio de coordenadas ao backend.
+8. Captura de amostras de localização do smartphone via APIs Android durante SOS ativo e envio de coordenadas ao backend.
 9. Contrato de backend e gateway simulado.
 10. Integração com backend real quando suas credenciais e contratos estiverem disponíveis.
 11. Telas de dispositivo, contato, painel, emergência, histórico e diagnóstico.
@@ -1003,16 +1001,13 @@ Os seguintes itens dependem de contratos ou recursos que pertencem a outros comp
 
 | Item | Responsável | Tratamento no app enquanto não definido |
 |---|---|---|
-| UUID real do serviço e características BLE | Firmware | Configuração pendente; usar fixture somente em testes. |
-| Formato binário do evento e ACK | Firmware + Android | Manter `BlePacketCodec` substituível. |
-| Regra de sequência/reset do contador | Firmware | Documentar e validar quando contrato chegar. |
-| Fonte temporal para eventos armazenados offline | Firmware | Não inferir horário original sem fonte confiável. |
-| Modelo exato da placa Arduino | Hardware/firmware | Não presumir arquitetura, pinagem, níveis lógicos, memória ou bibliotecas. |
-| Rádio BLE integrado ou módulo externo | Hardware/firmware | Confirmar suporte real a GATT Server/Peripheral, Notify e Write. |
-| Modelo do módulo BLE externo | Hardware/firmware | Selecionar módulo BLE Peripheral/GATT Server com Notify/Write. |
-| Formato binário de SOS_EVENT, DEVICE_STATUS e ACK | Firmware + Android | Manter codec substituível até contrato oficial. |
-| Política de amostragem localização e transmissão | Firmware | Android controla a solicitação de atualização ao provedor; firmware não transmite coordenadas. |
-| Identificação/provisionamento seguro da placa/pulseira | Firmware + backend | Não confiar apenas no nome BLE ou endereço MAC. |
+| UUID real do serviço e características BLE | Integração externa BLE | Configuração pendente (`UNCONFIGURED`); usar fixture somente em testes. |
+| Formato físico de `SOS_EVENT`, `DEVICE_STATUS` e `ACK` | Integração externa BLE + Android | Manter `BlePacketCodec` substituível até confirmação do contrato externo. |
+| Regra de sequência/reset do contador | Integração externa BLE | Validar monotonia no Android e ajustar política de reset quando o contrato externo for formalizado. |
+| Fonte temporal para eventos originados na pulseira | Integração externa BLE | Não presumir relógio UTC na placa Arduino Uno R3; registrar `receivedAt` no Android. |
+| Seleção do módulo BLE externo para o Arduino Uno R3 | Integração externa de hardware | Exigir BLE Peripheral/GATT Server com Notify e Write; manter app desacoplado do modelo físico. |
+| Política de amostragem de localização durante SOS | Aplicativo Android | O Android controla a captura via provedor do smartphone exclusivamente durante sessão ativa; BLE nunca transmite coordenadas. |
+| Identificação/provisionamento seguro da pulseira | Integração externa + backend | Separar `deviceId` lógico de `bluetoothAddress` e não inventar endereços ou IDs reais. |
 | Endpoints e autenticação da API | Backend | Interface de repositório e fake datasource. |
 | Regras do Firestore/Realtime Database | Backend | Não escrever diretamente em caminhos não confirmados. |
 | Configuração da WhatsApp Cloud API | Backend/Meta | Usar `MockAlertGateway` no ambiente acadêmico. |
@@ -1069,13 +1064,9 @@ A documentação oficial deve ser consultada novamente durante a implementação
 - [WhatsApp Cloud API](https://developers.facebook.com/docs/whatsapp/cloud-api/)
 - [WhatsApp Business Platform — documentação](https://developers.facebook.com/docs/whatsapp/)
 
-### Hardware / firmware (referência de integração)
+### Referência externa de integração BLE
 
-- [Documentação oficial Arduino](https://docs.arduino.cc/)
-- [Tutorial Arduino — BLE Connectivity com ArduinoBLE](https://docs.arduino.cc/tutorials/portenta-h7/ble-connectivity) (exemplo de implementação; não determina a placa do projeto)
-- [Biblioteca 107-Arduino-NMEA-Parser — exemplo de parser localização/NMEA; confirmar compatibilidade com a placa selecionada](https://docs.arduino.cc/libraries/107-arduino-nmea-parser)
-
-A placa está definida como Arduino Uno R3; o módulo BLE externo ainda não foi selecionado. As referências acima são exemplos de documentação técnica, não uma decisão de compra ou especificação de hardware.
+- Hardware externo de referência: Arduino Uno R3 (fora do escopo de desenvolvimento deste repositório) + módulo BLE externo compatível com GATT Peripheral/Server (ainda não selecionado). Firmware e eletrônica são dependências externas de integração e não são desenvolvidos neste projeto.
 
 ---
 
@@ -1089,8 +1080,6 @@ A localização é obtida pelo provedor do smartphone Android somente durante um
 
 O backend controla sessão, token temporário do mapa e gateway de notificação. Ao encerrar, revogar o link público imediatamente; reter coordenadas internamente por 96 horas a partir de `endedAt` e então excluí-las. Para expiração, `endedAt = expiresAt`.
 
-Não fazer deploy sem autorização, não migrar Spark para Blaze, não publicar em lojas e não incluir segredos. APK debug para testes e release assinado para entrega direta.
-
-**Fim do artefato.**
+Não fazer deploy sem autorização, não migrar Spark para Blaze, não publicar em lojas e não incluir segredos. APK debug para testes e release assinado para entrega direta. Hardware e firmware são dependências externas de integração, não entregáveis deste repositório.
 
 **Fim do artefato.**
