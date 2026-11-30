@@ -1,3 +1,4 @@
+import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { after, before, beforeEach, describe, it } from 'node:test';
@@ -17,6 +18,7 @@ const CONTACT_USER = 'contact-google-test';
 const CONTACT_CUSTOM_UID = 'contact-token-session-1';
 const ACTIVE_TOKEN_ID = 'sha256-fictitious-active-token-id-0001';
 const REVOKED_TOKEN_ID = 'sha256-fictitious-revoked-token-id-9999';
+const DEFAULT_EVENT_ID = 'evt-a1';
 
 const ONE_HOUR_MS = 60 * 60_000;
 const TWENTY_FOUR_HOURS_MS = 24 * ONE_HOUR_MS;
@@ -29,6 +31,7 @@ function makeMeta(ownerId, overrides = {}) {
   return {
     ownerId,
     deviceId: 'WRIST-A1',
+    eventId: DEFAULT_EVENT_ID,
     status: 'ACTIVE',
     startedAt,
     expiresAt,
@@ -36,25 +39,29 @@ function makeMeta(ownerId, overrides = {}) {
   };
 }
 
-function makeSample(sequence, overrides = {}) {
+/**
+ * Amostra alinhada integralmente a `PhoneLocationSample` (`SosModels.kt` — v1.2).
+ */
+function makePhoneSample(sequence, overrides = {}) {
+  const receivedAt = Date.now();
   return {
-    deviceId: 'WRIST-A1',
     latitude: -23.55052,
     longitude: -46.633308,
-    accuracyMeters: 5.2,
-    hdop: 1.1,
-    satellitesUsed: 8,
-    fixType: '3D',
-    capturedAtUtc: Date.now() - 1_000,
-    receivedAt: Date.now(),
+    accuracyMeters: 6.5,
+    capturedAt: receivedAt - 1_000,
+    receivedAt,
+    provider: 'fused',
+    isMock: false,
+    origin: 'PHONE',
     sequence,
+    sessionEventId: DEFAULT_EVENT_ID,
     ...overrides,
   };
 }
 
 let testEnv;
 
-describe('Realtime Database Security Rules — Pulseira SOS (Etapa 01.1)', () => {
+describe('Realtime Database Security Rules — Pulseira SOS (Etapa 05.1 — PhoneLocationSample v1.2)', () => {
   before(async () => {
     const [host, portStr] = (process.env.FIREBASE_DATABASE_EMULATOR_HOST || '127.0.0.1:9000').split(':');
     testEnv = await initializeTestEnvironment({
@@ -80,9 +87,10 @@ describe('Realtime Database Security Rules — Pulseira SOS (Etapa 01.1)', () =>
       const db = ctx.database();
       const meta = makeMeta(USER_A, metaOverrides);
       const sampleTimestamp = Math.min(meta.startedAt + 1_000, Date.now() - 1_000);
-      const initialSample = makeSample(1, {
-        capturedAtUtc: sampleTimestamp - 500,
+      const initialSample = makePhoneSample(1, {
+        capturedAt: sampleTimestamp - 500,
         receivedAt: sampleTimestamp,
+        sessionEventId: meta.eventId,
       });
       await set(ref(db, `trackingSessions/${emergencyId}`), {
         meta,
@@ -99,7 +107,7 @@ describe('Realtime Database Security Rules — Pulseira SOS (Etapa 01.1)', () =>
           [CONTACT_USER]: true,
         },
         publicStatus: {
-          gnssState: 'VALID',
+          phoneLocationState: 'VALID',
           batteryPercentage: 84,
           lastUpdatedAt: sampleTimestamp,
         },
@@ -125,11 +133,11 @@ describe('Realtime Database Security Rules — Pulseira SOS (Etapa 01.1)', () =>
       await assertFails(get(ref(unauthDb, 'trackingSessions/em-a1/current')));
       await assertFails(get(ref(unauthDb, 'trackingSessions/em-a1/samples')));
       await assertFails(get(ref(unauthDb, 'trackingSessions/em-a1/tokenControl')));
-      await assertFails(set(ref(unauthDb, 'trackingSessions/em-a1/current'), makeSample(2)));
+      await assertFails(set(ref(unauthDb, 'trackingSessions/em-a1/current'), makePhoneSample(2)));
     });
   });
 
-  describe('2. Isolamento entre usuários e acesso não autorizado às coordenadas', () => {
+  describe('2. Isolamento entre usuários e acesso externo controlado', () => {
     it('impede que Usuário B leia ou modifique qualquer nó da sessão do Usuário A', async () => {
       await seedTrackingSession();
       const dbB = testEnv.authenticatedContext(USER_B).database();
@@ -142,8 +150,8 @@ describe('Realtime Database Security Rules — Pulseira SOS (Etapa 01.1)', () =>
       await assertFails(get(ref(dbB, 'trackingSessions/em-a1/tokenControl')));
       await assertFails(get(ref(dbB, 'trackingSessions/em-a1/authorizedContacts')));
 
-      await assertFails(set(ref(dbB, 'trackingSessions/em-a1/current'), makeSample(2)));
-      await assertFails(set(ref(dbB, 'trackingSessions/em-a1/samples/2'), makeSample(2)));
+      await assertFails(set(ref(dbB, 'trackingSessions/em-a1/current'), makePhoneSample(2)));
+      await assertFails(set(ref(dbB, 'trackingSessions/em-a1/samples/2'), makePhoneSample(2)));
       await assertFails(
         update(ref(dbB, 'trackingSessions/em-a1/meta'), {
           status: 'CLOSING',
@@ -179,80 +187,20 @@ describe('Realtime Database Security Rules — Pulseira SOS (Etapa 01.1)', () =>
     });
   });
 
-  describe('3. Fronteira de confiança, integridade GNSS e separação proprietário vs. contato', () => {
-    it('bloqueia criação fraudulenta de meta e adulteração de serviceStatus/tokens pelo proprietário, permitindo apenas telemetria e GNSS válidos', async () => {
+  describe('3. Publicação de PhoneLocationSample, validação de origem PHONE e fronteira de confiança', () => {
+    it('bloqueia publicação sem sessão criada pelo backend, criação de meta e manipulação de tokens/serviceStatus', async () => {
       await seedTrackingSession('em-a1');
       const dbA = testEnv.authenticatedContext(USER_A).database();
 
-      // Proprietário NÃO pode criar meta de nova sessão diretamente (exclusivo backend)
+      // Cenário 4 e 5: criação direta de meta negada e publicação sem sessão prévia negada
       await assertFails(set(ref(dbA, 'trackingSessions/em-new-client/meta'), makeMeta(USER_A)));
-      await assertFails(set(ref(dbA, 'trackingSessions/em-spoof/meta'), makeMeta(USER_B)));
+      await assertFails(set(ref(dbA, 'trackingSessions/em-sem-sessao/current'), makePhoneSample(1)));
+      await assertFails(set(ref(dbA, 'trackingSessions/em-sem-sessao/samples/1'), makePhoneSample(1)));
 
-      // Proprietário NÃO pode alterar confirmações de serviço confiável (serviceStatus)
+      // Proprietário NÃO pode manipular serviceStatus, tokenControl, authorizedContacts nem ownerId
       await assertFails(
         update(ref(dbA, 'trackingSessions/em-a1/serviceStatus'), { alertState: 'ALERT_DELIVERED' }),
       );
-      await assertFails(
-        set(ref(dbA, 'trackingSessions/em-a1/publicStatus'), {
-          gnssState: 'VALID',
-          lastUpdatedAt: Date.now(),
-          alertConfirmed: true,
-        }),
-      );
-
-      // Atualização atômica (multi-path) de current + samples/2 aceita
-      const sample2 = makeSample(2, { latitude: -23.551 });
-      await assertSucceeds(
-        update(ref(dbA, 'trackingSessions/em-a1'), {
-          current: sample2,
-          'samples/2': sample2,
-        }),
-      );
-
-      // Atualização sequencial (current -> samples/3) também aceita
-      const sample3 = makeSample(3, { latitude: -23.552 });
-      await assertSucceeds(set(ref(dbA, 'trackingSessions/em-a1/current'), sample3));
-      await assertSucceeds(set(ref(dbA, 'trackingSessions/em-a1/samples/3'), sample3));
-
-      // Atualização válida de publicStatus (telemetria declarada)
-      await assertSucceeds(
-        set(ref(dbA, 'trackingSessions/em-a1/publicStatus'), {
-          gnssState: 'VALID',
-          batteryPercentage: 82,
-          lastUpdatedAt: Date.now(),
-        }),
-      );
-
-      // Rejeita sequência repetida/regressiva em current
-      await assertFails(set(ref(dbA, 'trackingSessions/em-a1/current'), makeSample(3)));
-      await assertFails(set(ref(dbA, 'trackingSessions/em-a1/current'), makeSample(2)));
-
-      // Rejeita sample fora de sincronia com current (antes de atualizar current ou com coords divergentes)
-      await assertFails(set(ref(dbA, 'trackingSessions/em-a1/samples/4'), makeSample(4)));
-      await assertFails(set(ref(dbA, 'trackingSessions/em-a1/samples/1'), makeSample(1)));
-      const sample4 = makeSample(4, { latitude: -23.553 });
-      await assertSucceeds(set(ref(dbA, 'trackingSessions/em-a1/current'), sample4));
-      await assertFails(
-        set(ref(dbA, 'trackingSessions/em-a1/samples/4'), makeSample(4, { latitude: -23.999 })),
-      );
-
-      // Rejeita coordenadas fora de faixa, NO_FIX e timestamps no futuro distante
-      await assertFails(set(ref(dbA, 'trackingSessions/em-a1/current'), makeSample(5, { latitude: 95 })));
-      await assertFails(set(ref(dbA, 'trackingSessions/em-a1/current'), makeSample(5, { fixType: 'NO_FIX' })));
-      await assertFails(
-        set(
-          ref(dbA, 'trackingSessions/em-a1/current'),
-          makeSample(5, { receivedAt: Date.now() + 10 * 60_000 }),
-        ),
-      );
-      await assertFails(
-        set(
-          ref(dbA, 'trackingSessions/em-a1/current'),
-          makeSample(5, { capturedAtUtc: Date.now() + 10 * 60_000 }),
-        ),
-      );
-
-      // Proprietário NÃO pode criar/ler/revogar tokenControl, authorizedContacts nem transferir ownerId
       await assertFails(
         set(ref(dbA, 'trackingSessions/em-a1/tokenControl'), { activeTokenId: 'forged-token' }),
       );
@@ -263,9 +211,118 @@ describe('Realtime Database Security Rules — Pulseira SOS (Etapa 01.1)', () =>
       await assertFails(get(ref(dbA, 'trackingSessions/em-a1/authorizedContacts')));
       await assertFails(update(ref(dbA, 'trackingSessions/em-a1/meta'), { ownerId: USER_B }));
 
+      // Atualização atômica (multi-path) e sequencial com PhoneLocationSample válido (origin='PHONE', isMock=false)
+      const sample2 = makePhoneSample(2, { latitude: -23.551 });
+      await assertSucceeds(
+        update(ref(dbA, 'trackingSessions/em-a1'), {
+          current: sample2,
+          'samples/2': sample2,
+        }),
+      );
+
+      const sample3 = makePhoneSample(3, { latitude: -23.552, accuracyMeters: undefined, provider: 'gps' });
+      const sample3Clean = Object.fromEntries(Object.entries(sample3).filter(([, v]) => v !== undefined));
+      await assertSucceeds(set(ref(dbA, 'trackingSessions/em-a1/current'), sample3Clean));
+      await assertSucceeds(set(ref(dbA, 'trackingSessions/em-a1/samples/3'), sample3Clean));
+
+      // Atualização válida de publicStatus com phoneLocationState
+      await assertSucceeds(
+        set(ref(dbA, 'trackingSessions/em-a1/publicStatus'), {
+          phoneLocationState: 'VALID',
+          batteryPercentage: 82,
+          lastUpdatedAt: Date.now(),
+        }),
+      );
+      // Rejeita gnssState legado em publicStatus e campo não autorizado
+      await assertFails(
+        set(ref(dbA, 'trackingSessions/em-a1/publicStatus'), {
+          gnssState: 'VALID',
+          lastUpdatedAt: Date.now(),
+        }),
+      );
+
       // Proprietário NÃO pode excluir coordenadas enquanto sessão está ativa
       await assertFails(remove(ref(dbA, 'trackingSessions/em-a1/current')));
       await assertFails(remove(ref(dbA, 'trackingSessions/em-a1/samples')));
+    });
+
+    it('rejeita coordenadas inválidas, isMock=true, DEMO_MOCK, origem diferente de PHONE, sequência regressiva/repetida, campos GNSS legados e timestamps inválidos', async () => {
+      await seedTrackingSession('em-a1');
+      const dbA = testEnv.authenticatedContext(USER_A).database();
+
+      // Prepara current na sequência 2
+      const sample2 = makePhoneSample(2, { latitude: -23.551 });
+      await assertSucceeds(
+        update(ref(dbA, 'trackingSessions/em-a1'), {
+          current: sample2,
+          'samples/2': sample2,
+        }),
+      );
+
+      // Cenário 7: Coordenadas e precisão inválidas
+      await assertFails(set(ref(dbA, 'trackingSessions/em-a1/current'), makePhoneSample(3, { latitude: 95 })));
+      await assertFails(set(ref(dbA, 'trackingSessions/em-a1/current'), makePhoneSample(3, { latitude: -91 })));
+      await assertFails(set(ref(dbA, 'trackingSessions/em-a1/current'), makePhoneSample(3, { longitude: 181 })));
+      await assertFails(set(ref(dbA, 'trackingSessions/em-a1/current'), makePhoneSample(3, { accuracyMeters: 0 })));
+      await assertFails(set(ref(dbA, 'trackingSessions/em-a1/current'), makePhoneSample(3, { accuracyMeters: -3 })));
+
+      // Campos GNSS legados rejeitados
+      await assertFails(set(ref(dbA, 'trackingSessions/em-a1/current'), makePhoneSample(3, { fixType: '3D' })));
+      await assertFails(set(ref(dbA, 'trackingSessions/em-a1/current'), makePhoneSample(3, { hdop: 1.2 })));
+      await assertFails(set(ref(dbA, 'trackingSessions/em-a1/current'), makePhoneSample(3, { satellitesUsed: 8 })));
+      await assertFails(set(ref(dbA, 'trackingSessions/em-a1/current'), makePhoneSample(3, { deviceId: 'WRIST-A1' })));
+
+      // Cenário 8: isMock=true ou provedor DEMO_MOCK rejeitados no Firebase real
+      await assertFails(set(ref(dbA, 'trackingSessions/em-a1/current'), makePhoneSample(3, { isMock: true })));
+      await assertFails(
+        set(ref(dbA, 'trackingSessions/em-a1/current'), makePhoneSample(3, { provider: 'DEMO_MOCK_PHONE' })),
+      );
+      const noMockFlag = makePhoneSample(3);
+      delete noMockFlag.isMock;
+      await assertFails(set(ref(dbA, 'trackingSessions/em-a1/current'), noMockFlag));
+
+      // Cenário 9: origem diferente de PHONE rejeitada
+      await assertFails(set(ref(dbA, 'trackingSessions/em-a1/current'), makePhoneSample(3, { origin: 'WRISTBAND' })));
+      await assertFails(set(ref(dbA, 'trackingSessions/em-a1/current'), makePhoneSample(3, { origin: 'ARDUINO' })));
+      const noOrigin = makePhoneSample(3);
+      delete noOrigin.origin;
+      await assertFails(set(ref(dbA, 'trackingSessions/em-a1/current'), noOrigin));
+
+      // sessionEventId divergente do meta/eventId rejeitado
+      await assertFails(
+        set(ref(dbA, 'trackingSessions/em-a1/current'), makePhoneSample(3, { sessionEventId: 'evt-other' })),
+      );
+
+      // Cenário 10: sequência repetida, regressiva ou divergência entre current e samples/$sequence rejeitadas
+      await assertFails(set(ref(dbA, 'trackingSessions/em-a1/current'), makePhoneSample(2)));
+      await assertFails(set(ref(dbA, 'trackingSessions/em-a1/current'), makePhoneSample(1)));
+      await assertFails(set(ref(dbA, 'trackingSessions/em-a1/samples/4'), makePhoneSample(4)));
+      await assertFails(set(ref(dbA, 'trackingSessions/em-a1/samples/1'), makePhoneSample(1)));
+      const sample3 = makePhoneSample(3, { latitude: -23.553 });
+      await assertSucceeds(set(ref(dbA, 'trackingSessions/em-a1/current'), sample3));
+      await assertFails(
+        set(
+          ref(dbA, 'trackingSessions/em-a1/samples/3'),
+          makePhoneSample(3, { latitude: -23.999, receivedAt: sample3.receivedAt, capturedAt: sample3.capturedAt }),
+        ),
+      );
+
+      // Cenário 11: timestamps inválidos, futuros ou anteriores ao permitido rejeitados
+      await assertFails(
+        set(ref(dbA, 'trackingSessions/em-a1/current'), makePhoneSample(4, { capturedAt: 0 })),
+      );
+      await assertFails(
+        set(ref(dbA, 'trackingSessions/em-a1/current'), makePhoneSample(4, { capturedAt: Date.now() - 60 * 60_000 })),
+      );
+      await assertFails(
+        set(ref(dbA, 'trackingSessions/em-a1/current'), makePhoneSample(4, { capturedAt: Date.now() + 10 * 60_000 })),
+      );
+      await assertFails(
+        set(ref(dbA, 'trackingSessions/em-a1/current'), makePhoneSample(4, { receivedAt: Date.now() + 10 * 60_000 })),
+      );
+      await assertFails(
+        set(ref(dbA, 'trackingSessions/em-a1/current'), makePhoneSample(4, { receivedAt: Date.now() - 60 * 60_000 })),
+      );
     });
 
     it('permite ao contato externo autorizado apenas leitura de serviceStatus, publicStatus, current e samples (nunca meta nem escrita)', async () => {
@@ -286,19 +343,19 @@ describe('Realtime Database Security Rules — Pulseira SOS (Etapa 01.1)', () =>
 
       await assertFails(get(ref(contactByTokenDb, 'trackingSessions/em-a1/meta')));
       await assertFails(get(ref(contactByTokenDb, 'trackingSessions/em-a1/tokenControl')));
-      await assertFails(set(ref(contactByTokenDb, 'trackingSessions/em-a1/current'), makeSample(2)));
+      await assertFails(set(ref(contactByTokenDb, 'trackingSessions/em-a1/current'), makePhoneSample(2)));
       await assertFails(remove(ref(contactByTokenDb, 'trackingSessions/em-a1/samples/1')));
 
       const contactByUidDb = testEnv.authenticatedContext(CONTACT_USER).database();
       await assertSucceeds(get(ref(contactByUidDb, 'trackingSessions/em-a1/serviceStatus')));
       await assertSucceeds(get(ref(contactByUidDb, 'trackingSessions/em-a1/current')));
       await assertFails(get(ref(contactByUidDb, 'trackingSessions/em-a1/meta')));
-      await assertFails(set(ref(contactByUidDb, 'trackingSessions/em-a1/current'), makeSample(2)));
+      await assertFails(set(ref(contactByUidDb, 'trackingSessions/em-a1/current'), makePhoneSample(2)));
     });
   });
 
   describe('4. Encerramento, revogação imediata e retenção fixa de 96 horas (endedAt + 96h)', () => {
-    it('revoga imediatamente o contato externo ao entrar em CLOSING, bloqueia escrita e impede acesso após expiresAt sem backend', async () => {
+    it('revoga imediatamente o contato externo ao entrar em CLOSING, bloqueia escrita, protege endedAt/retenção e rejeita timestamps pós-encerramento', async () => {
       await seedTrackingSession();
       const dbA = testEnv.authenticatedContext(USER_A).database();
       const contactByTokenDb = testEnv
@@ -314,15 +371,13 @@ describe('Realtime Database Security Rules — Pulseira SOS (Etapa 01.1)', () =>
       await assertSucceeds(get(ref(contactByTokenDb, 'trackingSessions/em-a1/current')));
       await assertSucceeds(get(ref(contactByUidDb, 'trackingSessions/em-a1/current')));
 
-      // Proprietário NÃO pode gravar CLOSED nem endedAt diretamente (exclusivo backend)
+      // Cenário 15: Proprietário NÃO pode gravar CLOSED, endedAt nem coordinateRetentionUntil diretamente
       await assertFails(
         update(ref(dbA, 'trackingSessions/em-a1/meta'), {
           status: 'CLOSED',
           endedAt: Date.now(),
         }),
       );
-
-      // Proprietário NÃO pode escrever ou reduzir coordinateRetentionUntil
       await assertFails(
         update(ref(dbA, 'trackingSessions/em-a1/meta'), {
           status: 'CLOSING',
@@ -339,8 +394,7 @@ describe('Realtime Database Security Rules — Pulseira SOS (Etapa 01.1)', () =>
         }),
       );
 
-      // Imediatamente após CLOSING (sem aguardar 96h):
-      // 1) Contato externo (token e conta Google) perde acesso imediato a todos os nós legíveis
+      // Cenário 12: Contato externo (token e conta Google) perde acesso imediato após CLOSING
       await assertFails(get(ref(contactByTokenDb, 'trackingSessions/em-a1/current')));
       await assertFails(get(ref(contactByTokenDb, 'trackingSessions/em-a1/samples')));
       await assertFails(get(ref(contactByTokenDb, 'trackingSessions/em-a1/publicStatus')));
@@ -348,27 +402,46 @@ describe('Realtime Database Security Rules — Pulseira SOS (Etapa 01.1)', () =>
       await assertFails(get(ref(contactByUidDb, 'trackingSessions/em-a1/current')));
       await assertFails(get(ref(contactByUidDb, 'trackingSessions/em-a1/samples')));
 
-      // 2) Bloqueia novas escritas GNSS e publicStatus
-      await assertFails(set(ref(dbA, 'trackingSessions/em-a1/current'), makeSample(2)));
-      await assertFails(set(ref(dbA, 'trackingSessions/em-a1/samples/2'), makeSample(2)));
+      // Cenário 6: Bloqueia novas escritas de localização e publicStatus após CLOSING
+      await assertFails(set(ref(dbA, 'trackingSessions/em-a1/current'), makePhoneSample(2)));
+      await assertFails(set(ref(dbA, 'trackingSessions/em-a1/samples/2'), makePhoneSample(2)));
       await assertFails(
         set(ref(dbA, 'trackingSessions/em-a1/publicStatus'), {
-          gnssState: 'STALE',
+          phoneLocationState: 'STALE',
           lastUpdatedAt: Date.now(),
         }),
       );
 
-      // 3) Proprietário não consegue reabrir para ACTIVE nem avançar para CLOSED
+      // Proprietário não consegue reabrir para ACTIVE nem avançar para CLOSED
       await assertFails(update(ref(dbA, 'trackingSessions/em-a1/meta'), { status: 'ACTIVE' }));
       await assertFails(
         update(ref(dbA, 'trackingSessions/em-a1/meta'), { status: 'CLOSED', endedAt: Date.now() }),
       );
 
-      // 4) Enquanto CLOSING e expiresAt > now, proprietário ainda consulta, mas não pode excluir prematuramente
+      // Enquanto CLOSING e expiresAt > now, proprietário ainda consulta, mas não pode excluir prematuramente
       await assertSucceeds(get(ref(dbA, 'trackingSessions/em-a1/meta')));
       await assertSucceeds(get(ref(dbA, 'trackingSessions/em-a1/current')));
       await assertSucceeds(get(ref(dbA, 'trackingSessions/em-a1/samples')));
       await assertFails(remove(ref(dbA, 'trackingSessions/em-a1/samples')));
+
+      // Sessão CLOSED com endedAt presente também rejeita amostras mesmo se timestamp tentar burlar limite
+      const endedAt = Date.now() - 30_000;
+      await seedTrackingSession('em-closed-now', {
+        status: 'CLOSED',
+        startedAt: endedAt - 5 * 60_000,
+        expiresAt: Date.now() + 50 * 60_000,
+        endedAt,
+        coordinateRetentionUntil: endedAt + NINETY_SIX_HOURS_MS,
+      });
+      await assertFails(
+        set(ref(dbA, 'trackingSessions/em-closed-now/current'), makePhoneSample(2, { receivedAt: Date.now() })),
+      );
+      await assertFails(
+        set(
+          ref(dbA, 'trackingSessions/em-closed-now/current'),
+          makePhoneSample(2, { capturedAt: endedAt + 5_000, receivedAt: endedAt + 5_000 }),
+        ),
+      );
     });
 
     it('95h59 após encerramento normal (CLOSED): permite leitura ao proprietário, bloqueia contato externo e bloqueia expurgo físico', async () => {
@@ -390,7 +463,7 @@ describe('Realtime Database Security Rules — Pulseira SOS (Etapa 01.1)', () =>
         })
         .database();
 
-      // Proprietário ainda lê em 95h59
+      // Cenário 13: Proprietário ainda lê em 95h59
       await assertSucceeds(get(ref(dbA, 'trackingSessions/em-closed-95h59/current')));
       await assertSucceeds(get(ref(dbA, 'trackingSessions/em-closed-95h59/samples')));
       await assertSucceeds(get(ref(dbA, 'trackingSessions/em-closed-95h59/meta')));
@@ -416,7 +489,7 @@ describe('Realtime Database Security Rules — Pulseira SOS (Etapa 01.1)', () =>
 
       const dbA = testEnv.authenticatedContext(USER_A).database();
 
-      // Leitura bloqueada inclusive para o proprietário após 96h
+      // Cenário 14: Leitura bloqueada inclusive para o proprietário após 96h
       await assertFails(get(ref(dbA, 'trackingSessions/em-closed-96h/current')));
       await assertFails(get(ref(dbA, 'trackingSessions/em-closed-96h/samples')));
 
@@ -430,7 +503,6 @@ describe('Realtime Database Security Rules — Pulseira SOS (Etapa 01.1)', () =>
     });
 
     it('encerramento por expiração (EXPIRED, endedAt == expiresAt): aplica exatamente a janela fixa de 96h (95h59 lê, 96h bloqueia e libera expurgo)', async () => {
-      // Caso A: EXPIRED há 95h59
       const expired95h59 = Date.now() - NINETY_FIVE_HOURS_59_MIN_MS;
       await seedTrackingSession('em-expired-95h59', {
         status: 'EXPIRED',
@@ -455,7 +527,6 @@ describe('Realtime Database Security Rules — Pulseira SOS (Etapa 01.1)', () =>
       await assertFails(remove(ref(dbA, 'trackingSessions/em-expired-95h59/current')));
       await assertFails(remove(ref(dbA, 'trackingSessions/em-expired-95h59/samples')));
 
-      // Caso B: EXPIRED há >= 96h
       const expired96h = Date.now() - (NINETY_SIX_HOURS_MS + 1_000);
       await seedTrackingSession('em-expired-96h', {
         status: 'EXPIRED',
@@ -477,7 +548,6 @@ describe('Realtime Database Security Rules — Pulseira SOS (Etapa 01.1)', () =>
       const recentEndedAt = Date.now() - 5 * 60_000;
       const dbA = testEnv.authenticatedContext(USER_A).database();
 
-      // 1) CLOSED sem coordinateRetentionUntil
       await seedTrackingSession('em-closed-no-retention', {
         status: 'CLOSED',
         startedAt: recentEndedAt - 30 * 60_000,
@@ -488,7 +558,6 @@ describe('Realtime Database Security Rules — Pulseira SOS (Etapa 01.1)', () =>
       await assertFails(get(ref(dbA, 'trackingSessions/em-closed-no-retention/samples')));
       await assertFails(remove(ref(dbA, 'trackingSessions/em-closed-no-retention/samples')));
 
-      // 2) EXPIRED sem coordinateRetentionUntil
       await seedTrackingSession('em-expired-no-retention', {
         status: 'EXPIRED',
         startedAt: recentEndedAt - ONE_HOUR_MS,
@@ -499,7 +568,6 @@ describe('Realtime Database Security Rules — Pulseira SOS (Etapa 01.1)', () =>
       await assertFails(get(ref(dbA, 'trackingSessions/em-expired-no-retention/samples')));
       await assertFails(remove(ref(dbA, 'trackingSessions/em-expired-no-retention/samples')));
 
-      // 3) ACTIVE com expiresAt <= now (ainda sem transição para EXPIRED e sem coordinateRetentionUntil)
       const expiredStart = Date.now() - 2 * ONE_HOUR_MS;
       await seedTrackingSession('em-active-stale', {
         status: 'ACTIVE',
@@ -514,7 +582,7 @@ describe('Realtime Database Security Rules — Pulseira SOS (Etapa 01.1)', () =>
         })
         .database();
 
-      await assertFails(set(ref(dbA, 'trackingSessions/em-active-stale/current'), makeSample(2)));
+      await assertFails(set(ref(dbA, 'trackingSessions/em-active-stale/current'), makePhoneSample(2)));
       await assertFails(get(ref(dbA, 'trackingSessions/em-active-stale/current')));
       await assertFails(get(ref(dbA, 'trackingSessions/em-active-stale/samples')));
       await assertFails(get(ref(contactByTokenStale, 'trackingSessions/em-active-stale/current')));
@@ -524,7 +592,6 @@ describe('Realtime Database Security Rules — Pulseira SOS (Etapa 01.1)', () =>
       const endedAt = Date.now() - 5 * 60_000;
       const dbA = testEnv.authenticatedContext(USER_A).database();
 
-      // Mesmo dentro das 24h, se coordinateRetentionUntil foi reduzido (!== endedAt + 96h), leitura e expurgo são negados
       await seedTrackingSession('em-reduced-retention', {
         status: 'CLOSED',
         startedAt: endedAt - 30 * 60_000,
@@ -535,7 +602,6 @@ describe('Realtime Database Security Rules — Pulseira SOS (Etapa 01.1)', () =>
       await assertFails(get(ref(dbA, 'trackingSessions/em-reduced-retention/current')));
       await assertFails(get(ref(dbA, 'trackingSessions/em-reduced-retention/samples')));
 
-      // Também bloqueia expurgo prematuro se retenção foi falsificada no passado (!== endedAt + 96h)
       const endedTwoDaysAgo = Date.now() - 48 * ONE_HOUR_MS;
       await seedTrackingSession('em-reduced-past', {
         status: 'CLOSED',

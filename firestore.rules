@@ -4,16 +4,19 @@ service cloud.firestore {
   match /databases/{database}/documents {
 
     // ===============================================================
-    // Assumed Data Model — Pulseira SOS (Etapa 01.1 — Política Fixa 96h)
+    // Assumed Data Model — Pulseira SOS (Etapa 05.1 — Contrato v1.2 PHONE)
     // ===============================================================
     //
-    // Referência: Docs/Pulseira_SOS_Android_v1.1.md + Docs/Pulseira_SOS_Backend_Firebase_Etapa01.md
+    // Referência: Docs/Pulseira_SOS_Android_v1.2.md + Docs/Pulseira_SOS_Backend_Firebase_Etapa01.md
+    //   - A pulseira (Arduino Uno R3 + módulo BLE externo) NÃO possui GNSS nem envia coordenadas.
+    //   - A localização compartilhada é exclusivamente a do smartphone Android associado (PHONE),
+    //     coletada e transmitida apenas durante sessão SOS previamente criada e ativa.
     //   - Aplicativo Android e Portal Web são tratados como CLIENTES NÃO CONFIÁVEIS.
-    //   - Plano atual: Firebase Spark (sem Cloud Functions implantadas).
-    //   - Política de retenção do histórico de coordenadas: FIXA em 96 horas após `endedAt`
-    //     (calculada exclusivamente no RTDB como `endedAt + 96h` e NÃO configurável pelo cliente;
-    //      aplica-se apenas às coordenadas, não aos dados cadastrais ou logs técnicos).
-    //   - Amostras GNSS contínuas ficam EXCLUSIVAMENTE no Realtime Database.
+    //   - DEMO / MOCK permanece local no aplicativo Android e não publica no Firebase real.
+    //   - Plano atual: Firebase Spark (operações privilegiadas em backend externo via Admin SDK).
+    //   - Política de retenção de coordenadas: FIXA em 96 horas após `endedAt`
+    //     (calculada exclusivamente no RTDB como `endedAt + 96h` e NÃO configurável pelo cliente).
+    //   - Amostras contínuas de `PhoneLocationSample` ficam EXCLUSIVAMENTE no Realtime Database.
     //   - Regras de segurança NÃO executam exclusão física automática de documentos.
     //
     // Collection: users
@@ -40,7 +43,7 @@ service cloud.firestore {
     //   - createdAt: timestamp (required, immutable, == request.time no create)
     //   - updatedAt: timestamp (required, == request.time)
     //
-    // Collection: devices
+    // Collection: devices (exclusivo da pulseira física associada — sem GNSS ou coordenadas)
     // Document ID: {deviceId} (identificador lógico único da pulseira, ex.: WRIST-001)
     // Fields:
     //   - deviceId: string (required, immutable, == docId, 1..64)
@@ -49,25 +52,21 @@ service cloud.firestore {
     //   - associationId: string (optional, 1..128)
     //   - firmwareVersion: string (optional, 1..32)
     //   - lastKnownBattery: int (optional, 0..100)
-    //   - lastGnssFixState: string (optional, enum: UNKNOWN|NO_FIX|FIX_2D|FIX_3D|STALE)
-    //   - lastGnssSampleReceivedAt: timestamp (optional, <= request.time)
     //   - lastSeenAt: timestamp (optional, <= request.time)
     //   - connectionState: string (required, enum: DISCONNECTED|CONNECTING|CONNECTED|BONDED)
     //   - isPrimary: bool (required)
     //   - createdAt: timestamp (required, immutable, == request.time no create)
     //   - updatedAt: timestamp (required, == request.time)
     //
-    // Collection: sosEvents
-    // Document ID: {eventId} (chave de idempotência do acionamento BLE)
+    // Collection: sosEvents (chave de idempotência do acionamento BLE — sem coordenadas)
+    // Document ID: {eventId}
     // Fields:
     //   - eventId: string (required, immutable, == docId, 1..64)
     //   - ownerId: string (required, immutable, == request.auth.uid)
     //   - deviceId: string (required, immutable, pertence ao ownerId, 1..64)
     //   - deviceSequence: int (required, immutable, >= 0)
     //   - protocolVersion: int (required, immutable, 1..100)
-    //   - batteryPercentage: int (optional, immutable após create, 0..100)
-    //   - gnssFixValid: bool (optional, immutable após create)
-    //   - lastLocationSequence: int (optional, immutable após create, 0..2147483647)
+    //   - locationAvailable: bool (optional, immutable após create — apenas diagnóstico local, sem coords)
     //   - triggeredAt: timestamp (optional, immutable após create, <= request.time)
     //   - receivedAt: timestamp (required, immutable, <= request.time)
     //   - processingState: string (required; cliente cria como TRIGGER_RECEIVED|LOCAL_EVENT_SAVED;
@@ -79,25 +78,27 @@ service cloud.firestore {
     // Collection: emergencySessions
     // Document ID: {emergencyId}
     // CRIAÇÃO: BLOQUEADA para clientes (allow create: if false) — exclusiva de backend confiável.
-    // ENCERRAMENTO DEFINITIVO (CLOSED / EXPIRED / endedAt) e alertState: exclusivos de backend confiável.
+    // ENCERRAMENTO DEFINITIVO (CLOSED/EXPIRED/endedAt/coordinateRetentionUntil) e alertState: exclusivos backend.
     // ATUALIZAÇÃO PELO CLIENTE (proprietário): restrita enquanto sessão ativa e não expirada, apenas para:
     //   (A) solicitar encerramento (sessionState -> 'CLOSING' + closeRequestedAt == request.time), OU
-    //   (B) reportar telemetria GNSS não-privilegiada (gnssState, lastGnssSequence monotônico, lastGnssFixState).
+    //   (B) reportar estado resumido da localização do smartphone (phoneLocationState,
+    //       lastLocationSequence estritamente crescente, lastPhoneLocationState).
     // Fields:
     //   - emergencyId: string (required, immutable, == docId, 1..64)
     //   - ownerId: string (required, immutable)
     //   - eventId: string (required, immutable, 1..64)
     //   - deviceId: string (required, immutable, 1..64)
     //   - contactId: string (required, immutable, 1..64)
-    //   - sessionState: string (required, enum: CREATED|ACTIVE|WAITING_GNSS|TRACKING|DEGRADED|CLOSING|CLOSED|EXPIRED|FAILED)
-    //   - gnssState: string (required, enum: WAITING_GNSS|VALID|NO_FIX|DEGRADED|STALE)
+    //   - sessionState: string (required, enum: CREATED|ACTIVE|SESSION_CREATED|WAITING_LOCATION|TRACKING|DEGRADED|CLOSING|CLOSED|EXPIRED|FAILED)
+    //   - phoneLocationState: string (required, enum: UNKNOWN|INACTIVE_OUTSIDE_SOS|WAITING_PROVIDER|VALID|STALE|UNAVAILABLE|PERMISSION_DENIED|PROVIDER_DISABLED)
     //   - alertState: string (required, immutable para clientes; exclusivo backend)
-    //   - lastGnssSequence: int (optional, monotônico >= 0)
-    //   - lastGnssFixState: string (optional, enum: UNKNOWN|NO_FIX|FIX_2D|FIX_3D|STALE)
+    //   - lastLocationSequence: int (optional, estritamente crescente >= 0 quando atualizado)
+    //   - lastPhoneLocationState: string (optional, mesmo enum de phoneLocationState)
     //   - startedAt: timestamp (required, immutable)
     //   - expiresAt: timestamp (required, immutable, startedAt < expiresAt <= startedAt + 60m)
     //   - closeRequestedAt: timestamp (optional, == request.time quando cliente solicita CLOSING, imutável após gravado)
     //   - endedAt: timestamp (optional, exclusivo backend — proibido para clientes)
+    //   - coordinateRetentionUntil: timestamp (optional, exclusivo backend — == endedAt + 96h)
     //   - updatedAt: timestamp (required, == request.time em updates do cliente)
     //
     // Collection: trackingTokens
@@ -166,12 +167,21 @@ service cloud.firestore {
         phone.matches("^\\+[1-9]\\d{7,14}$");
     }
 
-    function isValidGnssFixState(state) {
-      return state is string && state in ['UNKNOWN', 'NO_FIX', 'FIX_2D', 'FIX_3D', 'STALE'];
+    function isValidPhoneLocationState(state) {
+      return state is string && state in [
+        'UNKNOWN',
+        'INACTIVE_OUTSIDE_SOS',
+        'WAITING_PROVIDER',
+        'VALID',
+        'STALE',
+        'UNAVAILABLE',
+        'PERMISSION_DENIED',
+        'PROVIDER_DISABLED'
+      ];
     }
 
-    function validOptionalGnssFixState(data, field) {
-      return !(field in data) || isValidGnssFixState(data[field]);
+    function validOptionalPhoneLocationState(data, field) {
+      return !(field in data) || isValidPhoneLocationState(data[field]);
     }
 
     function userProfileExists(userId) {
@@ -242,8 +252,8 @@ service cloud.firestore {
     function isValidDevice(data, deviceId) {
       let allowedFields = [
         'deviceId', 'ownerId', 'displayName', 'associationId', 'firmwareVersion',
-        'lastKnownBattery', 'lastGnssFixState', 'lastGnssSampleReceivedAt',
-        'lastSeenAt', 'connectionState', 'isPrimary', 'createdAt', 'updatedAt'
+        'lastKnownBattery', 'lastSeenAt', 'connectionState', 'isPrimary',
+        'createdAt', 'updatedAt'
       ];
       let requiredFields = [
         'deviceId', 'ownerId', 'displayName', 'connectionState',
@@ -260,8 +270,6 @@ service cloud.firestore {
         validOptionalString(data, 'associationId', 1, 128) &&
         validOptionalString(data, 'firmwareVersion', 1, 32) &&
         validOptionalInt(data, 'lastKnownBattery', 0, 100) &&
-        validOptionalGnssFixState(data, 'lastGnssFixState') &&
-        validOptionalPastOrNowTimestamp(data, 'lastGnssSampleReceivedAt') &&
         validOptionalPastOrNowTimestamp(data, 'lastSeenAt') &&
         data.connectionState in ['DISCONNECTED', 'CONNECTING', 'CONNECTED', 'BONDED'] &&
         data.isPrimary is bool &&
@@ -274,9 +282,8 @@ service cloud.firestore {
     function isValidSosEvent(data, eventId) {
       let allowedFields = [
         'eventId', 'ownerId', 'deviceId', 'deviceSequence', 'protocolVersion',
-        'batteryPercentage', 'gnssFixValid', 'lastLocationSequence',
-        'triggeredAt', 'receivedAt', 'processingState', 'emergencyId',
-        'lastError', 'createdAt'
+        'locationAvailable', 'triggeredAt', 'receivedAt', 'processingState',
+        'emergencyId', 'lastError', 'createdAt'
       ];
       let requiredFields = [
         'eventId', 'ownerId', 'deviceId', 'deviceSequence',
@@ -295,9 +302,7 @@ service cloud.firestore {
         data.protocolVersion is int &&
         data.protocolVersion >= 1 &&
         data.protocolVersion <= 100 &&
-        validOptionalInt(data, 'batteryPercentage', 0, 100) &&
-        validOptionalBool(data, 'gnssFixValid') &&
-        validOptionalInt(data, 'lastLocationSequence', 0, 2147483647) &&
+        validOptionalBool(data, 'locationAvailable') &&
         validOptionalPastOrNowTimestamp(data, 'triggeredAt') &&
         data.receivedAt is timestamp &&
         data.receivedAt <= request.time &&
@@ -320,13 +325,14 @@ service cloud.firestore {
     function isValidEmergencySession(data, emergencyId) {
       let allowedFields = [
         'emergencyId', 'ownerId', 'eventId', 'deviceId', 'contactId',
-        'sessionState', 'gnssState', 'alertState', 'lastGnssSequence',
-        'lastGnssFixState', 'startedAt', 'expiresAt', 'closeRequestedAt',
-        'endedAt', 'updatedAt'
+        'sessionState', 'phoneLocationState', 'alertState', 'lastLocationSequence',
+        'lastPhoneLocationState', 'startedAt', 'expiresAt', 'closeRequestedAt',
+        'endedAt', 'coordinateRetentionUntil', 'updatedAt'
       ];
       let requiredFields = [
         'emergencyId', 'ownerId', 'eventId', 'deviceId', 'contactId',
-        'sessionState', 'gnssState', 'alertState', 'startedAt', 'expiresAt', 'updatedAt'
+        'sessionState', 'phoneLocationState', 'alertState',
+        'startedAt', 'expiresAt', 'updatedAt'
       ];
 
       return hasOnlyAllowedFields(data, allowedFields) &&
@@ -339,15 +345,15 @@ service cloud.firestore {
         validString(data.deviceId, 1, 64) &&
         validString(data.contactId, 1, 64) &&
         data.sessionState in [
-          'CREATED', 'ACTIVE', 'WAITING_GNSS', 'TRACKING',
-          'DEGRADED', 'CLOSING', 'CLOSED', 'EXPIRED', 'FAILED'
+          'CREATED', 'ACTIVE', 'SESSION_CREATED', 'WAITING_LOCATION',
+          'TRACKING', 'DEGRADED', 'CLOSING', 'CLOSED', 'EXPIRED', 'FAILED'
         ] &&
-        data.gnssState in ['WAITING_GNSS', 'VALID', 'NO_FIX', 'DEGRADED', 'STALE'] &&
+        isValidPhoneLocationState(data.phoneLocationState) &&
         data.alertState in [
           'ALERT_PENDING', 'ALERT_ACCEPTED', 'ALERT_SENT', 'ALERT_DELIVERED', 'FAILED'
         ] &&
-        validOptionalInt(data, 'lastGnssSequence', 0, 2147483647) &&
-        validOptionalGnssFixState(data, 'lastGnssFixState') &&
+        validOptionalInt(data, 'lastLocationSequence', 0, 2147483647) &&
+        validOptionalPhoneLocationState(data, 'lastPhoneLocationState') &&
         data.startedAt is timestamp &&
         data.expiresAt is timestamp &&
         data.updatedAt is timestamp &&
@@ -356,18 +362,33 @@ service cloud.firestore {
         data.updatedAt == request.time &&
         data.updatedAt >= data.startedAt &&
         validOptionalPastOrNowTimestamp(data, 'closeRequestedAt') &&
-        validOptionalPastOrNowTimestamp(data, 'endedAt');
+        validOptionalPastOrNowTimestamp(data, 'endedAt') &&
+        (
+          !('coordinateRetentionUntil' in data) ||
+          (data.coordinateRetentionUntil is timestamp &&
+           'endedAt' in data &&
+           data.coordinateRetentionUntil == data.endedAt + duration.value(96, 'h'))
+        );
     }
 
     function isSessionCurrentlyActive() {
-      return resource.data.sessionState in ['CREATED', 'ACTIVE', 'WAITING_GNSS', 'TRACKING', 'DEGRADED'] &&
-        request.time < resource.data.expiresAt;
+      return resource.data.sessionState in [
+          'CREATED', 'ACTIVE', 'SESSION_CREATED', 'WAITING_LOCATION', 'TRACKING', 'DEGRADED'
+        ] &&
+        request.time < resource.data.expiresAt &&
+        !('endedAt' in resource.data);
     }
 
-    function isMonotonicGnssSequence() {
-      return !('lastGnssSequence' in resource.data) ||
-        ('lastGnssSequence' in request.resource.data &&
-         request.resource.data.lastGnssSequence >= resource.data.lastGnssSequence);
+    function isMonotonicPhoneLocationSequence() {
+      return !('lastLocationSequence' in resource.data) ||
+        (
+          'lastLocationSequence' in request.resource.data &&
+          request.resource.data.lastLocationSequence >= resource.data.lastLocationSequence &&
+          (
+            request.resource.data.lastLocationSequence > resource.data.lastLocationSequence ||
+            request.resource.data.phoneLocationState != 'VALID'
+          )
+        );
     }
 
     // Caminho A: proprietário solicita encerramento (não definitivo) -> CLOSING + closeRequestedAt
@@ -381,13 +402,14 @@ service cloud.firestore {
         request.resource.data.closeRequestedAt == request.time;
     }
 
-    // Caminho B: proprietário reporta apenas telemetria GNSS não-privilegiada durante sessão ativa
-    function isValidClientGnssTelemetryUpdate() {
+    // Caminho B: proprietário reporta apenas estado resumido da localização do smartphone
+    // enquanto a sessão está ativa (nunca coordenadas nem campos privilegiados)
+    function isValidClientPhoneLocationTelemetryUpdate() {
       return request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-          'gnssState', 'lastGnssSequence', 'lastGnssFixState', 'updatedAt'
+          'phoneLocationState', 'lastLocationSequence', 'lastPhoneLocationState', 'updatedAt'
         ]) &&
         request.resource.data.sessionState == resource.data.sessionState &&
-        isMonotonicGnssSequence();
+        isMonotonicPhoneLocationSequence();
     }
 
     // ===============================================================
@@ -420,7 +442,7 @@ service cloud.firestore {
       }
     }
 
-    // Dispositivos (pulseiras) com propriedade única por deviceId
+    // Dispositivos (pulseiras físicas) com propriedade única por deviceId — sem GNSS/coords
     match /devices/{deviceId} {
       allow read: if isDocOwner();
       allow create: if isAuthenticated() &&
@@ -449,17 +471,16 @@ service cloud.firestore {
         request.resource.data.diff(resource.data).affectedKeys().hasOnly(['processingState', 'lastError']) &&
         areImmutableFieldsUnchanged([
           'eventId', 'ownerId', 'deviceId', 'deviceSequence', 'protocolVersion',
-          'batteryPercentage', 'gnssFixValid', 'lastLocationSequence',
-          'triggeredAt', 'receivedAt', 'emergencyId', 'createdAt'
+          'locationAvailable', 'triggeredAt', 'receivedAt', 'emergencyId', 'createdAt'
         ]) &&
         isValidClientEventTransition(resource.data.processingState, request.resource.data.processingState);
       allow delete: if false;
     }
 
     // Sessões SOS:
-    // - Criação e encerramento definitivo (CLOSED/EXPIRED/endedAt) e alertState: EXCLUSIVOS DO BACKEND.
-    // - Cliente autenticado proprietário pode apenas ler, reportar telemetria GNSS ou solicitar CLOSING
-    //   enquanto a sessão estiver ativa e não expirada.
+    // - Criação, encerramento definitivo (CLOSED/EXPIRED/endedAt/coordinateRetentionUntil) e alertState: EXCLUSIVOS DO BACKEND.
+    // - Cliente autenticado proprietário pode apenas ler, reportar estado da localização do smartphone
+    //   ou solicitar CLOSING enquanto a sessão estiver ativa e não expirada.
     match /emergencySessions/{emergencyId} {
       allow read: if isDocOwner();
       allow create: if false;
@@ -467,10 +488,10 @@ service cloud.firestore {
         isSessionCurrentlyActive() &&
         isValidEmergencySession(request.resource.data, emergencyId) &&
         areImmutableFieldsUnchanged([
-          'emergencyId', 'ownerId', 'eventId', 'deviceId',
-          'contactId', 'startedAt', 'expiresAt', 'endedAt', 'alertState'
+          'emergencyId', 'ownerId', 'eventId', 'deviceId', 'contactId',
+          'startedAt', 'expiresAt', 'endedAt', 'coordinateRetentionUntil', 'alertState'
         ]) &&
-        (isValidClientCloseRequest() || isValidClientGnssTelemetryUpdate());
+        (isValidClientCloseRequest() || isValidClientPhoneLocationTelemetryUpdate());
       allow delete: if false;
     }
 
