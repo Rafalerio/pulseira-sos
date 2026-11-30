@@ -7,9 +7,12 @@ import br.edu.pulseirasos.android.core.ble.BleSosCoordinator
 import br.edu.pulseirasos.android.core.ble.DemoMockBleSimulator
 import br.edu.pulseirasos.android.core.ble.ReferenceJsonBlePacketCodec
 import br.edu.pulseirasos.android.core.ble.SelectableBleTransport
+import br.edu.pulseirasos.android.core.location.AppForegroundStateProvider
 import br.edu.pulseirasos.android.core.location.FakePhoneLocationProvider
+import br.edu.pulseirasos.android.core.location.MutableForegroundStateProvider
 import br.edu.pulseirasos.android.core.location.SosLocationCoordinator
 import br.edu.pulseirasos.android.core.location.SosServiceController
+import br.edu.pulseirasos.android.core.location.SosSessionRecoveryManager
 import br.edu.pulseirasos.android.data.local.SosDatabase
 import br.edu.pulseirasos.android.data.repository.RoomContactRepository
 import br.edu.pulseirasos.android.data.repository.RoomDeviceRepository
@@ -32,7 +35,10 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 
-class AppContainer(context: Context) {
+class AppContainer(
+    context: Context,
+    val foregroundStateProvider: AppForegroundStateProvider = MutableForegroundStateProvider(true),
+) {
     private val appScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     val runtimeConfig: AppRuntimeConfig = AppRuntimeConfig.fromBuildConfig()
@@ -53,6 +59,7 @@ class AppContainer(context: Context) {
 
     val backendContract: EmergencyBackendContract = Stage4EmergencyBackendContract(runtimeConfig.isDemoMode)
     val sosStateMachine: SosStateMachine = SosStateMachine()
+    val serviceController: SosServiceController = AndroidSosServiceController(context)
 
     val blePacketCodec: BlePacketCodec = ReferenceJsonBlePacketCodec(
         supportedProtocolVersion = runtimeConfig.protocolVersion,
@@ -88,6 +95,7 @@ class AppContainer(context: Context) {
         historyRepository = historyRepository,
         backendContract = backendContract,
         stateMachine = sosStateMachine,
+        serviceController = serviceController,
         scope = appScope,
         isInternetAvailable = { connectivityStatusProvider.currentSnapshot().internetAvailable },
     ).also { it.start() }
@@ -101,7 +109,13 @@ class AppContainer(context: Context) {
         null
     }
 
-    val serviceController: SosServiceController = AndroidSosServiceController(context)
+    val sessionRecoveryManager: SosSessionRecoveryManager = SosSessionRecoveryManager(
+        historyRepository = historyRepository,
+        deviceRepository = deviceRepository,
+        stateMachine = sosStateMachine,
+        realLocationProvider = phoneLocationProvider,
+        foregroundStateProvider = foregroundStateProvider,
+    )
 
     val sosLocationCoordinator: SosLocationCoordinator = SosLocationCoordinator(
         stateMachine = sosStateMachine,
@@ -111,6 +125,8 @@ class AppContainer(context: Context) {
         historyRepository = historyRepository,
         backendContract = backendContract,
         serviceController = serviceController,
+        foregroundStateProvider = foregroundStateProvider,
+        recoveryManager = sessionRecoveryManager,
         scope = appScope,
     ).also { it.start() }
 }

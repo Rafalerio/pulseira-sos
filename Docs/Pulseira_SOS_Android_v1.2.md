@@ -41,7 +41,7 @@ Você é o agente de engenharia de software responsável por desenvolver o aplic
 6. O Android deve distinguir a origem da posição como `PHONE`/`SMARTPHONE`, nunca como localização da pulseira. A interface e o mapa devem informar que a localização é a do telefone associado e pode não coincidir com a posição física da pulseira.
 7. O app deve solicitar e explicar as permissões Android de localização estritamente necessárias à estratégia aprovada. Não solicitar localização antes da emergência; não coletar, persistir ou transmitir coordenadas fora de uma sessão SOS ativa.
 8. A execução durante tela apagada/segundo plano deve usar os mecanismos oficialmente suportados pelo Android, incluindo estratégia de Foreground Service do tipo `location` quando aplicável, permissões e notificação persistente. A implementação deve respeitar restrições de início de FGS, permissões em tempo de execução e versões do Android. Não prometer execução irrestrita.
-9. O BLE permanece desacoplado do modelo do módulo externo. UUIDs, pinagem, protocolo binário e comandos físicos não definidos devem permanecer configuráveis e documentados como pendência.
+9. O BLE permanece desacoplado do modelo do módulo externo. UUIDs, formato físico de mensagens e parâmetros externos não definidos devem permanecer configuráveis e documentados como pendência. Hardware e firmware não são desenvolvidos neste repositório.
 10. A falta de localização, permissão, provedor ou fix do telefone não impede o registro local do SOS nem a tentativa de notificação; a sessão deve indicar posição pendente/indisponível.
 11. A retenção das coordenadas é fixa: excluir coordenadas até **96 horas após `endedAt`**. Para expiração, `endedAt = expiresAt`. O link público de acompanhamento é revogado imediatamente no encerramento, sem aguardar a retenção.
 12. A publicação do APK é por instalação direta: APK debug para testes e APK release assinado para entrega. Publicação em Play Store ou outra loja não é requisito.
@@ -401,7 +401,7 @@ A implementação pode usar estados separados para conexão BLE, qualidade da lo
 
 ### 7.2. Sequência do acionamento
 
-1. Firmware transmite `SOS_EVENT`; o evento não contém coordenadas nem sequência de localização.
+1. Dispositivo BLE externo (ou simulador `DEMO / MOCK`) transmite `SOS_EVENT`; o evento não contém coordenadas nem sequência de localização.
 2. Aplicativo decodifica e valida a mensagem.
 3. Verifica `device_id`, versão do protocolo, sequência e `event_id`.
 4. Persiste o evento na Room/outbox.
@@ -854,7 +854,7 @@ A base legal, os papéis de controlador/operador e obrigações institucionais d
 
 O aplicativo deve manter estados distintos:
 
-1. `BUTTON_TRIGGERED`: o firmware reconheceu a pressão do botão.
+1. `BUTTON_TRIGGERED`: acionamento físico externo ao aplicativo Android (observado apenas quando resulta em evento BLE).
 2. `BLE_RECEIVED`: o Android recebeu e validou o evento.
 3. `LOCAL_PERSISTED`: o evento foi salvo na base local.
 4. `BACKEND_REGISTERED`: o backend criou a sessão.
@@ -872,8 +872,8 @@ O ACK Bluetooth confirma no máximo o nível `LOCAL_PERSISTED` (ou estado equiva
 
 | ID | Cenário | Resultado esperado |
 |---|---|---|
-| AT01 | Pressionar botão por menos de 2 s. | Nenhum SOS válido deve ser processado. |
-| AT02 | Pressionar botão por 2 s ou mais. | Um único `SOS_EVENT` deve ser gerado. |
+| AT01 | `[Validação externa do dispositivo físico — fora dos entregáveis de software]` Pressionar botão por menos de 2 s. | Nenhum SOS válido deve ser recebido ou processado pelo aplicativo Android. |
+| AT02 | `[Validação externa do dispositivo físico — fora dos entregáveis de software]` Pressionar botão por 2 s ou mais. | Um único `SOS_EVENT` válido deve ser recebido e processado pelo aplicativo Android. |
 | AT03 | Acionar pulseira conectada. | Android recebe evento e envia ACK válido. |
 | AT04 | Acionar com tela bloqueada. | Evento é processado nas condições documentadas e testadas. |
 | AT05 | Minimizar aplicativo. | Evento é processado conforme política Android e serviço BLE ativo. |
@@ -914,7 +914,7 @@ As metas são critérios experimentais, não garantias. Medir separadamente: rec
 - [ ] O app não solicita, persiste nem transmite localização do smartphone fora de uma sessão SOS ativa.
 - [ ] O app obtém, valida e publica coordenadas originadas no provedor de localização do smartphone durante a sessão ativa.
 - [ ] O app trata estados sem fix, posição antiga e desconexão BLE.
-- [ ] O app distingue falha de rede, fix localização do smartphone, Bluetooth, backend e provedor.
+- [ ] O app distingue falha de rede, localização do smartphone, Bluetooth, backend e provedor.
 - [ ] O app encerra a publicação de coordenadas e a sessão ao receber comando de encerramento.
 - [ ] A UI nunca afirma que o contato recebeu o alerta sem confirmação apropriada.
 - [ ] O modo de teste não envia alertas reais.
@@ -1072,7 +1072,7 @@ A documentação oficial deve ser consultada novamente durante a implementação
 
 ## 19. Resumo executivo para o agente
 
-Desenvolva um aplicativo Android nativo em Kotlin e Jetpack Compose para a Pulseira SOS. A pulseira usa Arduino Uno R3, botão, LED vermelho com resistor de 220 Ω e motor de vibração acionado por transistor NPN com resistor de base de 1 kΩ. O Uno R3 não possui BLE integrado; é obrigatório selecionar um módulo BLE externo com BLE Peripheral/GATT Server, Notify e Write. Não inventar pinagem, UUIDs nem formato binário.
+Desenvolva o software do aplicativo Android nativo em Kotlin e Jetpack Compose para a Pulseira SOS. O **Arduino Uno R3** (com botão, LED, resistor e motor acionado por transistor) e o módulo BLE externo compatível com BLE Peripheral/GATT Server (`Notify` e `Write`) são referências externas de integração e **não** fazem parte dos entregáveis de código deste repositório. Não inventar UUIDs, endereços Bluetooth, pinagem ou formato binário.
 
 O Android atua como BLE Central/GATT Client e recebe `SOS_EVENT`/`DEVICE_STATUS`; persiste o evento localmente antes do ACK. BLE não transporta coordenadas. A característica `GPS_LOCATION` não faz parte do contrato.
 

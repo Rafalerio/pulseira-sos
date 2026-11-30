@@ -1,5 +1,7 @@
 package br.edu.pulseirasos.android.core.ble
 
+import br.edu.pulseirasos.android.core.location.NoOpSosServiceController
+import br.edu.pulseirasos.android.core.location.SosServiceController
 import br.edu.pulseirasos.android.domain.model.AlertDeliveryState
 import br.edu.pulseirasos.android.domain.model.ConnectionState
 import br.edu.pulseirasos.android.domain.model.EmergencySession
@@ -67,6 +69,7 @@ class BleSosCoordinator(
     private val historyRepository: SosHistoryRepository,
     private val backendContract: EmergencyBackendContract,
     private val stateMachine: SosStateMachine,
+    private val serviceController: SosServiceController = NoOpSosServiceController,
     private val scope: CoroutineScope,
     private val isInternetAvailable: () -> Boolean = { true },
     private val clock: () -> Instant = { Instant.now() },
@@ -493,6 +496,24 @@ class BleSosCoordinator(
         }
         if (desiredConn == ConnectionState.CONNECTED && !stateMachine.snapshot.value.isEmergencyActive && !stateMachine.snapshot.value.isTerminal) {
             stateMachine.dispatch(SosAction.ArmMonitoring(primary.deviceId))
+        }
+
+        // Nunca mantém notificação de monitoramento BLE ativo em modo DEMO/MOCK ou UNCONFIGURED
+        val shouldRunBleService = !snap.isSimulatedDemo &&
+            snap.isContractConfigured &&
+            snap.phase in setOf(
+                BleConnectionPhase.CONNECTING,
+                BleConnectionPhase.DISCOVERING_SERVICES,
+                BleConnectionPhase.ENABLING_NOTIFICATIONS,
+                BleConnectionPhase.READY,
+            )
+        if (shouldRunBleService) {
+            serviceController.startOrUpdateBleMonitoringService(
+                deviceId = primary.deviceId,
+                isConnected = snap.phase == BleConnectionPhase.READY,
+            )
+        } else {
+            serviceController.stopBleMonitoringService()
         }
     }
 

@@ -1,6 +1,8 @@
 package br.edu.pulseirasos.android.platform
 
 import android.Manifest
+import android.app.Activity
+import android.app.Application
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -11,10 +13,15 @@ import android.location.LocationManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.Build
+import android.os.Bundle
 import androidx.core.content.ContextCompat
 import androidx.core.location.LocationManagerCompat
 import br.edu.pulseirasos.android.BuildConfig
 import br.edu.pulseirasos.android.core.ble.BleGattConfig
+import br.edu.pulseirasos.android.core.location.AppForegroundStateProvider
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 data class AppRuntimeConfig(
     val buildModeLabel: String,
@@ -214,4 +221,44 @@ object NotificationChannelsConfig {
 
         manager.createNotificationChannels(listOf(monitoring, emergency, connectionAlerts))
     }
+}
+
+/**
+ * Rastreia em tempo real se há ao menos uma Activity iniciada em primeiro plano
+ * sem mudança de configuração em andamento (`v1.2 §5.2` e restrições de FGS).
+ */
+class ActivityForegroundTracker : Application.ActivityLifecycleCallbacks, AppForegroundStateProvider {
+    private var startedActivityCount: Int = 0
+    private var isChangingConfigurations: Boolean = false
+
+    private val _isForeground = MutableStateFlow(false)
+    override val isForegroundFlow: StateFlow<Boolean> = _isForeground.asStateFlow()
+
+    override fun isAppInForeground(): Boolean = _isForeground.value
+
+    override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
+
+    override fun onActivityStarted(activity: Activity) {
+        if (!isChangingConfigurations) {
+            startedActivityCount += 1
+        }
+        isChangingConfigurations = false
+        _isForeground.value = startedActivityCount > 0
+    }
+
+    override fun onActivityResumed(activity: Activity) = Unit
+
+    override fun onActivityPaused(activity: Activity) = Unit
+
+    override fun onActivityStopped(activity: Activity) {
+        isChangingConfigurations = activity.isChangingConfigurations
+        if (!isChangingConfigurations && startedActivityCount > 0) {
+            startedActivityCount -= 1
+        }
+        _isForeground.value = startedActivityCount > 0
+    }
+
+    override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
+
+    override fun onActivityDestroyed(activity: Activity) = Unit
 }

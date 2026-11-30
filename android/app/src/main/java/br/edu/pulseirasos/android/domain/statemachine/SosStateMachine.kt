@@ -72,6 +72,19 @@ data class SosStateSnapshot(
 
 sealed interface SosAction {
     data class HydrateProcessedEventIds(val eventIds: Set<String>) : SosAction
+    data class RestoreActiveSession(
+        val emergencyId: String,
+        val eventId: String,
+        val deviceId: String?,
+        val startedAt: Instant,
+        val restoredState: SosState,
+        val phoneLocationState: PhoneLocationState,
+        val alertState: AlertDeliveryState,
+        val confirmationLevel: ConfirmationLevel,
+        val lastLocationSequence: Long?,
+        val reasonNote: String?,
+        val isSimulatedSession: Boolean,
+    ) : SosAction
     data class ArmMonitoring(val deviceId: String) : SosAction
     data object DisarmMonitoring : SosAction
     data class ReceiveSosTrigger(val event: SosEvent) : SosAction
@@ -126,6 +139,7 @@ class SosStateMachine(
             is SosAction.HydrateProcessedEventIds -> SosTransitionResult.Applied(
                 current.copy(processedEventIds = current.processedEventIds + action.eventIds),
             )
+            is SosAction.RestoreActiveSession -> handleRestoreActiveSession(current, action, now)
             is SosAction.ArmMonitoring -> handleArmMonitoring(current, action, now)
             SosAction.DisarmMonitoring -> handleDisarmMonitoring(current, now)
             is SosAction.ReceiveSosTrigger -> handleReceiveSosTrigger(current, action, now)
@@ -485,6 +499,41 @@ class SosStateMachine(
                 phoneLocationState = PhoneLocationState.INACTIVE_OUTSIDE_SOS,
                 processedEventIds = current.processedEventIds,
                 lastTransitionAt = now,
+            ),
+        )
+    }
+
+    private fun handleRestoreActiveSession(
+        current: SosStateSnapshot,
+        action: SosAction.RestoreActiveSession,
+        now: Instant,
+    ): SosTransitionResult {
+        if (current.isEmergencyActive) {
+            return SosTransitionResult.Rejected("Já existe uma sessão SOS ativa em memória", current)
+        }
+        if (action.restoredState !in SosStateSnapshot.ACTIVE_EMERGENCY_STATES) {
+            return SosTransitionResult.Rejected("Não é permitido restaurar estado não ativo (${action.restoredState})", current)
+        }
+        if (action.emergencyId.isBlank() || action.eventId.isBlank()) {
+            return SosTransitionResult.Rejected("Identificadores de sessão inválidos na restauração", current)
+        }
+        return SosTransitionResult.Applied(
+            current.copy(
+                state = action.restoredState,
+                armedDeviceId = action.deviceId ?: current.armedDeviceId,
+                activeEventId = action.eventId,
+                activeEmergencyId = action.emergencyId,
+                alertDeliveryState = action.alertState,
+                confirmationLevel = action.confirmationLevel,
+                phoneLocationState = action.phoneLocationState,
+                lastPhoneLocationSample = null, // Nunca exibir coordenadas pré-reinício como atuais
+                lastLocationSequence = action.lastLocationSequence,
+                hasValidPhoneLocation = false,
+                sessionStartedAt = action.startedAt,
+                lastTransitionAt = now,
+                lastErrorReason = action.reasonNote,
+                processedEventIds = current.processedEventIds + action.eventId,
+                isSimulatedSession = action.isSimulatedSession,
             ),
         )
     }
