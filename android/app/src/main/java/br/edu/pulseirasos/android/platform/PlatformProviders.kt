@@ -54,7 +54,7 @@ data class AppRuntimeConfig(
                 bleGattConfig = gattConfig,
                 bleContractConfigured = gattConfig.isConfigured,
                 backendConfigured = BuildConfig.BACKEND_BASE_URL != "UNCONFIGURED" &&
-                    BuildConfig.BACKEND_BASE_URL != "DEMO_MOCK_LOCAL",
+                        BuildConfig.BACKEND_BASE_URL != "DEMO_MOCK_LOCAL",
             )
         }
     }
@@ -73,7 +73,7 @@ data class PermissionSnapshot(
 
     val allBleAndNotificationPermissionsGranted: Boolean
         get() = (!bluetoothConnectRequired || bluetoothConnectGranted) &&
-            (!postNotificationsRequired || postNotificationsGranted)
+                (!postNotificationsRequired || postNotificationsGranted)
 
     val allEssentialPermissionsGranted: Boolean
         get() = allBleAndNotificationPermissionsGranted && anyLocationPermissionGranted
@@ -86,32 +86,36 @@ data class PermissionSnapshot(
  * Em conformidade com `v1.2 §6`: nenhuma coordenada é consultada aqui; esta classe apenas lê
  * o estado das permissões concedidas pelo sistema Android.
  */
-class PermissionStatusProvider(private val context: Context) {
+class PermissionStatusProvider internal constructor(
+    private val isPermissionGranted: (String) -> Boolean,
+    private val sdkIntProvider: () -> Int = { Build.VERSION.SDK_INT },
+) {
+    constructor(context: Context) : this(
+        isPermissionGranted = { permission ->
+            ContextCompat.checkSelfPermission(context, permission) ==
+                    PackageManager.PERMISSION_GRANTED
+        },
+        sdkIntProvider = { Build.VERSION.SDK_INT },
+    )
+
     fun currentSnapshot(): PermissionSnapshot {
-        val btRequired = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+        val sdkInt = sdkIntProvider()
+        val btRequired = sdkInt >= Build.VERSION_CODES.S
         val btGranted = if (btRequired) {
-            ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) ==
-                PackageManager.PERMISSION_GRANTED
+            isPermissionGranted(Manifest.permission.BLUETOOTH_CONNECT)
         } else {
             true
         }
 
-        val notifRequired = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+        val notifRequired = sdkInt >= Build.VERSION_CODES.TIRAMISU
         val notifGranted = if (notifRequired) {
-            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
-                PackageManager.PERMISSION_GRANTED
+            isPermissionGranted(Manifest.permission.POST_NOTIFICATIONS)
         } else {
             true
         }
 
-        val fineGranted = ContextCompat.checkSelfPermission(
-            context,
-            Manifest.permission.ACCESS_FINE_LOCATION,
-        ) == PackageManager.PERMISSION_GRANTED
-        val coarseGranted = ContextCompat.checkSelfPermission(
-            context,
-            Manifest.permission.ACCESS_COARSE_LOCATION,
-        ) == PackageManager.PERMISSION_GRANTED
+        val fineGranted = isPermissionGranted(Manifest.permission.ACCESS_FINE_LOCATION)
+        val coarseGranted = isPermissionGranted(Manifest.permission.ACCESS_COARSE_LOCATION)
 
         return PermissionSnapshot(
             bluetoothConnectRequired = btRequired,
@@ -124,25 +128,21 @@ class PermissionStatusProvider(private val context: Context) {
     }
 
     fun missingBleAndNotificationPermissions(): List<String> = buildList {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-            ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) !=
-            PackageManager.PERMISSION_GRANTED
+        val sdkInt = sdkIntProvider()
+        if (sdkInt >= Build.VERSION_CODES.S &&
+            !isPermissionGranted(Manifest.permission.BLUETOOTH_CONNECT)
         ) {
             add(Manifest.permission.BLUETOOTH_CONNECT)
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
-            PackageManager.PERMISSION_GRANTED
+        if (sdkInt >= Build.VERSION_CODES.TIRAMISU &&
+            !isPermissionGranted(Manifest.permission.POST_NOTIFICATIONS)
         ) {
             add(Manifest.permission.POST_NOTIFICATIONS)
         }
     }
 
     fun missingLocationPermissions(): List<String> {
-        val fineGranted = ContextCompat.checkSelfPermission(
-            context,
-            Manifest.permission.ACCESS_FINE_LOCATION,
-        ) == PackageManager.PERMISSION_GRANTED
+        val fineGranted = isPermissionGranted(Manifest.permission.ACCESS_FINE_LOCATION)
         return if (fineGranted) {
             emptyList()
         } else {
@@ -161,26 +161,53 @@ data class ConnectivitySnapshot(
     val locationServicesEnabled: Boolean = false,
 )
 
-class ConnectivityStatusProvider(private val context: Context) {
+class ConnectivityStatusProvider internal constructor(
+    private val probeBluetoothAdapterPresent: () -> Boolean,
+    private val probeBluetoothEnabled: () -> Boolean,
+    private val probeInternetAvailable: () -> Boolean,
+    private val probeLocationServicesEnabled: () -> Boolean,
+) {
+    constructor(context: Context) : this(
+        probeBluetoothAdapterPresent = {
+            context.getSystemService(BluetoothManager::class.java)?.adapter != null
+        },
+        probeBluetoothEnabled = {
+            context.getSystemService(BluetoothManager::class.java)?.adapter?.isEnabled == true
+        },
+        probeInternetAvailable = {
+            val connectivityManager = context.getSystemService(ConnectivityManager::class.java)
+            val activeNetwork = connectivityManager?.activeNetwork
+            val capabilities = activeNetwork?.let { connectivityManager.getNetworkCapabilities(it) }
+            capabilities?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+        },
+        probeLocationServicesEnabled = {
+            val locationManager = context.getSystemService(LocationManager::class.java)
+            locationManager?.let(LocationManagerCompat::isLocationEnabled) == true
+        },
+    )
+
     fun currentSnapshot(): ConnectivitySnapshot {
-        val bluetoothManager = context.getSystemService(BluetoothManager::class.java)
-        val adapter = bluetoothManager?.adapter
-
-        val connectivityManager = context.getSystemService(ConnectivityManager::class.java)
-        val activeNetwork = connectivityManager?.activeNetwork
-        val capabilities = activeNetwork?.let { connectivityManager.getNetworkCapabilities(it) }
-        val hasInternet = capabilities?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
-
-        val locationManager = context.getSystemService(LocationManager::class.java)
-        val locEnabled = locationManager?.let(LocationManagerCompat::isLocationEnabled) == true
+        val btSupported = safeBooleanProbe(probeBluetoothAdapterPresent)
+        val btEnabled = if (btSupported) safeBooleanProbe(probeBluetoothEnabled) else false
+        val hasInternet = safeBooleanProbe(probeInternetAvailable)
+        val locEnabled = safeBooleanProbe(probeLocationServicesEnabled)
 
         return ConnectivitySnapshot(
-            bluetoothSupported = adapter != null,
-            bluetoothEnabled = adapter?.isEnabled == true,
+            bluetoothSupported = btSupported,
+            bluetoothEnabled = btEnabled,
             internetAvailable = hasInternet,
             locationServicesEnabled = locEnabled,
         )
     }
+
+    private fun safeBooleanProbe(probe: () -> Boolean): Boolean =
+        try {
+            probe()
+        } catch (_: SecurityException) {
+            false
+        } catch (_: RuntimeException) {
+            false
+        }
 }
 
 object NotificationChannelsConfig {

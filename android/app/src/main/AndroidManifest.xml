@@ -1,8 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- Acesso remoto ao backend Firebase (quando integrado) -->
+    <!-- Acesso remoto ao backend Firebase e consulta segura do estado da rede -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
     <!-- Comunicação BLE GATT com dispositivo associado (sem BLUETOOTH_SCAN, pois não há varredura livre) -->
     <uses-permission
