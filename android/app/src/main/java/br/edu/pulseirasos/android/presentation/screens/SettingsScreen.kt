@@ -13,6 +13,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import br.edu.pulseirasos.android.platform.EmergencyChannelState
 import br.edu.pulseirasos.android.presentation.ui.BadgeTone
 import br.edu.pulseirasos.android.presentation.ui.InfoRow
 import br.edu.pulseirasos.android.presentation.ui.SectionCard
@@ -55,6 +56,23 @@ fun SettingsScreen(
         SectionCard(title = "Diagnóstico de Permissões, Localização e Rádios") {
             InfoRow("BLUETOOTH_CONNECT", if (uiState.permissions.bluetoothConnectGranted) "Concedida" else "Pendente")
             InfoRow("POST_NOTIFICATIONS", if (uiState.permissions.postNotificationsGranted) "Concedida" else "Pendente")
+            InfoRow("Notificações do app", if (uiState.permissions.appNotificationsEnabled) "Habilitadas" else "Bloqueadas pelo usuário")
+            InfoRow(
+                "Canal Emergência SOS",
+                when (uiState.permissions.emergencyChannelState) {
+                    EmergencyChannelState.ENABLED_HIGH -> "Ativo (Importância Alta — lvl ${uiState.permissions.emergencyChannelImportance})"
+                    EmergencyChannelState.ENABLED_DOWNGRADED -> "Importância Reduzida (lvl ${uiState.permissions.emergencyChannelImportance})"
+                    EmergencyChannelState.DISABLED_BY_USER -> "Desabilitado pelo usuário"
+                    EmergencyChannelState.NOT_CREATED -> "Não registrado"
+                },
+            )
+            uiState.permissions.notificationWarningMessage?.let { warning ->
+                Text(
+                    text = "Alerta de notificação: $warning",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
             InfoRow("ACCESS_FINE_LOCATION", if (uiState.permissions.fineLocationGranted) "Concedida" else "Pendente")
             InfoRow("ACCESS_COARSE_LOCATION", if (uiState.permissions.coarseLocationGranted) "Concedida" else "Pendente")
             InfoRow("Serviço de Localização", if (uiState.connectivity.locationServicesEnabled) "Ativo" else "Desativado")

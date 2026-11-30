@@ -13,11 +13,13 @@ import br.edu.pulseirasos.android.core.location.MutableForegroundStateProvider
 import br.edu.pulseirasos.android.core.location.SosLocationCoordinator
 import br.edu.pulseirasos.android.core.location.SosServiceController
 import br.edu.pulseirasos.android.core.location.SosSessionRecoveryManager
+import br.edu.pulseirasos.android.core.notification.SosNotificationController
 import br.edu.pulseirasos.android.data.local.SosDatabase
 import br.edu.pulseirasos.android.data.repository.RoomContactRepository
 import br.edu.pulseirasos.android.data.repository.RoomDeviceRepository
 import br.edu.pulseirasos.android.data.repository.RoomSosHistoryRepository
 import br.edu.pulseirasos.android.data.repository.Stage4EmergencyBackendContract
+import br.edu.pulseirasos.android.domain.model.PhoneLocationAvailability
 import br.edu.pulseirasos.android.domain.model.PhoneLocationProvider
 import br.edu.pulseirasos.android.domain.repository.BleLinkContract
 import br.edu.pulseirasos.android.domain.repository.ContactRepository
@@ -30,6 +32,7 @@ import br.edu.pulseirasos.android.platform.ConnectivityStatusProvider
 import br.edu.pulseirasos.android.platform.PermissionStatusProvider
 import br.edu.pulseirasos.android.platform.ble.AndroidBleGattAdapter
 import br.edu.pulseirasos.android.platform.location.AndroidPhoneLocationProvider
+import br.edu.pulseirasos.android.platform.notification.AndroidSosNotificationController
 import br.edu.pulseirasos.android.platform.service.AndroidSosServiceController
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -60,6 +63,10 @@ class AppContainer(
     val backendContract: EmergencyBackendContract = Stage4EmergencyBackendContract(runtimeConfig.isDemoMode)
     val sosStateMachine: SosStateMachine = SosStateMachine()
     val serviceController: SosServiceController = AndroidSosServiceController(context)
+    val sosNotificationController: SosNotificationController = AndroidSosNotificationController(
+        context = context,
+        permissionStatusProvider = permissionStatusProvider,
+    )
 
     val blePacketCodec: BlePacketCodec = ReferenceJsonBlePacketCodec(
         supportedProtocolVersion = runtimeConfig.protocolVersion,
@@ -104,7 +111,17 @@ class AppContainer(
 
     val phoneLocationProvider: PhoneLocationProvider = AndroidPhoneLocationProvider(context)
     val demoFakeLocationProvider: FakePhoneLocationProvider? = if (runtimeConfig.allowInteractiveBleSimulator) {
-        FakePhoneLocationProvider()
+        FakePhoneLocationProvider(
+            availabilityEvaluator = {
+                val perms = permissionStatusProvider.currentSnapshot()
+                val conn = connectivityStatusProvider.currentSnapshot()
+                when {
+                    !perms.anyLocationPermissionGranted -> PhoneLocationAvailability.PERMISSION_DENIED
+                    !conn.locationServicesEnabled -> PhoneLocationAvailability.PROVIDER_DISABLED
+                    else -> PhoneLocationAvailability.AVAILABLE
+                }
+            },
+        )
     } else {
         null
     }
@@ -115,6 +132,7 @@ class AppContainer(
         stateMachine = sosStateMachine,
         realLocationProvider = phoneLocationProvider,
         foregroundStateProvider = foregroundStateProvider,
+        demoLocationProvider = demoFakeLocationProvider,
     )
 
     val sosLocationCoordinator: SosLocationCoordinator = SosLocationCoordinator(
@@ -125,6 +143,7 @@ class AppContainer(
         historyRepository = historyRepository,
         backendContract = backendContract,
         serviceController = serviceController,
+        notificationController = sosNotificationController,
         foregroundStateProvider = foregroundStateProvider,
         recoveryManager = sessionRecoveryManager,
         scope = appScope,

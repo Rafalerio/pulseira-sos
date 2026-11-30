@@ -11,6 +11,8 @@ import br.edu.pulseirasos.android.core.ble.BleTransportSnapshot
 import br.edu.pulseirasos.android.core.ble.DemoMockBleSimulator
 import br.edu.pulseirasos.android.core.ble.ReferenceJsonBlePacketCodec
 import br.edu.pulseirasos.android.core.ble.SelectableBleTransport
+import br.edu.pulseirasos.android.core.notification.RecordingSosNotificationController
+import br.edu.pulseirasos.android.core.notification.SosNotificationMode
 import br.edu.pulseirasos.android.data.repository.Stage4EmergencyBackendContract
 import br.edu.pulseirasos.android.domain.model.AlertDeliveryState
 import br.edu.pulseirasos.android.domain.model.ConnectionState
@@ -67,9 +69,17 @@ class SosSessionRecoveryAndLifecycleTest {
         var bleServiceStops = 0
         var locServiceStarts = 0
         var locServiceStops = 0
-        var degradedNotifications = 0
-        var clearedSosNotifications = 0
         var restrictNextLocationService = false
+        val notificationController = RecordingSosNotificationController()
+
+        val degradedNotifications: Int
+            get() = notificationController.history.count {
+                it.mode == SosNotificationMode.REAL_DEGRADED_NO_LOCATION ||
+                    it.mode == SosNotificationMode.DEMO_SIMULATED_DEGRADED
+            }
+
+        val clearedSosNotifications: Int
+            get() = notificationController.clearCallsCount
 
         val serviceController = object : SosServiceController {
             override fun startOrUpdateBleMonitoringService(deviceId: String, isConnected: Boolean): ServiceStartOutcome {
@@ -93,14 +103,6 @@ class SosSessionRecoveryAndLifecycleTest {
 
             override fun stopSosLocationService() {
                 locServiceStops += 1
-            }
-
-            override fun notifyDegradedSosWithoutLocation(reason: String) {
-                degradedNotifications += 1
-            }
-
-            override fun clearSosNotifications() {
-                clearedSosNotifications += 1
             }
         }
 
@@ -229,6 +231,7 @@ class SosSessionRecoveryAndLifecycleTest {
             historyRepository = historyRepo,
             backendContract = backend,
             serviceController = serviceController,
+            notificationController = notificationController,
             foregroundStateProvider = foregroundProvider,
             recoveryManager = createRecoveryManager(),
             scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined),
@@ -336,6 +339,7 @@ class SosSessionRecoveryAndLifecycleTest {
             historyRepository = env.historyRepo,
             backendContract = env.backend,
             serviceController = env.serviceController,
+            notificationController = env.notificationController,
             foregroundStateProvider = env.foregroundProvider,
             recoveryManager = env.createRecoveryManager(),
             scope = backgroundScope,
@@ -467,6 +471,7 @@ class SosSessionRecoveryAndLifecycleTest {
             historyRepository = env.historyRepo,
             backendContract = env.backend,
             serviceController = env.serviceController,
+            notificationController = env.notificationController,
             foregroundStateProvider = env.foregroundProvider,
             recoveryManager = env.createRecoveryManager(),
             scope = backgroundScope,

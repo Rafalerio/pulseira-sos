@@ -120,9 +120,11 @@ class BleSosCoordinator(
                     isDemo = inbound.isSimulatedDemo,
                 )
             }
+
             is BleDecodeResult.SosEventDecoded -> {
                 handleDecodedSosEvent(decoded.payload, inbound.receivedAt, inbound.isSimulatedDemo)
             }
+
             is BleDecodeResult.DeviceStatusDecoded -> {
                 handleDecodedDeviceStatus(decoded.payload, inbound.receivedAt, inbound.isSimulatedDemo)
             }
@@ -150,7 +152,7 @@ class BleSosCoordinator(
         val primaryDevice = deviceRepository.observePrimaryDevice().first()
         val persistedExisting = historyRepository.getEventById(payload.eventId)
         val alreadyPersisted = persistedExisting != null ||
-            payload.eventId in stateMachine.snapshot.value.processedEventIds
+                payload.eventId in stateMachine.snapshot.value.processedEventIds
 
         val persistedMaxSeq = historyRepository.getLastDeviceSequence(payload.deviceId)
         val inMemorySeq = lastAcceptedSequenceByDevice[payload.deviceId]
@@ -404,7 +406,7 @@ class BleSosCoordinator(
         reason: String,
     ) {
         val localEmergencyId = "local-session-${savedEvent.eventId}"
-        stateMachine.dispatch(SosAction.MarkRetryPending(reason))
+        stateMachine.dispatch(SosAction.MarkRetryPending(reason = reason, emergencyId = localEmergencyId))
         historyRepository.saveEvent(
             savedEvent.copy(
                 emergencyId = localEmergencyId,
@@ -461,6 +463,7 @@ class BleSosCoordinator(
                     isDemo = isSimulatedDemo,
                 )
             }
+
             is DeviceStatusValidationOutcome.ValidStatus -> {
                 if (primaryDevice != null) {
                     deviceRepository.saveDevice(
@@ -500,13 +503,13 @@ class BleSosCoordinator(
 
         // Nunca mantém notificação de monitoramento BLE ativo em modo DEMO/MOCK ou UNCONFIGURED
         val shouldRunBleService = !snap.isSimulatedDemo &&
-            snap.isContractConfigured &&
-            snap.phase in setOf(
-                BleConnectionPhase.CONNECTING,
-                BleConnectionPhase.DISCOVERING_SERVICES,
-                BleConnectionPhase.ENABLING_NOTIFICATIONS,
-                BleConnectionPhase.READY,
-            )
+                snap.isContractConfigured &&
+                snap.phase in setOf(
+            BleConnectionPhase.CONNECTING,
+            BleConnectionPhase.DISCOVERING_SERVICES,
+            BleConnectionPhase.ENABLING_NOTIFICATIONS,
+            BleConnectionPhase.READY,
+        )
         if (shouldRunBleService) {
             serviceController.startOrUpdateBleMonitoringService(
                 deviceId = primary.deviceId,

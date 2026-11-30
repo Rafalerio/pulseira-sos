@@ -89,58 +89,95 @@ Com o aplicativo aberto na variante **`demo`**:
 
 ## 6. Roteiro de Teste — Simulação de Localização do Smartphone
 
-> **Importante:** O app **só** coleta localização quando existe uma sessão SOS ativa. Antes de iniciar um SOS, nenhuma localização é exibida ou solicitada.
+> **Regra inegociável:** O aplicativo **nunca** consulta, captura, persiste ou transmite localização antes de um evento SOS válido recebido e aceito com sessão SOS iniciada (nem na abertura do app, nem ao conceder permissões, nem durante `DEVICE_STATUS`, nem no monitoramento BLE). A localização para imediatamente ao encerrar ou expirar a sessão.
 
-### Opção A — Usando os botões `DEMO / MOCK` dentro do app (mais rápida)
+### Opção A — Usando os botões `DEMO / MOCK` dentro do app (variante `demo`)
 1. Na aba **SOS** (ícone de alerta na barra inferior), se não houver emergência ativa, toque em **Acionar SOS via Simulador BLE (DEMO / MOCK)**.
-2. Observe o cartão **Estado da Sessão SOS** em andamento (`WAITING_LOCATION` ou `RETRY_PENDING`).
+2. Observe o cartão **Estado da Sessão SOS** em andamento (`WAITING_LOCATION` ou `RETRY_PENDING`) e o campo **Notificação SOS** mostrando **`DEMO / MOCK (notificação local visível na barra)`**.
 3. Toque em **Emitir posição simulada do Smartphone (DEMO / MOCK)**.
 4. Confira no cartão **Localização do Smartphone Associado**:
    - O selo mostra explicitamente **`DEMO / MOCK (SIMULADA)`** (nunca apresentada como posição real).
    - A origem informa **`SMARTPHONE ANDROID (PHONE — pode divergir da pulseira)`**.
    - Aparecem a precisão (`± 9,5 m`), os horários de captura e recebimento e a contagem de amostras aceitas.
+   - Neste fluxo **não** há leitura do GPS real e **não** é iniciado `SosLocationForegroundService`.
 5. Para finalizar, toque no botão vermelho **Encerrar sessão SOS e parar localização** e confirme no diálogo.
-6. Confira que a captura volta imediatamente para **`INACTIVE`** e na aba **Histórico** o campo **Link público** mostra **`Revogado / Inativo`** e aparece a validade **Retenção coordenadas até** (`endedAt + 96h`).
+6. Confira que a captura volta imediatamente para **`INACTIVE`**, a notificação `DEMO / MOCK` desaparece na hora da barra superior e, na aba **Histórico**, o campo **Link público** mostra **`Revogado / Inativo`** com **Retenção coordenadas até** (`endedAt + 96h`).
 
-### Opção B — Simulando GPS no Emulador (variante `debug`)
-1. Se quiser testar o **provedor real do Android** (`FusedLocationProviderClient` / `LocationManager`) sem marcação `isMock`:
-   - Altere a variante para **`debug`** no Android Studio e rode no emulador.
+### Opção B — Provedor de localização Android real no Emulador (variante `debug`)
+1. Se quiser validar o **provedor Android real** (`FusedLocationProviderClient` / `LocationManager`) em build de desenvolvimento:
+   - Selecione a variante **`debug`** no Android Studio e rode no emulador.
    - No **Onboarding**, autorize Bluetooth, Notificações e Localização.
-   - Na aba **SOS**, toque em **Acionar SOS via Simulador BLE (DEMO / MOCK)** (disponível em builds de desenvolvimento).
-   - Na barra lateral flutuante do Emulador, clique nos três pontinhos **`...`** (**Extended Controls**) → **Location**, selecione um ponto no mapa de exemplo e clique em **Set Location** (ou reproduza uma rota).
-   - Observe que, na sessão operacional, coordenadas simuladas injetadas como *mock* pelo sistema seriam rejeitadas, enquanto coordenadas fornecidas como provedor do emulador são validadas com o selo **`POSIÇÃO REAL VÁLIDA`** (exibindo `Amostras aceitas / fila offline` gravadas na outbox local).
+   - Garanta que o dispositivo cadastrado tenha `isSimulatedDemo = false` ou acione o fluxo operacional quando o módulo BLE físico estiver disponível; caso utilize o botão de simulação na aba **SOS**, o app alterna automaticamente para sessão marcada como `DEMO / MOCK` para não misturar dados simulados com dados reais.
+   - Na barra lateral flutuante do Emulador, em **`...` (Extended Controls) → Location**, selecione um ponto no mapa e clique em **Set Location** (coordenadas reais do provedor do emulador sem marcação `isMock` são validadas em sessões operacionais, enquanto amostras marcadas como *mock* pelo sistema são rejeitadas fora do modo DEMO).
 
 ---
 
-## 7. Roteiro de Teste — Permissões e Notificações
+## Quadro Comparativo — Os 4 Tipos de Notificação do Pulseira SOS
 
-1. Ao abrir o aplicativo pela primeira vez na tela **Onboarding**:
-   - Toque em **Conceder Bluetooth e Notificações** e aceite as permissões na janela do Android.
-   - Leia a explicação da **Etapa 2 — Permissão de Localização para Emergências SOS** e toque em **Autorizar permissão para uso futuro em SOS**, escolhendo **"Durante o uso do app"** e **"Precisa"**.
-2. **Testando falta de permissão durante SOS:**
-   - Acesse os ajustes do Android (**Configurações → Apps → Pulseira SOS → Permissões → Localização**) e selecione **Não permitir**.
-   - Volte ao aplicativo e acione um SOS simulado (ou abra a aba **SOS** e clique em **Atualizar estado de permissões e provedor**).
-   - **Resultado esperado:** o aplicativo **não trava**, mantém a sessão SOS ativa em **`MODO DEGRADADO — Sem localização válida atual`** e informa permissão negada/pendente sem impedir o registro do evento no Room.
+| Notificação | Quando aparece | Serviço / Canal | O que informa na barra e na tela bloqueada | Quando some |
+| :--- | :--- | :--- | :--- | :--- |
+| **1. Notificação `DEMO / MOCK`** | Somente após evento SOS simulado válido na UI/simulador. | Notificação local (`NotificationManager`), **sem** Foreground Service `location`, canal **`Emergência SOS Ativa`** (`pulseira_sos_emergency`). | Título **`DEMO / MOCK — Emergência SOS Simulada`** deixando explícito que é simulação local sem alerta real nem localização real; na tela bloqueada usa versão pública sanitizada sem coordenadas nem telefone. | Imediatamente ao encerrar ou expirar a sessão simulada. |
+| **2. Notificação persistente de Localização Real** | Somente após evento SOS BLE real válido com sessão iniciada e serviço ativo. | Foreground Service **`SosLocationForegroundService`** (`foregroundServiceType="location"`), canal **`Emergência SOS Ativa`**. | Título **`Emergência SOS Ativa`** refletindo o estado efetivo da captura do smartphone; sem latitude/longitude/tokens na tela bloqueada (`VISIBILITY_PRIVATE`). | Imediatamente ao encerrar ou expirar a sessão, ou se o sistema destruir/restringir o serviço. |
+| **3. Notificação de SOS Degradado** | Quando uma sessão SOS ativa está sem localização (permissão negada, GPS desligado ou FGS restrito em segundo plano). | Notificação local no canal **`Emergência SOS Ativa`** (identificada como `DEMO / MOCK` quando simulada). | **`Emergência SOS Ativa — Localização Indisponível`** (ou versão `DEMO / MOCK`), pedindo para abrir o app — **nunca** afirma que há coordenadas sendo compartilhadas. | Quando a captura é retomada com sucesso ou quando a sessão encerra/expira. |
+| **4. Notificação de Monitoramento BLE** | Somente quando há ligação BLE **física** configurada e ativa com a pulseira real. | Foreground Service **`BleMonitorForegroundService`** (`foregroundServiceType="connectedDevice"`), canal **`Monitoramento da Pulseira`** (`pulseira_sos_monitoring`). | **`Pulseira SOS — Monitoramento BLE`**; **nunca** aparece em modo `DEMO / MOCK` nem com contrato BLE `UNCONFIGURED`. | Ao desconectar ou encerrar o monitoramento físico. |
+
+---
+
+## 7. Roteiro de Teste — Permissões, Canais de Notificação e Modo Degradado
+
+1. **Concessão inicial no Onboarding e leitura de canais:**
+   - Ao abrir o aplicativo pela primeira vez, no cartão **Etapa 1 — Permissões de Bluetooth e Notificações**, confirme que aparecem separadamente:
+     - `Bluetooth (BLUETOOTH_CONNECT)`
+     - `Notificações (POST_NOTIFICATIONS)`
+     - `Notificações do app` (`Habilitadas` / `Bloqueadas pelo usuário`)
+     - `Canal 'Emergência SOS Ativa'` (`Ativo (Importância Alta)`, `Importância Reduzida`, `Desabilitado pelo usuário` ou `Não registrado`)
+   - Toque em **Conceder Bluetooth e Notificações** e aceite as permissões no Android.
+   - Em **Etapa 2 — Permissão de Localização para Emergências SOS**, leia o aviso (nenhuma coordenada é consultada antes de um SOS) e toque em **Autorizar permissão para uso futuro em SOS**, escolhendo **"Durante o uso do app"** e **"Precisa"**.
+2. **Testando falta de permissão de localização durante SOS:**
+   - Acesse **Configurações → Apps → Pulseira SOS → Permissões → Localização** e selecione **Não permitir**.
+   - Volte à aba **SOS** e toque em **Acionar SOS via Simulador BLE (DEMO / MOCK)** (ou, com sessão já aberta, toque em **Atualizar estado de permissões e provedor**).
+   - **Resultado esperado:** o app não fecha nem trava, mantém a sessão SOS ativa em **`DEGRADED`** (**`MODO DEGRADADO — Sem localização válida atual`**), não lê coordenadas e altera a notificação para **`DEMO / MOCK — SOS Simulado (Localização Indisponível)`**.
 3. **Testando GPS desligado durante SOS:**
-   - Com a permissão concedida, baixe a barra de notificações do Android e desligue o botão **Local / GPS** do telefone.
-   - Acione um SOS na aba **SOS**: o app deve permanecer com a emergência registrada, sinalizar **`PROVIDER_DISABLED`** (`MODO DEGRADADO`) e não mostrar notificação enganosa dizendo que está compartilhando coordenadas.
+   - Conceda novamente a permissão de localização, baixe a barra do Android e desligue o botão **Local / GPS**.
+   - Na aba **SOS**, acione um SOS simulado ou toque em **Atualizar estado de permissões e provedor**.
+   - **Resultado esperado:** o app preserva a emergência registrada, sinaliza **`PROVIDER_DISABLED` (`DEGRADED`)** e exibe a notificação de localização indisponível sem afirmar compartilhamento de posição.
+4. **Testando bloqueio de notificações do app ou do canal `Emergência SOS Ativa`:**
+   - Reative o GPS e acesse **Configurações → Apps → Pulseira SOS → Notificações**:
+     - Primeiro teste desabilitando apenas a chave do canal **`Emergência SOS Ativa`** (`pulseira_sos_emergency`), mantendo `POST_NOTIFICATIONS` concedida;
+     - Depois volte ao aplicativo (abas **Onboarding**, **Painel Principal**, **SOS** ou **Ajustes** e toque em **Atualizar diagnóstico** / **Atualizar estado de permissões e provedor**).
+   - **Resultado esperado:**
+     - O aplicativo **detecta o canal desabilitado** (`Desabilitado pelo usuário`), mesmo com a permissão geral concedida, e exibe o alerta explícito na interface sem recriar canais com IDs alternativos para burlar sua preferência;
+     - Se você acionar um SOS nesse estado, o app **não trava**, mantém a sessão SOS registrada e exibe **`Suprimida por permissão/canal bloqueado`** no cartão **Estado da Sessão SOS**.
+     - Reative o canal **`Emergência SOS Ativa`** antes de prosseguir para o Roteiro 8.
 
 ---
 
-## 8. Roteiro de Teste — Tela Bloqueada e Segundo Plano
+## 8. Roteiro de Teste — Notificações na Barra, Tela Bloqueada e Segundo Plano
 
-1. **Cenário 1 — SOS iniciado com o app aberto e depois tela bloqueada:**
-   - Com as permissões de Notificação e Localização concedidas e o GPS do aparelho ligado, inicie uma sessão SOS ativa na aba **SOS**.
-   - Na aba **SOS**, observe a notificação persistente na barra superior (**Emergência SOS Ativa**).
-   - Bloqueie a tela do emulador ou celular (botão **Power**).
-   - Olhe a notificação na tela de bloqueio: verifique que ela tem visibilidade privada e **nunca exibe latitude, longitude ou número de telefone**.
-   - Desbloqueie a tela, entre na aba **SOS** e encerre a sessão: confirme que a notificação persistente desaparece imediatamente.
-2. **Cenário 2 — Evento recebido com o aplicativo minimizado (segundo plano):**
-   - Minimize o aplicativo tocando no botão **Home** do Android (sem usar *Forçar parada*).
-   - Enquanto não houver aprovação da estratégia definitiva de localização em segundo plano (`ACCESS_BACKGROUND_LOCATION` vs. alternativa documentada), caso o Android 12–15 bloqueie o início automático do serviço `location` vindo de segundo plano, o aplicativo:
-     - preserva a sessão SOS ativa em estado **`DEGRADED`**;
-     - exibe uma notificação privada de alta prioridade informando **"Emergência SOS ativa — localização indisponível / Abra o aplicativo para iniciar ou retomar a localização do smartphone"**;
-     - ao tocar na notificação e trazer o app de volta ao primeiro plano, retoma automaticamente a validação e a captura da posição do smartphone.
+> **Importante — Escopo do que está sendo validado no Emulador (`DEMO / MOCK`):**
+> A variante **`demo`** comprova no emulador a exibição, privacidade na tela bloqueada e remoção imediata da notificação **`DEMO / MOCK`** sem ler GPS real. Ela **NÃO comprova** execução real de `SosLocationForegroundService` (`location`), monitoramento BLE físico (`BleMonitorForegroundService`) nem disparo real por rádio BLE em segundo plano — esses pontos exigem build operacional com contrato BLE físico configurado e hardware/aparelho físico compatíveis.
+
+### 8A. Roteiro executável no Emulador (variante `demo` — fluxo `DEMO / MOCK`)
+1. Antes de iniciar qualquer emergência, baixe a barra de notificações do emulador e confirme que **não existe nenhuma notificação de emergência ou localização do Pulseira SOS**.
+2. Na aba **Pulseira**, envie **`DEVICE_STATUS`** pelo simulador e confirme novamente que **nenhuma notificação de emergência foi criada**.
+3. Na aba **SOS**, garanta que as notificações e o canal **`Emergência SOS Ativa`** estejam habilitados e toque em **Acionar SOS via Simulador BLE (DEMO / MOCK)**.
+4. Baixe a barra de notificações do emulador e confirme a notificação **`DEMO / MOCK — Emergência SOS Simulada`** (sem menção de compartilhamento real ou FGS).
+5. Bloqueie a tela do emulador (botão **Power**): confirme que na tela bloqueada aparece a versão sanitizada (`VISIBILITY_PRIVATE` / versão pública **`DEMO / MOCK — Simulação SOS em andamento`**), **sem jamais expor latitude, longitude, tokens ou telefone**.
+6. Desbloqueie a tela, toque em **Encerrar sessão SOS e parar localização** → **Encerrar sessão** e baixe a barra novamente: confirme que a notificação **`DEMO / MOCK`** sumiu imediatamente.
+
+### 8B. Ciclo real do serviço `location` e restrições de segundo plano (o que depende de aparelho/hardware físico)
+- Quando houver hardware BLE configurado (contrato `BLE GATT` diferente de `UNCONFIGURED`) e evento SOS físico válido em sessão operacional (`!isSimulatedDemo`):
+  - Em primeiro plano ou quando permitido pelo Android, `SosLocationForegroundService` (`foregroundServiceType="location"`) inicia e mantém a notificação **`Emergência SOS Ativa`**.
+  - Em Android 12–15+, sem `ACCESS_BACKGROUND_LOCATION` aprovada pelo proprietário, se um evento SOS BLE físico chegar com o aplicativo minimizado e o sistema lançar `ForegroundServiceStartNotAllowedException` (ou se o sistema destruir o serviço), o app **não coleta localização sem serviço ativo**: preserva a sessão em **`DEGRADED`**, exibe a notificação privada **`Emergência SOS Ativa — Localização Indisponível`** convidando a abrir o app e retoma a captura automaticamente ao retornar para o primeiro plano.
+
+| Capacidade | Validado no Emulador (variante `demo` / testes automatizados) | Depende de Aparelho Físico e/ou Hardware BLE |
+| :--- | :--- | :--- |
+| Rejeição de localização antes de SOS e após encerramento | Sim (UI `demo` + suíte unitária com 12 cenários) | Apenas validação final integrada com pulseira real |
+| Notificação `DEMO / MOCK`, tela bloqueada privada e remoção no encerramento | Sim (UI `demo` + testes instrumentados `androidTest`) | Não requer hardware físico |
+| Detecção de bloqueio de `POST_NOTIFICATIONS` e do canal `Emergência SOS Ativa` | Sim (UI + Ajustes Android + unitário + instrumentado) | Não requer hardware físico |
+| Estado degradado sem localização (`PERMISSION_DENIED` / `PROVIDER_DISABLED` / falha de FGS) | Sim (permissão/GPS no emulador + simulação FGS em testes unitários) | Teste real de restrição OEM de segundo plano |
+| FGS `connectedDevice` contínuo e disparo BLE físico real com rádio desligado/tela apagada | Não (contrato físico está `UNCONFIGURED`; rádio BLE real indisponível em `DEMO`) | **Sim** — requer módulo BLE externo com UUIDs + smartphone físico |
+| Captura contínua de GPS/Rede via FGS `location` em deslocamento real | Parcial via `debug` / Extended Controls | **Sim** — acurácia e restrições reais dependem de smartphone físico |
 
 ---
 

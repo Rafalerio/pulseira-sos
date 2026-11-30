@@ -221,6 +221,8 @@ fun SosRootApp(container: AppContainer) {
                                 stateMachine = container.sosStateMachine,
                                 bleLinkContract = container.bleLinkContract,
                                 locationCoordinator = container.sosLocationCoordinator,
+                                notificationController = container.sosNotificationController,
+                                selectableTransport = container.bleTransport,
                                 simulator = container.demoMockBleSimulator,
                                 demoLocationProvider = container.demoFakeLocationProvider,
                                 deviceRepository = container.deviceRepository,

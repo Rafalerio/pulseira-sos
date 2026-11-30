@@ -14,6 +14,7 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.Bundle
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.core.location.LocationManagerCompat
 import br.edu.pulseirasos.android.BuildConfig
@@ -60,35 +61,89 @@ data class AppRuntimeConfig(
     }
 }
 
+enum class EmergencyChannelState {
+    ENABLED_HIGH,
+    ENABLED_DOWNGRADED,
+    DISABLED_BY_USER,
+    NOT_CREATED,
+}
+
+data class EmergencyChannelProbeResult(
+    val exists: Boolean,
+    val importance: Int,
+    val groupBlocked: Boolean = false,
+)
+
 data class PermissionSnapshot(
     val bluetoothConnectRequired: Boolean,
     val bluetoothConnectGranted: Boolean,
     val postNotificationsRequired: Boolean,
     val postNotificationsGranted: Boolean,
+    val appNotificationsEnabled: Boolean = postNotificationsGranted,
+    val emergencyChannelState: EmergencyChannelState = EmergencyChannelState.ENABLED_HIGH,
+    val emergencyChannelImportance: Int = NotificationManager.IMPORTANCE_HIGH,
     val fineLocationGranted: Boolean = false,
     val coarseLocationGranted: Boolean = false,
 ) {
     val anyLocationPermissionGranted: Boolean
         get() = fineLocationGranted || coarseLocationGranted
 
+    val isEmergencyChannelEnabled: Boolean
+        get() = emergencyChannelState == EmergencyChannelState.ENABLED_HIGH ||
+                emergencyChannelState == EmergencyChannelState.ENABLED_DOWNGRADED
+
+    val canPostEmergencyNotifications: Boolean
+        get() = (!postNotificationsRequired || postNotificationsGranted) &&
+                appNotificationsEnabled &&
+                isEmergencyChannelEnabled
+
+    val notificationWarningMessage: String?
+        get() = when {
+            postNotificationsRequired && !postNotificationsGranted ->
+                "Permissão POST_NOTIFICATIONS negada/pendente: notificações SOS não poderão ser exibidas."
+
+            !appNotificationsEnabled ->
+                "Notificações do aplicativo bloqueadas pelo usuário nas configurações do Android."
+
+            emergencyChannelState == EmergencyChannelState.DISABLED_BY_USER ->
+                "Canal 'Emergência SOS Ativa' desabilitado pelo usuário nas configurações do Android: notificações na barra e tela bloqueada não serão exibidas."
+
+            emergencyChannelState == EmergencyChannelState.NOT_CREATED ->
+                "Canal 'Emergência SOS Ativa' ainda não registrado no sistema."
+
+            emergencyChannelState == EmergencyChannelState.ENABLED_DOWNGRADED ->
+                "Importância do canal 'Emergência SOS Ativa' reduzida pelo usuário; a notificação pode ficar silenciosa ou minimizada."
+
+            else -> null
+        }
+
     val allBleAndNotificationPermissionsGranted: Boolean
         get() = (!bluetoothConnectRequired || bluetoothConnectGranted) &&
-                (!postNotificationsRequired || postNotificationsGranted)
+                canPostEmergencyNotifications
 
     val allEssentialPermissionsGranted: Boolean
         get() = allBleAndNotificationPermissionsGranted && anyLocationPermissionGranted
 }
 
 /**
- * Avalia permissões de Bluetooth (`BLUETOOTH_CONNECT`), Notificações (`POST_NOTIFICATIONS`) e
- * Localização do smartphone (`ACCESS_FINE_LOCATION` / `ACCESS_COARSE_LOCATION`).
+ * Avalia permissões de Bluetooth (`BLUETOOTH_CONNECT`), Notificações (`POST_NOTIFICATIONS`),
+ * estado geral/canal de notificações de emergência e Localização do smartphone.
  *
  * Em conformidade com `v1.2 §6`: nenhuma coordenada é consultada aqui; esta classe apenas lê
- * o estado das permissões concedidas pelo sistema Android.
+ * o estado das permissões e preferências de canal concedidas pelo sistema Android, sem
+ * recriar canais com novos IDs para contornar bloqueios do usuário.
  */
 class PermissionStatusProvider internal constructor(
     private val isPermissionGranted: (String) -> Boolean,
     private val sdkIntProvider: () -> Int = { Build.VERSION.SDK_INT },
+    private val areAppNotificationsEnabled: () -> Boolean = { true },
+    private val probeEmergencyChannel: () -> EmergencyChannelProbeResult = {
+        EmergencyChannelProbeResult(
+            exists = true,
+            importance = NotificationManager.IMPORTANCE_HIGH,
+            groupBlocked = false,
+        )
+    },
 ) {
     constructor(context: Context) : this(
         isPermissionGranted = { permission ->
@@ -96,6 +151,55 @@ class PermissionStatusProvider internal constructor(
                     PackageManager.PERMISSION_GRANTED
         },
         sdkIntProvider = { Build.VERSION.SDK_INT },
+        areAppNotificationsEnabled = {
+            try {
+                NotificationManagerCompat.from(context).areNotificationsEnabled()
+            } catch (_: SecurityException) {
+                false
+            } catch (_: RuntimeException) {
+                false
+            }
+        },
+        probeEmergencyChannel = {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+                EmergencyChannelProbeResult(
+                    exists = true,
+                    importance = NotificationManager.IMPORTANCE_HIGH,
+                    groupBlocked = false,
+                )
+            } else {
+                try {
+                    val manager = context.getSystemService(NotificationManager::class.java)
+                    val channel = manager?.getNotificationChannel(NotificationChannelsConfig.CHANNEL_EMERGENCY)
+                    if (channel == null) {
+                        EmergencyChannelProbeResult(
+                            exists = false,
+                            importance = NotificationManager.IMPORTANCE_NONE,
+                            groupBlocked = false,
+                        )
+                    } else {
+                        val groupBlocked = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                            channel.group?.let { groupId ->
+                                manager.getNotificationChannelGroup(groupId)?.isBlocked == true
+                            } == true
+                        } else {
+                            false
+                        }
+                        EmergencyChannelProbeResult(
+                            exists = true,
+                            importance = channel.importance,
+                            groupBlocked = groupBlocked,
+                        )
+                    }
+                } catch (_: RuntimeException) {
+                    EmergencyChannelProbeResult(
+                        exists = false,
+                        importance = NotificationManager.IMPORTANCE_NONE,
+                        groupBlocked = false,
+                    )
+                }
+            }
+        },
     )
 
     fun currentSnapshot(): PermissionSnapshot {
@@ -114,6 +218,34 @@ class PermissionStatusProvider internal constructor(
             true
         }
 
+        val appNotifsEnabled = try {
+            areAppNotificationsEnabled()
+        } catch (_: RuntimeException) {
+            false
+        }
+
+        val channelProbe = try {
+            probeEmergencyChannel()
+        } catch (_: RuntimeException) {
+            EmergencyChannelProbeResult(
+                exists = false,
+                importance = NotificationManager.IMPORTANCE_NONE,
+                groupBlocked = false,
+            )
+        }
+
+        val channelState = when {
+            sdkInt < Build.VERSION_CODES.O -> EmergencyChannelState.ENABLED_HIGH
+            !channelProbe.exists -> EmergencyChannelState.NOT_CREATED
+            channelProbe.groupBlocked || channelProbe.importance == NotificationManager.IMPORTANCE_NONE ->
+                EmergencyChannelState.DISABLED_BY_USER
+
+            channelProbe.importance < NotificationManager.IMPORTANCE_HIGH ->
+                EmergencyChannelState.ENABLED_DOWNGRADED
+
+            else -> EmergencyChannelState.ENABLED_HIGH
+        }
+
         val fineGranted = isPermissionGranted(Manifest.permission.ACCESS_FINE_LOCATION)
         val coarseGranted = isPermissionGranted(Manifest.permission.ACCESS_COARSE_LOCATION)
 
@@ -122,6 +254,9 @@ class PermissionStatusProvider internal constructor(
             bluetoothConnectGranted = btGranted,
             postNotificationsRequired = notifRequired,
             postNotificationsGranted = notifGranted,
+            appNotificationsEnabled = appNotifsEnabled,
+            emergencyChannelState = channelState,
+            emergencyChannelImportance = channelProbe.importance,
             fineLocationGranted = fineGranted,
             coarseLocationGranted = coarseGranted,
         )

@@ -1,5 +1,8 @@
 package br.edu.pulseirasos.android.core.location
 
+import br.edu.pulseirasos.android.core.notification.NoOpSosNotificationController
+import br.edu.pulseirasos.android.core.notification.SosNotificationController
+import br.edu.pulseirasos.android.core.notification.SosNotificationMode
 import br.edu.pulseirasos.android.domain.model.LocationCaptureState
 import br.edu.pulseirasos.android.domain.model.LocationOrigin
 import br.edu.pulseirasos.android.domain.model.LocationRequestConfig
@@ -13,6 +16,7 @@ import br.edu.pulseirasos.android.domain.model.PhoneLocationAvailability
 import br.edu.pulseirasos.android.domain.model.PhoneLocationProvider
 import br.edu.pulseirasos.android.domain.model.PhoneLocationSample
 import br.edu.pulseirasos.android.domain.model.PhoneLocationState
+import br.edu.pulseirasos.android.domain.model.SosState
 import br.edu.pulseirasos.android.domain.repository.DeviceRepository
 import br.edu.pulseirasos.android.domain.repository.EmergencyBackendContract
 import br.edu.pulseirasos.android.domain.repository.SosHistoryRepository
@@ -40,15 +44,13 @@ sealed interface ServiceStartOutcome {
 }
 
 /**
- * Controlador desacoplado para o ciclo de vida dos Foreground Services Android (`v1.2 §5.1–5.3`).
+ * Controlador desacoplado exclusivo para o ciclo de vida dos Foreground Services Android (`v1.2 §5.1–5.3`).
  */
 interface SosServiceController {
     fun startOrUpdateBleMonitoringService(deviceId: String, isConnected: Boolean): ServiceStartOutcome
     fun stopBleMonitoringService()
     fun startOrUpdateSosLocationService(emergencyId: String, statusText: String): ServiceStartOutcome
     fun stopSosLocationService()
-    fun notifyDegradedSosWithoutLocation(reason: String)
-    fun clearSosNotifications()
 }
 
 object NoOpSosServiceController : SosServiceController {
@@ -60,8 +62,6 @@ object NoOpSosServiceController : SosServiceController {
         ServiceStartOutcome.Started
 
     override fun stopSosLocationService() = Unit
-    override fun notifyDegradedSosWithoutLocation(reason: String) = Unit
-    override fun clearSosNotifications() = Unit
 }
 
 data class SosLocationCaptureSnapshot(
@@ -79,13 +79,13 @@ data class SosLocationCaptureSnapshot(
  * (`Docs/Pulseira_SOS_Android_v1.2.md` §7.2, §8, §12.2 e §13).
  *
  * GARANTIAS OBRIGATÓRIAS:
- * 1. NUNCA observa ou consulta `PhoneLocationProvider` antes de uma sessão SOS ativa.
- * 2. Recupera/reconcilia sessões do Room ao iniciar sem reativar sessões encerradas ou expiradas.
- * 3. Se o Android restringir início de Foreground Service `location` em segundo plano, NÃO coleta
- *    coordenadas sem serviço válido: preserva a sessão em `DEGRADED`, emite notificação de SOS
- *    sem localização e retoma a captura automaticamente assim que o app voltar ao primeiro plano.
- * 4. Cancela imediatamente a coleta, o Watchdog e o FGS `location` ao encerrar/expirar, aplicando
- *    retenção fixa `endedAt + 96h` (`endedAt = expiresAt` em expiração) e revogando `trackingUrl`.
+ * 1. NUNCA consulta, observa ou inicia serviço de localização antes de uma sessão SOS ativa.
+ * 2. Sessões `DEMO / MOCK` nunca iniciam `SosLocationForegroundService` e nunca consultam
+ *    o provedor real; notificam apenas via `SosNotificationController` com identificação `DEMO / MOCK`.
+ * 3. Recupera/reconcilia sessões do Room ao iniciar sem reativar sessões encerradas ou expiradas.
+ * 4. Se o Android restringir ou destruir o Foreground Service `location`, NÃO mantém captura falsa:
+ *    entra em `DEGRADED`, notifica localização indisponível e retoma apenas em condições válidas.
+ * 5. Cancela imediatamente coleta, Watchdog, serviço e todas as notificações SOS ao encerrar ou expirar.
  */
 class SosLocationCoordinator(
     private val stateMachine: SosStateMachine,
@@ -95,17 +95,14 @@ class SosLocationCoordinator(
     private val historyRepository: SosHistoryRepository,
     private val backendContract: EmergencyBackendContract,
     private val serviceController: SosServiceController = NoOpSosServiceController,
+    private val notificationController: SosNotificationController = NoOpSosNotificationController,
     private val foregroundStateProvider: AppForegroundStateProvider = MutableForegroundStateProvider(true),
     private val recoveryManager: SosSessionRecoveryManager? = null,
     private val scope: CoroutineScope,
     private val requestConfig: LocationRequestConfig = LocationRequestConfig(),
     private val clock: () -> Instant = { Instant.now() },
 ) {
-    private val _captureSnapshot = MutableStateFlow(
-        SosLocationCaptureSnapshot(
-            providerAvailability = realLocationProvider.currentAvailability(),
-        ),
-    )
+    private val _captureSnapshot = MutableStateFlow(SosLocationCaptureSnapshot())
     val captureSnapshot: StateFlow<SosLocationCaptureSnapshot> = _captureSnapshot.asStateFlow()
 
     private val closedEventIds = ConcurrentHashMap.newKeySet<String>()
@@ -124,10 +121,19 @@ class SosLocationCoordinator(
                 val recoveryResult = recoveryManager.recoverAndReconcile()
                 val restoredSnap = stateMachine.snapshot.value
                 if (recoveryResult.restoredEmergencyId != null && restoredSnap.activeEventId != null) {
-                    val isDegradedOrBg = restoredSnap.state == br.edu.pulseirasos.android.domain.model.SosState.DEGRADED ||
-                        (!restoredSnap.isSimulatedSession && !foregroundStateProvider.isAppInForeground())
+                    val isDegradedOrBg = restoredSnap.state == SosState.DEGRADED ||
+                            (!restoredSnap.isSimulatedSession && !foregroundStateProvider.isAppInForeground())
                     if (isDegradedOrBg) {
                         lastAttemptedEventId = restoredSnap.activeEventId
+                        val restoredEmergencyId = restoredSnap.activeEmergencyId
+                            ?: "local-session-${restoredSnap.activeEventId}"
+                        val restoredAvailability = if (restoredSnap.isSimulatedSession) {
+                            demoLocationProvider?.currentAvailability() ?: PhoneLocationAvailability.UNAVAILABLE
+                        } else {
+                            realLocationProvider.currentAvailability()
+                        }
+                        val restoredReason = restoredSnap.lastErrorReason
+                            ?: "Sessão recuperada em modo degradado; abra o app para verificar localização."
                         _captureSnapshot.value = SosLocationCaptureSnapshot(
                             captureState = when (restoredSnap.phoneLocationState) {
                                 PhoneLocationState.PERMISSION_DENIED -> LocationCaptureState.DEGRADED_NO_PERMISSION
@@ -135,11 +141,15 @@ class SosLocationCoordinator(
                                 PhoneLocationState.UNAVAILABLE -> LocationCaptureState.DEGRADED_UNAVAILABLE
                                 else -> LocationCaptureState.DEGRADED_SERVICE_RESTRICTED
                             },
-                            providerAvailability = realLocationProvider.currentAvailability(),
+                            providerAvailability = restoredAvailability,
                             isUsingDemoMockProvider = restoredSnap.isSimulatedSession,
-                            activeEmergencyId = restoredSnap.activeEmergencyId,
-                            statusNote = restoredSnap.lastErrorReason
-                                ?: "Sessão recuperada em modo degradado; abra o app para retomar a localização.",
+                            activeEmergencyId = restoredEmergencyId,
+                            statusNote = restoredReason,
+                        )
+                        notificationController.showDegradedSosNotification(
+                            emergencyId = restoredEmergencyId,
+                            sanitizedReason = restoredReason,
+                            isSimulatedDemo = restoredSnap.isSimulatedSession,
                         )
                     }
                 }
@@ -169,13 +179,102 @@ class SosLocationCoordinator(
         }
     }
 
-    fun refreshAvailabilityOutsideSos() {
-        if (stateMachine.snapshot.value.isEmergencyActive) return
-        _captureSnapshot.value = _captureSnapshot.value.copy(
-            captureState = LocationCaptureState.INACTIVE,
-            providerAvailability = realLocationProvider.currentAvailability(),
-            statusNote = "Captura inativa (coordenadas só são coletadas durante emergência SOS ativa).",
+    /**
+     * Reavalia disponibilidade de localização apenas quando houver sessão SOS ativa;
+     * fora de emergência SOS nunca consulta provedores de localização.
+     */
+    fun refreshAvailability() {
+        val snap = stateMachine.snapshot.value
+        val activeEventId = snap.activeEventId
+        if (!snap.isEmergencyActive || activeEventId == null || activeEventId in closedEventIds) {
+            _captureSnapshot.value = _captureSnapshot.value.copy(
+                captureState = LocationCaptureState.INACTIVE,
+                providerAvailability = PhoneLocationAvailability.UNAVAILABLE,
+                statusNote = "Captura inativa (coordenadas só são coletadas durante emergência SOS ativa).",
+            )
+            return
+        }
+
+        val isDemo = snap.isSimulatedSession
+        val availability = if (isDemo) {
+            demoLocationProvider?.currentAvailability() ?: PhoneLocationAvailability.UNAVAILABLE
+        } else {
+            realLocationProvider.currentAvailability()
+        }
+
+        if (availability != PhoneLocationAvailability.AVAILABLE) {
+            val (locState, capState, reason) = mapAvailabilityFailure(availability)
+            if (activeCaptureJob != null) {
+                handleProviderUnavailable(
+                    locationState = locState,
+                    captureState = capState,
+                    reason = reason,
+                    isDemo = isDemo,
+                    availability = availability,
+                )
+            } else {
+                val emergencyId = snap.activeEmergencyId ?: "local-session-$activeEventId"
+                _captureSnapshot.value = _captureSnapshot.value.copy(
+                    captureState = capState,
+                    providerAvailability = availability,
+                    isUsingDemoMockProvider = isDemo,
+                    statusNote = reason,
+                )
+                notificationController.showDegradedSosNotification(
+                    emergencyId = emergencyId,
+                    sanitizedReason = reason,
+                    isSimulatedDemo = isDemo,
+                )
+            }
+            return
+        }
+
+        if (activeCaptureJob == null && (isDemo || foregroundStateProvider.isAppInForeground())) {
+            lastAttemptedEventId = null
+            onSosStateChanged(snap)
+        } else {
+            _captureSnapshot.value = _captureSnapshot.value.copy(
+                providerAvailability = PhoneLocationAvailability.AVAILABLE,
+            )
+        }
+    }
+
+    fun refreshAvailabilityOutsideSos() = refreshAvailability()
+
+    /**
+     * Chamado quando `SosLocationForegroundService` falha dentro de `onStartCommand`
+     * (permissão/provedor revogado entre o agendamento e a execução, ou falha ao promover FGS).
+     */
+    fun onLocationServiceStartFailed(reason: String) {
+        val snap = stateMachine.snapshot.value
+        val activeEventId = snap.activeEventId
+        if (!snap.isEmergencyActive || snap.isSimulatedSession || activeEventId == null || activeEventId in closedEventIds) {
+            return
+        }
+
+        activeCaptureJob?.cancel()
+        activeCaptureJob = null
+        capturingForEventId = null
+
+        val emergencyId = snap.activeEmergencyId ?: "local-session-$activeEventId"
+        stateMachine.dispatch(
+            SosAction.ReportLocationUnavailable(
+                locationState = PhoneLocationState.WAITING_PROVIDER,
+                reason = reason,
+            ),
         )
+        _captureSnapshot.value = _captureSnapshot.value.copy(
+            captureState = LocationCaptureState.DEGRADED_SERVICE_RESTRICTED,
+            isUsingDemoMockProvider = false,
+            activeEmergencyId = emergencyId,
+            statusNote = reason,
+        )
+        notificationController.showDegradedSosNotification(
+            emergencyId = emergencyId,
+            sanitizedReason = reason,
+            isSimulatedDemo = false,
+        )
+        persistDegradedSessionState(emergencyId, PhoneLocationState.WAITING_PROVIDER)
     }
 
     /**
@@ -183,17 +282,39 @@ class SosLocationCoordinator(
      * antes do fechamento explícito da sessão pelo usuário.
      */
     fun onServiceDestroyedBySystem() {
-        if (activeCaptureJob == null) return
+        val snap = stateMachine.snapshot.value
+        val activeEventId = snap.activeEventId
+        if (activeCaptureJob == null || !snap.isEmergencyActive || snap.isSimulatedSession || activeEventId == null || activeEventId in closedEventIds) {
+            activeCaptureJob?.cancel()
+            activeCaptureJob = null
+            capturingForEventId = null
+            return
+        }
+
         activeCaptureJob?.cancel()
         activeCaptureJob = null
         capturingForEventId = null
 
-        if (stateMachine.snapshot.value.isEmergencyActive) {
-            _captureSnapshot.value = _captureSnapshot.value.copy(
-                captureState = LocationCaptureState.STOPPED,
-                statusNote = "Serviço de localização encerrado pelo sistema; reabra o aplicativo para retomar.",
-            )
-        }
+        val emergencyId = snap.activeEmergencyId ?: "local-session-$activeEventId"
+        val reason = "Serviço de localização encerrado pelo sistema; reabra o aplicativo para retomar."
+        stateMachine.dispatch(
+            SosAction.ReportLocationUnavailable(
+                locationState = PhoneLocationState.WAITING_PROVIDER,
+                reason = reason,
+            ),
+        )
+        _captureSnapshot.value = _captureSnapshot.value.copy(
+            captureState = LocationCaptureState.STOPPED,
+            isUsingDemoMockProvider = false,
+            activeEmergencyId = emergencyId,
+            statusNote = reason,
+        )
+        notificationController.showDegradedSosNotification(
+            emergencyId = emergencyId,
+            sanitizedReason = reason,
+            isSimulatedDemo = false,
+        )
+        persistDegradedSessionState(emergencyId, PhoneLocationState.WAITING_PROVIDER)
     }
 
     suspend fun requestCloseActiveSession(): Result<Unit> {
@@ -225,6 +346,7 @@ class SosLocationCoordinator(
         }
 
         stateMachine.dispatch(SosAction.ConfirmSessionClosed)
+        notificationController.clearAllSosNotifications()
         return Result.success(Unit)
     }
 
@@ -254,6 +376,7 @@ class SosLocationCoordinator(
             )
             historyRepository.purgeExpiredCoordinates(now)
         }
+        notificationController.clearAllSosNotifications()
         return Result.success(Unit)
     }
 
@@ -271,15 +394,16 @@ class SosLocationCoordinator(
 
         if (!shouldCapture) {
             if (snap.isTerminal ||
-                snap.state == br.edu.pulseirasos.android.domain.model.SosState.IDLE ||
-                snap.state == br.edu.pulseirasos.android.domain.model.SosState.MONITORING
+                snap.state == SosState.IDLE ||
+                snap.state == SosState.MONITORING
             ) {
                 lastAttemptedEventId = null
             }
-            if (activeCaptureJob != null || snap.isTerminal) {
+            val hasActiveNotification = notificationController.snapshot.value.mode != SosNotificationMode.NONE
+            if (activeCaptureJob != null || snap.isTerminal || hasActiveNotification) {
                 stopActiveLocationCapture(
                     reason = "Fora de sessão SOS ativa (${snap.state}); captura de localização desligada.",
-                    clearNotifications = snap.isTerminal,
+                    clearNotifications = snap.isTerminal || hasActiveNotification,
                 )
             }
             return
@@ -323,9 +447,20 @@ class SosLocationCoordinator(
 
         val emergencyId = snap.activeEmergencyId ?: "local-session-$eventId"
         lastAttemptedEventId = eventId
-        val useDemoProvider = snap.isSimulatedSession && demoLocationProvider != null
-        val selectedProvider: PhoneLocationProvider = if (useDemoProvider) {
-            demoLocationProvider!!
+        val isDemo = snap.isSimulatedSession
+        val selectedProvider: PhoneLocationProvider = if (isDemo) {
+            val demo = demoLocationProvider
+            if (demo == null) {
+                handleProviderUnavailable(
+                    locationState = PhoneLocationState.UNAVAILABLE,
+                    captureState = LocationCaptureState.DEGRADED_UNAVAILABLE,
+                    reason = "Provedor simulado DEMO/MOCK não configurado.",
+                    isDemo = true,
+                    availability = PhoneLocationAvailability.UNAVAILABLE,
+                )
+                return
+            }
+            demo
         } else {
             realLocationProvider
         }
@@ -334,54 +469,40 @@ class SosLocationCoordinator(
         sequenceGenerator.set(snap.lastLocationSequence ?: 0L)
 
         val availability = selectedProvider.currentAvailability()
-        when (availability) {
-            PhoneLocationAvailability.PERMISSION_DENIED -> {
-                handleProviderUnavailable(
-                    locationState = PhoneLocationState.PERMISSION_DENIED,
-                    captureState = LocationCaptureState.DEGRADED_NO_PERMISSION,
-                    reason = "Permissão de localização do smartphone negada; emergência mantida sem posição atual.",
-                    isDemo = useDemoProvider,
-                    availability = availability,
-                )
-                return
-            }
-
-            PhoneLocationAvailability.PROVIDER_DISABLED -> {
-                handleProviderUnavailable(
-                    locationState = PhoneLocationState.PROVIDER_DISABLED,
-                    captureState = LocationCaptureState.DEGRADED_PROVIDER_DISABLED,
-                    reason = "GPS/localização do smartphone desativado; emergência mantida sem posição atual.",
-                    isDemo = useDemoProvider,
-                    availability = availability,
-                )
-                return
-            }
-
-            PhoneLocationAvailability.UNAVAILABLE -> {
-                handleProviderUnavailable(
-                    locationState = PhoneLocationState.UNAVAILABLE,
-                    captureState = LocationCaptureState.DEGRADED_UNAVAILABLE,
-                    reason = "Provedor de localização do smartphone indisponível; emergência mantida.",
-                    isDemo = useDemoProvider,
-                    availability = availability,
-                )
-                return
-            }
-
-            PhoneLocationAvailability.AVAILABLE -> Unit
+        if (availability != PhoneLocationAvailability.AVAILABLE) {
+            val (locState, capState, reason) = mapAvailabilityFailure(availability)
+            handleProviderUnavailable(
+                locationState = locState,
+                captureState = capState,
+                reason = reason,
+                isDemo = isDemo,
+                availability = availability,
+            )
+            return
         }
 
-        if (!useDemoProvider) {
+        if (isDemo) {
+            // Fluxo DEMO/MOCK não inicia SosLocationForegroundService e nunca consulta GPS real;
+            // publica apenas notificação local explicitamente rotulada como DEMO / MOCK.
+            notificationController.showDemoSosNotification(
+                emergencyId = emergencyId,
+                hasSimulatedSample = false,
+            )
+        } else {
             val serviceOutcome = serviceController.startOrUpdateSosLocationService(
                 emergencyId = emergencyId,
                 statusText = "Obtendo localização inicial do smartphone para a sessão SOS...",
             )
             if (serviceOutcome is ServiceStartOutcome.RestrictedByPlatform) {
                 // Não mantém captura nem notificação enganosa de compartilhamento quando o Android
-                // bloqueia FGS location em segundo plano: entra em DEGRADED e notifica para abrir o app.
+                // bloqueia FGS location: entra em DEGRADED e emite notificação degradada.
                 capturingForEventId = null
                 serviceController.stopSosLocationService()
-                serviceController.notifyDegradedSosWithoutLocation(serviceOutcome.sanitizedReason)
+                notificationController.showDegradedSosNotification(
+                    emergencyId = emergencyId,
+                    sanitizedReason = serviceOutcome.sanitizedReason,
+                    isSimulatedDemo = false,
+                )
                 stateMachine.dispatch(
                     SosAction.ReportLocationUnavailable(
                         locationState = PhoneLocationState.WAITING_PROVIDER,
@@ -400,16 +521,20 @@ class SosLocationCoordinator(
                 persistDegradedSessionState(emergencyId, PhoneLocationState.WAITING_PROVIDER)
                 return
             }
+            notificationController.onRealLocationForegroundActive(
+                emergencyId = emergencyId,
+                hasValidSample = false,
+            )
         }
 
         _captureSnapshot.value = SosLocationCaptureSnapshot(
             captureState = LocationCaptureState.STARTING,
             providerAvailability = availability,
-            isUsingDemoMockProvider = useDemoProvider,
+            isUsingDemoMockProvider = isDemo,
             activeEmergencyId = emergencyId,
             acceptedSamplesCount = 0,
             queuedOfflineSamplesCount = 0,
-            statusNote = if (useDemoProvider) {
+            statusNote = if (isDemo) {
                 "DEMO / MOCK: aguardando amostras simuladas da posição do smartphone."
             } else {
                 "Obtendo localização inicial do smartphone associado durante SOS ativo."
@@ -422,7 +547,7 @@ class SosLocationCoordinator(
                     selectedProvider.lastKnownLocation(requestConfig.maxInitialAgeMs)
                 }.getOrNull()
                 if (recent != null) {
-                    processIncomingSample(recent, eventId, useDemoProvider)
+                    processIncomingSample(recent, eventId, isDemo)
                 }
 
                 _captureSnapshot.value = _captureSnapshot.value.copy(
@@ -440,12 +565,12 @@ class SosLocationCoordinator(
                             } else {
                                 "Provedor de localização interrompido durante SOS; sessão preservada."
                             },
-                            isDemo = useDemoProvider,
+                            isDemo = isDemo,
                             availability = selectedProvider.currentAvailability(),
                         )
                     }
                     .collect { rawSample ->
-                        processIncomingSample(rawSample, eventId, useDemoProvider)
+                        processIncomingSample(rawSample, eventId, isDemo)
                     }
             } catch (ce: CancellationException) {
                 throw ce
@@ -576,10 +701,19 @@ class SosLocationCoordinator(
             prev.queuedOfflineSamplesCount
         }
 
-        if (newAccepted == 1 && !allowDemoMock) {
+        if (allowDemoMock) {
+            notificationController.showDemoSosNotification(
+                emergencyId = emergencyId,
+                hasSimulatedSample = true,
+            )
+        } else if (newAccepted == 1) {
             serviceController.startOrUpdateSosLocationService(
                 emergencyId = emergencyId,
                 statusText = "Capturando localização do smartphone associado durante a sessão SOS.",
+            )
+            notificationController.onRealLocationForegroundActive(
+                emergencyId = emergencyId,
+                hasValidSample = true,
             )
         }
 
@@ -611,20 +745,51 @@ class SosLocationCoordinator(
                 reason = reason,
             ),
         )
-        serviceController.stopSosLocationService()
-        if (!isDemo && stateMachine.snapshot.value.isEmergencyActive) {
-            serviceController.notifyDegradedSosWithoutLocation(reason)
+        if (!isDemo) {
+            serviceController.stopSosLocationService()
+        }
+        val snap = stateMachine.snapshot.value
+        val activeEvtId = snap.activeEventId
+        val emergencyId = snap.activeEmergencyId ?: activeEvtId?.let { "local-session-$it" } ?: "local-session"
+        if (snap.isEmergencyActive && activeEvtId != null && activeEvtId !in closedEventIds) {
+            notificationController.showDegradedSosNotification(
+                emergencyId = emergencyId,
+                sanitizedReason = reason,
+                isSimulatedDemo = isDemo,
+            )
         }
         _captureSnapshot.value = _captureSnapshot.value.copy(
             captureState = captureState,
             providerAvailability = availability,
             isUsingDemoMockProvider = isDemo,
+            activeEmergencyId = emergencyId,
             statusNote = reason,
         )
-        val emId = stateMachine.snapshot.value.activeEmergencyId
-        if (emId != null) {
-            persistDegradedSessionState(emId, locationState)
+        if (snap.activeEmergencyId != null) {
+            persistDegradedSessionState(snap.activeEmergencyId, locationState)
         }
+    }
+
+    private fun mapAvailabilityFailure(
+        availability: PhoneLocationAvailability,
+    ): Triple<PhoneLocationState, LocationCaptureState, String> = when (availability) {
+        PhoneLocationAvailability.PERMISSION_DENIED -> Triple(
+            PhoneLocationState.PERMISSION_DENIED,
+            LocationCaptureState.DEGRADED_NO_PERMISSION,
+            "Permissão de localização do smartphone negada; emergência mantida sem posição atual.",
+        )
+
+        PhoneLocationAvailability.PROVIDER_DISABLED -> Triple(
+            PhoneLocationState.PROVIDER_DISABLED,
+            LocationCaptureState.DEGRADED_PROVIDER_DISABLED,
+            "GPS/localização do smartphone desativado; emergência mantida sem posição atual.",
+        )
+
+        else -> Triple(
+            PhoneLocationState.UNAVAILABLE,
+            LocationCaptureState.DEGRADED_UNAVAILABLE,
+            "Provedor de localização do smartphone indisponível; emergência mantida.",
+        )
     }
 
     private fun persistDegradedSessionState(emergencyId: String, locationState: PhoneLocationState) {
@@ -652,11 +817,11 @@ class SosLocationCoordinator(
         capturingForEventId = null
         serviceController.stopSosLocationService()
         if (clearNotifications) {
-            serviceController.clearSosNotifications()
+            notificationController.clearAllSosNotifications()
         }
         _captureSnapshot.value = SosLocationCaptureSnapshot(
             captureState = LocationCaptureState.INACTIVE,
-            providerAvailability = realLocationProvider.currentAvailability(),
+            providerAvailability = PhoneLocationAvailability.UNAVAILABLE,
             isUsingDemoMockProvider = false,
             activeEmergencyId = null,
             acceptedSamplesCount = 0,

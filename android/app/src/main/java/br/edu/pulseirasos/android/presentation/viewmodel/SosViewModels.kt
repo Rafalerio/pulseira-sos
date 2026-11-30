@@ -11,6 +11,8 @@ import br.edu.pulseirasos.android.core.ble.SelectableBleTransport
 import br.edu.pulseirasos.android.core.location.FakePhoneLocationProvider
 import br.edu.pulseirasos.android.core.location.SosLocationCaptureSnapshot
 import br.edu.pulseirasos.android.core.location.SosLocationCoordinator
+import br.edu.pulseirasos.android.core.notification.SosNotificationController
+import br.edu.pulseirasos.android.core.notification.SosNotificationSnapshot
 import br.edu.pulseirasos.android.domain.model.ConnectionState
 import br.edu.pulseirasos.android.domain.model.EmergencyContact
 import br.edu.pulseirasos.android.domain.model.EmergencySession
@@ -123,28 +125,35 @@ class DashboardViewModel(
         conn: ConnectivitySnapshot,
     ): Pair<ReadinessStatus, String> {
         if (ble.isSimulatedDemo) {
+            if (!perms.canPostEmergencyNotifications) {
+                return ReadinessStatus.NOT_READY to
+                        "DEMO / MOCK ativo: ${perms.notificationWarningMessage ?: "notificações SOS bloqueadas nas configurações."}"
+            }
             if (device == null || contact == null) {
                 return ReadinessStatus.NOT_READY to
-                    "DEMO / MOCK ativo: cadastre pulseira simulada e contato principal para ensaio local."
+                        "DEMO / MOCK ativo: cadastre pulseira simulada e contato principal para ensaio local."
             }
             if (ble.connectionState != ConnectionState.CONNECTED) {
                 return ReadinessStatus.DEVICE_DISCONNECTED to
-                    "DEMO / MOCK ativo: conecte o simulador BLE na aba Pulseira (sem rádio físico)."
+                        "DEMO / MOCK ativo: conecte o simulador BLE na aba Pulseira (sem rádio físico)."
             }
             return ReadinessStatus.NOT_READY to
-                "DEMO / MOCK conectado (ensaio local; não equivale a prontidão física real)."
+                    "DEMO / MOCK conectado (ensaio local; não equivale a prontidão física real)."
         }
 
         if (!perms.allBleAndNotificationPermissionsGranted) {
-            return ReadinessStatus.NOT_READY to "Permissões de Bluetooth/Notificações pendentes."
+            return ReadinessStatus.NOT_READY to (
+                    perms.notificationWarningMessage
+                        ?: "Permissões de Bluetooth/Notificações ou canal de emergência pendentes."
+                    )
         }
         if (!perms.anyLocationPermissionGranted) {
             return ReadinessStatus.LOCATION_UNAVAILABLE to
-                "Permissão de localização do smartphone pendente para uso durante emergências SOS."
+                    "Permissão de localização do smartphone pendente para uso durante emergências SOS."
         }
         if (!conn.locationServicesEnabled) {
             return ReadinessStatus.LOCATION_UNAVAILABLE to
-                "Serviço de localização (GPS/Rede) do smartphone está desativado."
+                    "Serviço de localização (GPS/Rede) do smartphone está desativado."
         }
         if (conn.bluetoothSupported && !conn.bluetoothEnabled) {
             return ReadinessStatus.BLUETOOTH_DISABLED to "Bluetooth do smartphone está desligado."
@@ -154,7 +163,7 @@ class DashboardViewModel(
         }
         if (!ble.isContractConfigured) {
             return ReadinessStatus.NOT_READY to
-                "Integração BLE física em estado UNCONFIGURED (módulo BLE externo e UUIDs pendentes)."
+                    "Integração BLE física em estado UNCONFIGURED (módulo BLE externo e UUIDs pendentes)."
         }
         if (ble.connectionState != ConnectionState.CONNECTED && ble.connectionState != ConnectionState.BONDED) {
             return ReadinessStatus.DEVICE_DISCONNECTED to "Pulseira desconectada."
@@ -480,6 +489,7 @@ data class EmergencyUiState(
     val snapshot: SosStateSnapshot = SosStateSnapshot(),
     val bleStatus: BleLinkStatus = BleLinkStatus(),
     val locationCapture: SosLocationCaptureSnapshot = SosLocationCaptureSnapshot(),
+    val notificationSnapshot: SosNotificationSnapshot = SosNotificationSnapshot(),
     val permissions: PermissionSnapshot = PermissionSnapshot(
         bluetoothConnectRequired = false,
         bluetoothConnectGranted = true,
@@ -500,6 +510,8 @@ class EmergencyViewModel(
     private val stateMachine: SosStateMachine,
     private val bleLinkContract: BleLinkContract,
     private val locationCoordinator: SosLocationCoordinator,
+    private val notificationController: SosNotificationController,
+    private val selectableTransport: SelectableBleTransport,
     private val simulator: DemoMockBleSimulator?,
     private val demoLocationProvider: FakePhoneLocationProvider?,
     private val deviceRepository: DeviceRepository,
@@ -516,14 +528,16 @@ class EmergencyViewModel(
             stateMachine.snapshot,
             bleLinkContract.linkStatus,
             locationCoordinator.captureSnapshot,
-        ) { snap, ble, locCap -> Triple(snap, ble, locCap) },
+            notificationController.snapshot,
+        ) { snap, ble, locCap, notif -> EmergencyStreamTuple(snap, ble, locCap, notif) },
         _feedback,
         _platformRefresh,
-    ) { (snapshot, ble, locCap), feedback, _ ->
+    ) { (snapshot, ble, locCap, notifSnap), feedback, _ ->
         EmergencyUiState(
             snapshot = snapshot,
             bleStatus = ble,
             locationCapture = locCap,
+            notificationSnapshot = notifSnap,
             permissions = permissionStatusProvider.currentSnapshot(),
             connectivity = connectivityStatusProvider.currentSnapshot(),
             allowSimulation = runtimeConfig.allowInteractiveBleSimulator,
@@ -535,8 +549,15 @@ class EmergencyViewModel(
         initialValue = EmergencyUiState(allowSimulation = runtimeConfig.allowInteractiveBleSimulator),
     )
 
+    private data class EmergencyStreamTuple(
+        val snapshot: SosStateSnapshot,
+        val bleStatus: BleLinkStatus,
+        val locationCapture: SosLocationCaptureSnapshot,
+        val notificationSnapshot: SosNotificationSnapshot,
+    )
+
     fun refreshDiagnostics() {
-        locationCoordinator.refreshAvailabilityOutsideSos()
+        locationCoordinator.refreshAvailability()
         _platformRefresh.value += 1
     }
 
@@ -545,6 +566,11 @@ class EmergencyViewModel(
             val sim = simulator
             if (sim == null) {
                 _feedback.value = "Simulador indisponível nesta build."
+                return@launch
+            }
+            val switchRes = selectableTransport.selectSimulatorMode(true)
+            if (switchRes.isFailure) {
+                _feedback.value = switchRes.exceptionOrNull()?.message
                 return@launch
             }
             val primary = deviceRepository.observePrimaryDevice().first()

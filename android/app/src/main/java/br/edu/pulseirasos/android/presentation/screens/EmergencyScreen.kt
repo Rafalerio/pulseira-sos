@@ -21,6 +21,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import br.edu.pulseirasos.android.core.notification.SosNotificationMode
 import br.edu.pulseirasos.android.domain.model.SosState
 import br.edu.pulseirasos.android.presentation.ui.BadgeTone
 import br.edu.pulseirasos.android.presentation.ui.InfoRow
@@ -102,6 +103,24 @@ fun EmergencyScreen(
                 "Natureza da sessão",
                 if (snap.isSimulatedSession) "DEMO / MOCK (Simulação Local — Sem Alerta Real)" else "Operacional",
             )
+            InfoRow(
+                "Notificação SOS",
+                when (uiState.notificationSnapshot.mode) {
+                    SosNotificationMode.NONE -> "Inativa (fora de sessão SOS)"
+                    SosNotificationMode.DEMO_SIMULATED_ACTIVE -> "DEMO / MOCK (notificação local visível na barra)"
+                    SosNotificationMode.DEMO_SIMULATED_DEGRADED -> "DEMO / MOCK — Degradado (localização indisponível)"
+                    SosNotificationMode.REAL_FOREGROUND_LOCATION_ACTIVE -> "Serviço de localização ativo (FGS location)"
+                    SosNotificationMode.REAL_DEGRADED_NO_LOCATION -> "Degradado — localização indisponível"
+                    SosNotificationMode.SUPPRESSED_BY_USER_SETTINGS -> "Suprimida por permissão/canal bloqueado"
+                },
+            )
+            uiState.permissions.notificationWarningMessage?.let { warning ->
+                Text(
+                    text = "Notificações: $warning",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
             if (isDegraded && snap.isEmergencyActive) {
                 StatusBadge("MODO DEGRADADO — Sem localização válida atual", BadgeTone.WARNING)
             }

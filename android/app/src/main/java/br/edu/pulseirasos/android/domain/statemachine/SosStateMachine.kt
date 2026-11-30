@@ -53,10 +53,12 @@ data class SosStateSnapshot(
         )
 
         val LOCATION_ACCEPTING_STATES: Set<SosState> = setOf(
-            SosState.LOCAL_EVENT_SAVED,
-            SosState.SESSION_CREATING,
             SosState.SESSION_CREATED,
             SosState.WAITING_LOCATION,
+            SosState.ALERT_PENDING,
+            SosState.ALERT_ACCEPTED,
+            SosState.ALERT_SENT,
+            SosState.ALERT_DELIVERED,
             SosState.TRACKING,
             SosState.DEGRADED,
             SosState.RETRY_PENDING,
@@ -85,6 +87,7 @@ sealed interface SosAction {
         val reasonNote: String?,
         val isSimulatedSession: Boolean,
     ) : SosAction
+
     data class ArmMonitoring(val deviceId: String) : SosAction
     data object DisarmMonitoring : SosAction
     data class ReceiveSosTrigger(val event: SosEvent) : SosAction
@@ -94,18 +97,25 @@ sealed interface SosAction {
         val emergencyId: String,
         val hasPhoneLocation: Boolean = false,
     ) : SosAction
+
     data class UpdateAlertState(val alertState: AlertDeliveryState) : SosAction
     data class ReceivePhoneLocationSample(
         val sample: PhoneLocationSample,
         val allowMockInDemo: Boolean = false,
         val maxSampleAgeMs: Long = CoordinateRetentionPolicy.MAX_FRESH_SAMPLE_AGE_MS,
     ) : SosAction
+
     data class ReportLocationUnavailable(
         val locationState: PhoneLocationState,
         val reason: String,
     ) : SosAction
+
     data class MarkDegraded(val reason: String) : SosAction
-    data class MarkRetryPending(val reason: String) : SosAction
+    data class MarkRetryPending(
+        val reason: String,
+        val emergencyId: String? = null,
+    ) : SosAction
+
     data class MarkFailed(val reason: String) : SosAction
     data object RequestCloseSession : SosAction
     data object ConfirmSessionClosed : SosAction
@@ -139,6 +149,7 @@ class SosStateMachine(
             is SosAction.HydrateProcessedEventIds -> SosTransitionResult.Applied(
                 current.copy(processedEventIds = current.processedEventIds + action.eventIds),
             )
+
             is SosAction.RestoreActiveSession -> handleRestoreActiveSession(current, action, now)
             is SosAction.ArmMonitoring -> handleArmMonitoring(current, action, now)
             SosAction.DisarmMonitoring -> handleDisarmMonitoring(current, now)
@@ -173,7 +184,10 @@ class SosStateMachine(
             return SosTransitionResult.Rejected("deviceId obrigatório para armar monitoramento", current)
         }
         if (current.state != SosState.IDLE && current.state != SosState.MONITORING) {
-            return SosTransitionResult.Rejected("Não é possível armar monitoramento no estado ${current.state}", current)
+            return SosTransitionResult.Rejected(
+                "Não é possível armar monitoramento no estado ${current.state}",
+                current
+            )
         }
         return SosTransitionResult.Applied(
             current.copy(
@@ -208,16 +222,25 @@ class SosStateMachine(
     ): SosTransitionResult {
         val event = action.event
         if (event.eventId.isBlank() || event.deviceId.isBlank() || event.protocolVersion < 1 || event.deviceSequence < 0) {
-            return SosTransitionResult.Rejected("Evento SOS inválido (campos obrigatórios ausentes ou fora de faixa)", current)
+            return SosTransitionResult.Rejected(
+                "Evento SOS inválido (campos obrigatórios ausentes ou fora de faixa)",
+                current
+            )
         }
         if (event.eventId in current.processedEventIds) {
-            return SosTransitionResult.IdempotentIgnored("Evento ${event.eventId} já processado (idempotência)", current)
+            return SosTransitionResult.IdempotentIgnored(
+                "Evento ${event.eventId} já processado (idempotência)",
+                current
+            )
         }
         if (current.state != SosState.IDLE && current.state != SosState.MONITORING) {
             return SosTransitionResult.Rejected("Já existe uma emergência em andamento (${current.state})", current)
         }
         if (current.armedDeviceId != null && current.armedDeviceId != event.deviceId) {
-            return SosTransitionResult.Rejected("Evento rejeitado: dispositivo ${event.deviceId} não corresponde à pulseira associada", current)
+            return SosTransitionResult.Rejected(
+                "Evento rejeitado: dispositivo ${event.deviceId} não corresponde à pulseira associada",
+                current
+            )
         }
 
         return SosTransitionResult.Applied(
@@ -247,7 +270,10 @@ class SosStateMachine(
         now: Instant,
     ): SosTransitionResult {
         if (current.state != SosState.TRIGGER_RECEIVED || current.activeEventId != action.eventId) {
-            return SosTransitionResult.Rejected("Transição para LOCAL_EVENT_SAVED inválida em ${current.state}", current)
+            return SosTransitionResult.Rejected(
+                "Transição para LOCAL_EVENT_SAVED inválida em ${current.state}",
+                current
+            )
         }
         return SosTransitionResult.Applied(
             current.copy(
@@ -311,9 +337,21 @@ class SosStateMachine(
             return SosTransitionResult.Rejected("Sem sessão ativa para atualizar estado de alerta", current)
         }
         val newConfirmation = when (action.alertState) {
-            AlertDeliveryState.ALERT_ACCEPTED -> maxOfConfirmation(current.confirmationLevel, ConfirmationLevel.PROVIDER_ACCEPTED)
-            AlertDeliveryState.ALERT_SENT -> maxOfConfirmation(current.confirmationLevel, ConfirmationLevel.MESSAGE_SENT)
-            AlertDeliveryState.ALERT_DELIVERED -> maxOfConfirmation(current.confirmationLevel, ConfirmationLevel.MESSAGE_DELIVERED)
+            AlertDeliveryState.ALERT_ACCEPTED -> maxOfConfirmation(
+                current.confirmationLevel,
+                ConfirmationLevel.PROVIDER_ACCEPTED
+            )
+
+            AlertDeliveryState.ALERT_SENT -> maxOfConfirmation(
+                current.confirmationLevel,
+                ConfirmationLevel.MESSAGE_SENT
+            )
+
+            AlertDeliveryState.ALERT_DELIVERED -> maxOfConfirmation(
+                current.confirmationLevel,
+                ConfirmationLevel.MESSAGE_DELIVERED
+            )
+
             else -> current.confirmationLevel
         }
         return SosTransitionResult.Applied(
@@ -331,7 +369,10 @@ class SosStateMachine(
         now: Instant,
     ): SosTransitionResult {
         if (current.state !in SosStateSnapshot.LOCATION_ACCEPTING_STATES) {
-            return SosTransitionResult.Rejected("Localização do telefone rejeitada fora de sessão SOS ativa (${current.state})", current)
+            return SosTransitionResult.Rejected(
+                "Localização do telefone rejeitada fora de sessão SOS ativa (${current.state})",
+                current
+            )
         }
         val sample = action.sample
         val validation = sample.validate(allowMockInDemo = action.allowMockInDemo)
@@ -339,7 +380,10 @@ class SosStateMachine(
             return SosTransitionResult.Rejected(validation.reason, current)
         }
         if (sample.isStale(maxAgeMs = action.maxSampleAgeMs, referenceTime = sample.receivedAt)) {
-            return SosTransitionResult.Rejected("Amostra de localização antiga (stale) rejeitada como posição atual", current)
+            return SosTransitionResult.Rejected(
+                "Amostra de localização antiga (stale) rejeitada como posição atual",
+                current
+            )
         }
         if (sample.sessionEventId != null && current.activeEventId != null && sample.sessionEventId != current.activeEventId) {
             return SosTransitionResult.Rejected("Amostra de localização pertence a outro event_id", current)
@@ -414,6 +458,7 @@ class SosStateMachine(
         return SosTransitionResult.Applied(
             current.copy(
                 state = SosState.RETRY_PENDING,
+                activeEmergencyId = action.emergencyId ?: current.activeEmergencyId,
                 lastTransitionAt = now,
                 lastErrorReason = action.reason,
             ),
@@ -440,7 +485,10 @@ class SosStateMachine(
 
     private fun handleRequestCloseSession(current: SosStateSnapshot, now: Instant): SosTransitionResult {
         if (!current.isEmergencyActive) {
-            return SosTransitionResult.Rejected("Não há sessão ativa para solicitar encerramento (${current.state})", current)
+            return SosTransitionResult.Rejected(
+                "Não há sessão ativa para solicitar encerramento (${current.state})",
+                current
+            )
         }
         return SosTransitionResult.Applied(
             current.copy(
@@ -483,7 +531,10 @@ class SosStateMachine(
         now: Instant,
     ): SosTransitionResult {
         if (!current.isTerminal) {
-            return SosTransitionResult.Rejected("Reset permitido somente após estado terminal (${current.state})", current)
+            return SosTransitionResult.Rejected(
+                "Reset permitido somente após estado terminal (${current.state})",
+                current
+            )
         }
         val nextState = if (action.rearmMonitoring && current.armedDeviceId != null) {
             SosState.MONITORING
@@ -512,7 +563,10 @@ class SosStateMachine(
             return SosTransitionResult.Rejected("Já existe uma sessão SOS ativa em memória", current)
         }
         if (action.restoredState !in SosStateSnapshot.ACTIVE_EMERGENCY_STATES) {
-            return SosTransitionResult.Rejected("Não é permitido restaurar estado não ativo (${action.restoredState})", current)
+            return SosTransitionResult.Rejected(
+                "Não é permitido restaurar estado não ativo (${action.restoredState})",
+                current
+            )
         }
         if (action.emergencyId.isBlank() || action.eventId.isBlank()) {
             return SosTransitionResult.Rejected("Identificadores de sessão inválidos na restauração", current)

@@ -30,10 +30,14 @@ import java.util.concurrent.atomic.AtomicInteger
 class FakePhoneLocationProvider(
     initialAvailability: PhoneLocationAvailability = PhoneLocationAvailability.AVAILABLE,
     private val clock: () -> Instant = { Instant.now() },
+    private val availabilityEvaluator: (() -> PhoneLocationAvailability)? = null,
 ) : PhoneLocationProvider {
 
     private val _availability = MutableStateFlow(initialAvailability)
     val availabilityFlow: StateFlow<PhoneLocationAvailability> = _availability.asStateFlow()
+
+    private val _currentAvailabilityCallCount = AtomicInteger(0)
+    val currentAvailabilityCallCount: Int get() = _currentAvailabilityCallCount.get()
 
     private val _activeSubscribers = AtomicInteger(0)
     val activeSubscriberCount: Int get() = _activeSubscribers.get()
@@ -81,23 +85,29 @@ class FakePhoneLocationProvider(
         return sample
     }
 
-    override fun currentAvailability(): PhoneLocationAvailability = _availability.value
+    override fun currentAvailability(): PhoneLocationAvailability {
+        _currentAvailabilityCallCount.incrementAndGet()
+        return availabilityEvaluator?.invoke() ?: _availability.value
+    }
 
     override fun observeLocation(config: LocationRequestConfig): Flow<PhoneLocationSample> = callbackFlow {
         _observeCallCount.incrementAndGet()
-        when (_availability.value) {
+        when (availabilityEvaluator?.invoke() ?: _availability.value) {
             PhoneLocationAvailability.PERMISSION_DENIED -> {
                 close(SecurityException("Permissão de localização negada"))
                 return@callbackFlow
             }
+
             PhoneLocationAvailability.PROVIDER_DISABLED -> {
                 close(IllegalStateException("Provedor de localização desativado"))
                 return@callbackFlow
             }
+
             PhoneLocationAvailability.UNAVAILABLE -> {
                 close(IllegalStateException("Localização indisponível"))
                 return@callbackFlow
             }
+
             PhoneLocationAvailability.AVAILABLE -> Unit
         }
 
@@ -115,7 +125,7 @@ class FakePhoneLocationProvider(
 
     override suspend fun lastKnownLocation(maxAgeMs: Long): PhoneLocationSample? {
         _lastKnownCallCount.incrementAndGet()
-        if (_availability.value != PhoneLocationAvailability.AVAILABLE) return null
+        if ((availabilityEvaluator?.invoke() ?: _availability.value) != PhoneLocationAvailability.AVAILABLE) return null
         val candidate = seededLastKnown ?: return null
         val now = clock()
         return if (candidate.isStale(maxAgeMs = maxAgeMs, referenceTime = now)) null else candidate

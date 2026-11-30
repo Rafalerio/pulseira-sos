@@ -1,5 +1,7 @@
 package br.edu.pulseirasos.android.core.location
 
+import br.edu.pulseirasos.android.core.notification.RecordingSosNotificationController
+import br.edu.pulseirasos.android.core.notification.SosNotificationMode
 import br.edu.pulseirasos.android.data.repository.Stage4EmergencyBackendContract
 import br.edu.pulseirasos.android.domain.model.AlertDeliveryState
 import br.edu.pulseirasos.android.domain.model.ConnectionState
@@ -52,7 +54,13 @@ class SosLocationCoordinatorTest {
 
         var locationServiceStarts = 0
         var locationServiceStops = 0
-        var degradedNotificationsCount = 0
+        val notificationController = RecordingSosNotificationController()
+
+        val degradedNotificationsCount: Int
+            get() = notificationController.history.count {
+                it.mode == SosNotificationMode.REAL_DEGRADED_NO_LOCATION ||
+                    it.mode == SosNotificationMode.DEMO_SIMULATED_DEGRADED
+            }
 
         val serviceController = object : SosServiceController {
             override fun startOrUpdateBleMonitoringService(
@@ -74,12 +82,6 @@ class SosLocationCoordinatorTest {
             override fun stopSosLocationService() {
                 locationServiceStops += 1
             }
-
-            override fun notifyDegradedSosWithoutLocation(reason: String) {
-                degradedNotificationsCount += 1
-            }
-
-            override fun clearSosNotifications() = Unit
         }
 
         val devicesFlow = MutableStateFlow(
@@ -216,6 +218,7 @@ class SosLocationCoordinatorTest {
                 historyRepository = h.historyRepo,
                 backendContract = h.backend,
                 serviceController = h.serviceController,
+                notificationController = h.notificationController,
                 scope = backgroundScope,
                 clock = { h.now },
             )
@@ -302,6 +305,7 @@ class SosLocationCoordinatorTest {
                 historyRepository = hDenied.historyRepo,
                 backendContract = hDenied.backend,
                 serviceController = hDenied.serviceController,
+                notificationController = hDenied.notificationController,
                 scope = backgroundScope,
                 clock = { hDenied.now },
             ).also { it.start() }
@@ -322,6 +326,7 @@ class SosLocationCoordinatorTest {
                 historyRepository = hDisabled.historyRepo,
                 backendContract = hDisabled.backend,
                 serviceController = hDisabled.serviceController,
+                notificationController = hDisabled.notificationController,
                 scope = backgroundScope,
                 clock = { hDisabled.now },
             ).also { it.start() }
@@ -344,6 +349,7 @@ class SosLocationCoordinatorTest {
                 historyRepository = hUnavailable.historyRepo,
                 backendContract = hUnavailable.backend,
                 serviceController = hUnavailable.serviceController,
+                notificationController = hUnavailable.notificationController,
                 scope = backgroundScope,
                 clock = { hUnavailable.now },
             ).also { it.start() }
@@ -362,6 +368,7 @@ class SosLocationCoordinatorTest {
                 historyRepository = hRestricted.historyRepo,
                 backendContract = hRestricted.backend,
                 serviceController = hRestricted.serviceController,
+                notificationController = hRestricted.notificationController,
                 scope = backgroundScope,
                 clock = { hRestricted.now },
             ).also { it.start() }
@@ -398,6 +405,7 @@ class SosLocationCoordinatorTest {
                 historyRepository = h.historyRepo,
                 backendContract = h.backend,
                 serviceController = h.serviceController,
+                notificationController = h.notificationController,
                 scope = backgroundScope,
                 clock = { h.now },
             ).also { it.start() }

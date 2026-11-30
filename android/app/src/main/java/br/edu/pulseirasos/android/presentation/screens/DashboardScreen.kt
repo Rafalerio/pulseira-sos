@@ -16,6 +16,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import br.edu.pulseirasos.android.domain.model.ReadinessStatus
+import br.edu.pulseirasos.android.platform.EmergencyChannelState
 import br.edu.pulseirasos.android.presentation.ui.BadgeTone
 import br.edu.pulseirasos.android.presentation.ui.InfoRow
 import br.edu.pulseirasos.android.presentation.ui.SectionCard
@@ -153,9 +154,25 @@ fun DashboardScreen(
                 if (uiState.connectivity.internetAvailable) "Disponível" else "Indisponível",
             )
             InfoRow(
+                "Notificações / Canal SOS",
+                when {
+                    uiState.permissions.canPostEmergencyNotifications -> "Liberadas (${uiState.permissions.emergencyChannelState.name})"
+                    !uiState.permissions.appNotificationsEnabled -> "Bloqueadas no app"
+                    uiState.permissions.emergencyChannelState == EmergencyChannelState.DISABLED_BY_USER -> "Canal Emergência desabilitado"
+                    else -> "Permissão pendente"
+                },
+            )
+            InfoRow(
                 "Coleta de posição",
                 if (uiState.sosSnapshot.isEmergencyActive) "Ativa durante SOS" else "Inativa fora de SOS",
             )
+            uiState.permissions.notificationWarningMessage?.let { warning ->
+                Text(
+                    text = warning,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
         }
 
         Row(

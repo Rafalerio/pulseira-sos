@@ -41,6 +41,7 @@ class SosSessionRecoveryManager(
     private val stateMachine: SosStateMachine,
     private val realLocationProvider: PhoneLocationProvider,
     private val foregroundStateProvider: AppForegroundStateProvider,
+    private val demoLocationProvider: PhoneLocationProvider? = null,
     private val clock: () -> Instant = { Instant.now() },
 ) {
     suspend fun recoverAndReconcile(): SessionRecoveryResult {
@@ -122,7 +123,11 @@ class SosSessionRecoveryManager(
         val associatedEvent = historyRepository.getEventById(latest.eventId)
         val deviceId = associatedEvent?.deviceId ?: deviceRepository.observePrimaryDevice().first()?.deviceId
 
-        val availability = realLocationProvider.currentAvailability()
+        val availability = if (latest.isSimulatedDemo) {
+            demoLocationProvider?.currentAvailability() ?: PhoneLocationAvailability.AVAILABLE
+        } else {
+            realLocationProvider.currentAvailability()
+        }
         val inForeground = foregroundStateProvider.isAppInForeground()
         val canAutoCapture = latest.isSimulatedDemo ||
             (availability == PhoneLocationAvailability.AVAILABLE && inForeground)

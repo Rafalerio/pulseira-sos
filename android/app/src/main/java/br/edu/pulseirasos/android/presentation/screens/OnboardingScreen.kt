@@ -20,6 +20,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import br.edu.pulseirasos.android.platform.EmergencyChannelState
 import br.edu.pulseirasos.android.platform.PermissionSnapshot
 import br.edu.pulseirasos.android.presentation.ui.BadgeTone
 import br.edu.pulseirasos.android.presentation.ui.InfoRow
@@ -100,6 +101,26 @@ fun OnboardingScreen(
                 label = "Notificações (POST_NOTIFICATIONS)",
                 value = if (permissions.postNotificationsGranted) "Concedida" else "Pendente",
             )
+            InfoRow(
+                label = "Notificações do app",
+                value = if (permissions.appNotificationsEnabled) "Habilitadas" else "Bloqueadas pelo usuário",
+            )
+            InfoRow(
+                label = "Canal 'Emergência SOS Ativa'",
+                value = when (permissions.emergencyChannelState) {
+                    EmergencyChannelState.ENABLED_HIGH -> "Ativo (Importância Alta)"
+                    EmergencyChannelState.ENABLED_DOWNGRADED -> "Ativo (Importância Reduzida)"
+                    EmergencyChannelState.DISABLED_BY_USER -> "Desabilitado pelo usuário"
+                    EmergencyChannelState.NOT_CREATED -> "Não registrado"
+                },
+            )
+            permissions.notificationWarningMessage?.let { warning ->
+                Text(
+                    text = warning,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
             if (missingBleAndNotificationPermissions.isNotEmpty()) {
                 OutlinedButton(
                     onClick = { launcher.launch(missingBleAndNotificationPermissions.toTypedArray()) },

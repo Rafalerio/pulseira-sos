@@ -2,9 +2,6 @@ package br.edu.pulseirasos.android.platform.service
 
 import android.Manifest
 import android.app.ForegroundServiceStartNotAllowedException
-import android.app.Notification
-import android.app.NotificationManager
-import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
@@ -17,21 +14,21 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import androidx.core.location.LocationManagerCompat
-import br.edu.pulseirasos.android.app.MainActivity
 import br.edu.pulseirasos.android.app.SosApplication
 import br.edu.pulseirasos.android.core.ble.BleConnectionPhase
 import br.edu.pulseirasos.android.core.location.ServiceStartOutcome
 import br.edu.pulseirasos.android.core.location.SosServiceController
 import br.edu.pulseirasos.android.platform.NotificationChannelsConfig
+import br.edu.pulseirasos.android.platform.notification.AndroidSosNotificationController
 
 /**
- * Controlador Android para os dois Foreground Services separados (`v1.2 §5.1–5.3 e §8.5`):
+ * Controlador Android exclusivo para os dois Foreground Services separados (`v1.2 §5.1–5.3 e §8.5`):
  * 1. `BleMonitorForegroundService` (`connectedDevice`): dedicado exclusivamente ao enlace BLE real.
  * 2. `SosLocationForegroundService` (`location`): dedicado exclusivamente à captura de localização
- *    do smartphone durante sessão SOS ativa.
+ *    do smartphone durante sessão SOS real ativa.
  *
- * Trata `ForegroundServiceStartNotAllowedException` (API 31+) e `SecurityException` (API 34+)
- * mantendo notificações coerentes com o estado real dos serviços e sem usar mecanismos não oficiais.
+ * A lógica e o estado de notificações locais (`DEMO / MOCK` e modo degradado) residem em
+ * `AndroidSosNotificationController`.
  */
 class AndroidSosServiceController(
     context: Context,
@@ -64,7 +61,10 @@ class AndroidSosServiceController(
         runCatching {
             appContext.stopService(Intent(appContext, BleMonitorForegroundService::class.java))
         }
-        cancelNotification(appContext, NOTIFICATION_ID_BLE_MONITOR)
+        AndroidSosNotificationController.cancelNotification(
+            appContext,
+            AndroidSosNotificationController.NOTIFICATION_ID_BLE_MONITOR,
+        )
     }
 
     override fun startOrUpdateSosLocationService(
@@ -105,31 +105,10 @@ class AndroidSosServiceController(
         runCatching {
             appContext.stopService(Intent(appContext, SosLocationForegroundService::class.java))
         }
-        cancelNotification(appContext, NOTIFICATION_ID_SOS_LOCATION)
-    }
-
-    override fun notifyDegradedSosWithoutLocation(reason: String) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            ContextCompat.checkSelfPermission(appContext, Manifest.permission.POST_NOTIFICATIONS) !=
-            PackageManager.PERMISSION_GRANTED
-        ) {
-            return
-        }
-        val manager = appContext.getSystemService(NotificationManager::class.java) ?: return
-        val notification = buildPrivateNotification(
-            context = appContext,
-            channelId = NotificationChannelsConfig.CHANNEL_EMERGENCY,
-            title = "Emergência SOS ativa — localização indisponível",
-            body = "Abra o aplicativo para iniciar ou retomar a localização do smartphone durante o SOS.",
-            ongoing = false,
-            autoCancel = true,
+        AndroidSosNotificationController.cancelNotification(
+            appContext,
+            AndroidSosNotificationController.NOTIFICATION_ID_SOS_LOCATION,
         )
-        manager.notify(NOTIFICATION_ID_SOS_DEGRADED, notification)
-    }
-
-    override fun clearSosNotifications() {
-        cancelNotification(appContext, NOTIFICATION_ID_SOS_LOCATION)
-        cancelNotification(appContext, NOTIFICATION_ID_SOS_DEGRADED)
     }
 
     private fun startForegroundSafely(intent: Intent, description: String): ServiceStartOutcome {
@@ -152,18 +131,12 @@ class AndroidSosServiceController(
             }
         }
     }
-
-    companion object {
-        internal const val NOTIFICATION_ID_BLE_MONITOR: Int = 4101
-        internal const val NOTIFICATION_ID_SOS_LOCATION: Int = 4102
-        internal const val NOTIFICATION_ID_SOS_DEGRADED: Int = 4103
-    }
 }
 
 /**
  * Foreground Service do tipo `connectedDevice` (`v1.2 §5.1`).
  * Usa `START_NOT_STICKY` e valida no início se há enlace BLE físico configurado/ativo para
- * nunca exibir notificação falsa de monitoramento após morte de processo.
+ * nunca exibir notificação falsa de monitoramento após morte de processo ou em DEMO/MOCK.
  */
 class BleMonitorForegroundService : Service() {
 
@@ -186,14 +159,14 @@ class BleMonitorForegroundService : Service() {
         val container = (application as? SosApplication)?.container
         val bleSnap = container?.bleTransport?.snapshot?.value
         val activePhysicalBle = bleSnap != null &&
-            !bleSnap.isSimulatedDemo &&
-            bleSnap.isContractConfigured &&
-            bleSnap.phase in setOf(
-                BleConnectionPhase.CONNECTING,
-                BleConnectionPhase.DISCOVERING_SERVICES,
-                BleConnectionPhase.ENABLING_NOTIFICATIONS,
-                BleConnectionPhase.READY,
-            )
+                !bleSnap.isSimulatedDemo &&
+                bleSnap.isContractConfigured &&
+                bleSnap.phase in setOf(
+            BleConnectionPhase.CONNECTING,
+            BleConnectionPhase.DISCOVERING_SERVICES,
+            BleConnectionPhase.ENABLING_NOTIFICATIONS,
+            BleConnectionPhase.READY,
+        )
 
         if (!activePhysicalBle) {
             stopSelfSafely()
@@ -202,7 +175,7 @@ class BleMonitorForegroundService : Service() {
 
         val deviceLabel = intent?.getStringExtra(EXTRA_DEVICE_ID) ?: bleSnap?.connectedDeviceId ?: "pulseira"
         val isConnected = intent?.getBooleanExtra(EXTRA_IS_CONNECTED, false) == true ||
-            bleSnap?.phase == BleConnectionPhase.READY
+                bleSnap?.phase == BleConnectionPhase.READY
 
         val bodyText = if (isConnected) {
             "Conectado à pulseira ($deviceLabel) — monitoramento BLE ativo."
@@ -210,13 +183,16 @@ class BleMonitorForegroundService : Service() {
             "Conectando à pulseira ($deviceLabel)..."
         }
 
-        val notification = buildPrivateNotification(
+        val notification = AndroidSosNotificationController.buildSanitizedNotification(
             context = this,
             channelId = NotificationChannelsConfig.CHANNEL_MONITORING,
             title = "Pulseira SOS — Monitoramento BLE",
             body = bodyText,
+            publicTitle = "Pulseira SOS — Monitoramento ativo",
+            publicBody = "Monitoramento da pulseira conectada.",
             ongoing = true,
             autoCancel = false,
+            priority = NotificationCompat.PRIORITY_LOW,
         )
 
         return try {
@@ -227,7 +203,7 @@ class BleMonitorForegroundService : Service() {
             }
             ServiceCompat.startForeground(
                 this,
-                AndroidSosServiceController.NOTIFICATION_ID_BLE_MONITOR,
+                AndroidSosNotificationController.NOTIFICATION_ID_BLE_MONITOR,
                 notification,
                 fgsType,
             )
@@ -235,18 +211,27 @@ class BleMonitorForegroundService : Service() {
         } catch (_: SecurityException) {
             stopSelfSafely()
             START_NOT_STICKY
+        } catch (_: RuntimeException) {
+            stopSelfSafely()
+            START_NOT_STICKY
         }
     }
 
     override fun onDestroy() {
         stopForegroundCompat()
-        cancelNotification(this, AndroidSosServiceController.NOTIFICATION_ID_BLE_MONITOR)
+        AndroidSosNotificationController.cancelNotification(
+            this,
+            AndroidSosNotificationController.NOTIFICATION_ID_BLE_MONITOR,
+        )
         super.onDestroy()
     }
 
     private fun stopSelfSafely() {
         stopForegroundCompat()
-        cancelNotification(this, AndroidSosServiceController.NOTIFICATION_ID_BLE_MONITOR)
+        AndroidSosNotificationController.cancelNotification(
+            this,
+            AndroidSosNotificationController.NOTIFICATION_ID_BLE_MONITOR,
+        )
         stopSelf()
     }
 
@@ -264,8 +249,8 @@ class BleMonitorForegroundService : Service() {
 
 /**
  * Foreground Service do tipo `location` (`v1.2 §5.2, §8.5 e §11.2`).
- * Executado exclusivamente durante uma sessão SOS ativa e com permissão/provedor válidos,
- * exibindo notificação privada que reflete exatamente o estado real da captura.
+ * Executado exclusivamente durante uma sessão SOS real ativa e com permissão/provedor válidos;
+ * nunca executa em sessões `DEMO / MOCK` ou fora de emergência ativa.
  */
 class SosLocationForegroundService : Service() {
 
@@ -277,17 +262,37 @@ class SosLocationForegroundService : Service() {
             return START_NOT_STICKY
         }
 
+        val container = (application as? SosApplication)?.container
+        val sosSnapshot = container?.sosStateMachine?.snapshot?.value
+        val isEmergencyActive = sosSnapshot?.isEmergencyActive == true
+        val isSimulatedDemo = sosSnapshot?.isSimulatedSession == true
+
+        if (!isEmergencyActive || isSimulatedDemo) {
+            stopSelfSafely()
+            return START_NOT_STICKY
+        }
+
         val hasLocationPerm =
-            ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
-                ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+            ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.ACCESS_FINE_LOCATION
+            ) == PackageManager.PERMISSION_GRANTED ||
+                    ContextCompat.checkSelfPermission(
+                        this,
+                        Manifest.permission.ACCESS_COARSE_LOCATION
+                    ) == PackageManager.PERMISSION_GRANTED
 
         val lm = getSystemService(LocationManager::class.java)
         val locationEnabled = lm != null && LocationManagerCompat.isLocationEnabled(lm)
 
-        val container = (application as? SosApplication)?.container
-        val isEmergencyActive = container?.sosStateMachine?.snapshot?.value?.isEmergencyActive == true
-
-        if (!hasLocationPerm || !locationEnabled || !isEmergencyActive) {
+        if (!hasLocationPerm || !locationEnabled) {
+            container?.sosLocationCoordinator?.onLocationServiceStartFailed(
+                if (!hasLocationPerm) {
+                    "Permissão de localização ausente ao iniciar serviço SOS (location)."
+                } else {
+                    "Provedor de localização desativado ao iniciar serviço SOS (location)."
+                },
+            )
             stopSelfSafely()
             return START_NOT_STICKY
         }
@@ -295,13 +300,16 @@ class SosLocationForegroundService : Service() {
         val statusBody = intent?.getStringExtra(EXTRA_STATUS_TEXT)?.takeIf { it.isNotBlank() }
             ?: "Capturando localização do smartphone associado durante a sessão SOS."
 
-        val notification = buildPrivateNotification(
+        val notification = AndroidSosNotificationController.buildSanitizedNotification(
             context = this,
             channelId = NotificationChannelsConfig.CHANNEL_EMERGENCY,
             title = "Emergência SOS Ativa",
             body = statusBody,
+            publicTitle = "Emergência SOS Ativa",
+            publicBody = "Sessão SOS em andamento.",
             ongoing = true,
             autoCancel = false,
+            priority = NotificationCompat.PRIORITY_HIGH,
         )
 
         return try {
@@ -312,12 +320,15 @@ class SosLocationForegroundService : Service() {
             }
             ServiceCompat.startForeground(
                 this,
-                AndroidSosServiceController.NOTIFICATION_ID_SOS_LOCATION,
+                AndroidSosNotificationController.NOTIFICATION_ID_SOS_LOCATION,
                 notification,
                 fgsType,
             )
             START_REDELIVER_INTENT
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            container?.sosLocationCoordinator?.onLocationServiceStartFailed(
+                "Não foi possível promover serviço de localização (${e.javaClass.simpleName}).",
+            )
             stopSelfSafely()
             START_NOT_STICKY
         }
@@ -325,14 +336,20 @@ class SosLocationForegroundService : Service() {
 
     override fun onDestroy() {
         stopForegroundCompat()
-        cancelNotification(this, AndroidSosServiceController.NOTIFICATION_ID_SOS_LOCATION)
+        AndroidSosNotificationController.cancelNotification(
+            this,
+            AndroidSosNotificationController.NOTIFICATION_ID_SOS_LOCATION,
+        )
         (application as? SosApplication)?.container?.sosLocationCoordinator?.onServiceDestroyedBySystem()
         super.onDestroy()
     }
 
     private fun stopSelfSafely() {
         stopForegroundCompat()
-        cancelNotification(this, AndroidSosServiceController.NOTIFICATION_ID_SOS_LOCATION)
+        AndroidSosNotificationController.cancelNotification(
+            this,
+            AndroidSosNotificationController.NOTIFICATION_ID_SOS_LOCATION,
+        )
         stopSelf()
     }
 
@@ -346,40 +363,4 @@ class SosLocationForegroundService : Service() {
         const val EXTRA_EMERGENCY_ID: String = "extra_emergency_id"
         const val EXTRA_STATUS_TEXT: String = "extra_status_text"
     }
-}
-
-private fun cancelNotification(context: Context, notificationId: Int) {
-    runCatching {
-        context.getSystemService(NotificationManager::class.java)?.cancel(notificationId)
-    }
-}
-
-private fun buildPrivateNotification(
-    context: Context,
-    channelId: String,
-    title: String,
-    body: String,
-    ongoing: Boolean,
-    autoCancel: Boolean,
-): Notification {
-    NotificationChannelsConfig.registerAll(context)
-    val openAppIntent = Intent(context, MainActivity::class.java).apply {
-        flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-    }
-    val pendingIntent = PendingIntent.getActivity(
-        context,
-        0,
-        openAppIntent,
-        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-    )
-
-    return NotificationCompat.Builder(context, channelId)
-        .setSmallIcon(android.R.drawable.ic_dialog_alert)
-        .setContentTitle(title)
-        .setContentText(body)
-        .setOngoing(ongoing)
-        .setAutoCancel(autoCancel)
-        .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
-        .setContentIntent(pendingIntent)
-        .build()
 }
