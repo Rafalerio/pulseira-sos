@@ -1,5 +1,6 @@
 package br.edu.pulseirasos.android.core.ble
 
+import br.edu.pulseirasos.android.core.serial.SerialFramingDefaults
 import java.nio.ByteBuffer
 import java.nio.charset.CharacterCodingException
 import java.nio.charset.CodingErrorAction
@@ -26,13 +27,24 @@ sealed interface BleDecodeResult {
 }
 
 /**
- * Abstração substituível de parser/codec de pacotes BLE (`v1.2 §4.4` e `§16`).
+ * Abstração substituível de parser/codec de mensagens da pulseira (`v1.2 §4.4`, `§16` e ADR SPP).
  * Desacoplada de UI, Room e Android Framework (zero `android.*` ou `org.json.*`).
  */
 interface BlePacketCodec {
     val codecIdentifier: String
 
+    /**
+     * Decodifica um quadro de entrada completo já desenquadrado da camada serial SPP (sem `LF`/`CRLF`),
+     * roteando exclusivamente pelo campo JSON `"message_type"`, sem depender de características GATT.
+     */
+    fun decodeInboundFrame(rawBytes: ByteArray): BleDecodeResult
+
+    /**
+     * Decodificador legado acoplado a [BleCharacteristicRole] para compatibilidade temporária com o
+     * adaptador BLE GATT durante a migração para Bluetooth Classic SPP.
+     */
     fun decodeNotification(role: BleCharacteristicRole, rawBytes: ByteArray): BleDecodeResult
+
     fun encodeAck(command: BleAckCommand): Result<ByteArray>
 
     /** Utilitários usados exclusivamente por testes unitários e pelo simulador explícito DEMO/MOCK. */
@@ -41,20 +53,53 @@ interface BlePacketCodec {
 }
 
 /**
- * Codec de referência baseado em envelope JSON UTF-8 plano (`v1.2 §3.5` e `§16`).
+ * Codec de referência baseado em envelope JSON UTF-8 plano (`v1.2 §3.5`, `§16` e ADR SPP).
  *
- * IMPORTANTE: O formato binário físico definitivo ainda depende da escolha do módulo BLE externo
- * e do firmware do Arduino Uno R3. Este codec implementa validação determinística sem `org.json`
- * (evitando stubs do `android.jar` em testes unitários JVM) e pode ser substituído por um codec
- * binário mantendo `BlePacketCodec` intacto.
+ * Mantém dois limites distintos de payload:
+ * - [maxPayloadBytes] (`244` bytes): contrato legado de características BLE GATT.
+ * - [maxSerialPayloadBytes] (`256` bytes provisórios): limite padrão de quadros seriais SPP
+ *   (sujeito à validação com o firmware e buffers UART/SRAM reais do Arduino UNO R3).
+ *
+ * Implementa validação determinística sem `org.json` (evitando stubs do `android.jar` em testes JVM).
  */
 class ReferenceJsonBlePacketCodec(
     private val supportedProtocolVersion: Int = BleProtocol.SUPPORTED_PROTOCOL_VERSION,
     private val minPayloadBytes: Int = BleProtocol.MIN_PAYLOAD_BYTES,
     private val maxPayloadBytes: Int = BleProtocol.MAX_PAYLOAD_BYTES,
+    private val maxSerialPayloadBytes: Int = SerialFramingDefaults.PROVISIONAL_DEFAULT_MAX_LINE_BYTES,
 ) : BlePacketCodec {
 
+    init {
+        require(minPayloadBytes > 0) { "minPayloadBytes deve ser positivo ($minPayloadBytes)" }
+        require(maxPayloadBytes >= minPayloadBytes) {
+            "maxPayloadBytes ($maxPayloadBytes) deve ser >= minPayloadBytes ($minPayloadBytes)"
+        }
+        require(maxSerialPayloadBytes >= minPayloadBytes) {
+            "maxSerialPayloadBytes ($maxSerialPayloadBytes) deve ser >= minPayloadBytes ($minPayloadBytes)"
+        }
+    }
+
     override val codecIdentifier: String = "REF_UTF8_JSON_V1_PENDING_FIRMWARE"
+
+    override fun decodeInboundFrame(rawBytes: ByteArray): BleDecodeResult {
+        val envelope = when (val parsed = parseInboundEnvelope(rawBytes, maxAllowedBytes = maxSerialPayloadBytes)) {
+            is ParsedInboundEnvelope.Invalid -> return parsed.rejected
+            is ParsedInboundEnvelope.Valid -> parsed
+        }
+
+        return when (envelope.messageType) {
+            BleProtocol.MSG_TYPE_SOS_TRIGGER -> decodeSosEventFields(envelope.version, envelope.fields)
+            BleProtocol.MSG_TYPE_DEVICE_STATUS -> decodeDeviceStatusFields(envelope.version, envelope.fields)
+            BleProtocol.MSG_TYPE_ACK -> BleDecodeResult.Rejected(
+                BleCodecError.UNKNOWN_MESSAGE_TYPE,
+                "ACK é mensagem exclusiva de saída (Android -> Pulseira) e não é aceito na entrada",
+            )
+            else -> BleDecodeResult.Rejected(
+                BleCodecError.UNKNOWN_MESSAGE_TYPE,
+                "message_type desconhecido na entrada (${envelope.messageType})",
+            )
+        }
+    }
 
     override fun decodeNotification(role: BleCharacteristicRole, rawBytes: ByteArray): BleDecodeResult {
         if (role == BleCharacteristicRole.APP_COMMAND) {
@@ -63,52 +108,33 @@ class ReferenceJsonBlePacketCodec(
                 "APP_COMMAND é somente escrita (Android -> Pulseira)",
             )
         }
-        if (rawBytes.isEmpty()) {
-            return BleDecodeResult.Rejected(BleCodecError.EMPTY_PAYLOAD, "Payload BLE vazio")
-        }
-        if (rawBytes.size < minPayloadBytes) {
-            return BleDecodeResult.Rejected(
-                BleCodecError.PAYLOAD_TOO_SMALL,
-                "Payload BLE menor que o mínimo (${rawBytes.size} < $minPayloadBytes bytes)",
-            )
-        }
-        if (rawBytes.size > maxPayloadBytes) {
-            return BleDecodeResult.Rejected(
-                BleCodecError.PAYLOAD_TOO_LARGE,
-                "Payload BLE excede o limite de $maxPayloadBytes bytes (${rawBytes.size} bytes)",
-            )
-        }
 
-        val text = decodeStrictUtf8(rawBytes)
-            ?: return BleDecodeResult.Rejected(BleCodecError.INVALID_UTF8, "Bytes BLE não formam UTF-8 válido")
-
-        val fields = FlatJsonParser.parseObject(text)
-            ?: return BleDecodeResult.Rejected(BleCodecError.MALFORMED_SYNTAX, "Estrutura sintática do pacote BLE inválida")
-
-        if (fields.keys.any { it.lowercase() in PROHIBITED_GEO_KEYS }) {
-            return BleDecodeResult.Rejected(
-                BleCodecError.PROHIBITED_LOCATION_FIELD,
-                "Pacote BLE rejeitado: transporte de coordenadas pela pulseira é proibido na arquitetura v1.2",
-            )
+        val envelope = when (val parsed = parseInboundEnvelope(rawBytes, maxAllowedBytes = maxPayloadBytes)) {
+            is ParsedInboundEnvelope.Invalid -> return parsed.rejected
+            is ParsedInboundEnvelope.Valid -> parsed
         }
-
-        val versionVal = fields["protocol_version"]
-            ?: return BleDecodeResult.Rejected(BleCodecError.MISSING_REQUIRED_FIELD, "Campo protocol_version ausente")
-        val version = (versionVal as? FlatJsonValue.LongVal)?.value?.toInt()
-            ?: return BleDecodeResult.Rejected(BleCodecError.INVALID_FIELD_VALUE, "protocol_version deve ser inteiro")
-        if (version != supportedProtocolVersion) {
-            return BleDecodeResult.Rejected(
-                BleCodecError.UNSUPPORTED_PROTOCOL_VERSION,
-                "Versão de protocolo BLE incompatível ($version != $supportedProtocolVersion)",
-            )
-        }
-
-        val messageType = (fields["message_type"] as? FlatJsonValue.StringVal)?.value
-            ?: return BleDecodeResult.Rejected(BleCodecError.MISSING_REQUIRED_FIELD, "Campo message_type ausente ou inválido")
 
         return when (role) {
-            BleCharacteristicRole.SOS_EVENT -> decodeSosEvent(version, messageType, fields)
-            BleCharacteristicRole.DEVICE_STATUS -> decodeDeviceStatus(version, messageType, fields)
+            BleCharacteristicRole.SOS_EVENT -> {
+                if (envelope.messageType != BleProtocol.MSG_TYPE_SOS_TRIGGER) {
+                    BleDecodeResult.Rejected(
+                        BleCodecError.UNKNOWN_MESSAGE_TYPE,
+                        "message_type inesperado em SOS_EVENT (${envelope.messageType})",
+                    )
+                } else {
+                    decodeSosEventFields(envelope.version, envelope.fields)
+                }
+            }
+            BleCharacteristicRole.DEVICE_STATUS -> {
+                if (envelope.messageType != BleProtocol.MSG_TYPE_DEVICE_STATUS) {
+                    BleDecodeResult.Rejected(
+                        BleCodecError.UNKNOWN_MESSAGE_TYPE,
+                        "message_type inesperado em DEVICE_STATUS (${envelope.messageType})",
+                    )
+                } else {
+                    decodeDeviceStatusFields(envelope.version, envelope.fields)
+                }
+            }
             BleCharacteristicRole.APP_COMMAND -> BleDecodeResult.Rejected(
                 BleCodecError.UNEXPECTED_CHARACTERISTIC_ROLE,
                 "Papel inesperado",
@@ -116,17 +142,95 @@ class ReferenceJsonBlePacketCodec(
         }
     }
 
-    private fun decodeSosEvent(
-        version: Int,
-        messageType: String,
-        fields: Map<String, FlatJsonValue>,
-    ): BleDecodeResult {
-        if (messageType != BleProtocol.MSG_TYPE_SOS_TRIGGER) {
-            return BleDecodeResult.Rejected(
-                BleCodecError.UNKNOWN_MESSAGE_TYPE,
-                "message_type inesperado em SOS_EVENT ($messageType)",
+    private sealed interface ParsedInboundEnvelope {
+        data class Valid(
+            val version: Int,
+            val messageType: String,
+            val fields: Map<String, FlatJsonValue>,
+        ) : ParsedInboundEnvelope
+
+        data class Invalid(val rejected: BleDecodeResult.Rejected) : ParsedInboundEnvelope
+    }
+
+    private fun parseInboundEnvelope(rawBytes: ByteArray, maxAllowedBytes: Int): ParsedInboundEnvelope {
+        if (rawBytes.isEmpty()) {
+            return ParsedInboundEnvelope.Invalid(
+                BleDecodeResult.Rejected(BleCodecError.EMPTY_PAYLOAD, "Payload vazio"),
             )
         }
+        if (rawBytes.size < minPayloadBytes) {
+            return ParsedInboundEnvelope.Invalid(
+                BleDecodeResult.Rejected(
+                    BleCodecError.PAYLOAD_TOO_SMALL,
+                    "Payload menor que o mínimo (${rawBytes.size} < $minPayloadBytes bytes)",
+                ),
+            )
+        }
+        if (rawBytes.size > maxAllowedBytes) {
+            return ParsedInboundEnvelope.Invalid(
+                BleDecodeResult.Rejected(
+                    BleCodecError.PAYLOAD_TOO_LARGE,
+                    "Payload excede o limite de $maxAllowedBytes bytes (${rawBytes.size} bytes)",
+                ),
+            )
+        }
+
+        val text = decodeStrictUtf8(rawBytes)
+            ?: return ParsedInboundEnvelope.Invalid(
+                BleDecodeResult.Rejected(BleCodecError.INVALID_UTF8, "Bytes não formam UTF-8 válido"),
+            )
+
+        val fields = FlatJsonParser.parseObject(text)
+            ?: return ParsedInboundEnvelope.Invalid(
+                BleDecodeResult.Rejected(BleCodecError.MALFORMED_SYNTAX, "Estrutura sintática JSON do pacote inválida"),
+            )
+
+        if (fields.keys.any { it.lowercase() in PROHIBITED_GEO_KEYS }) {
+            return ParsedInboundEnvelope.Invalid(
+                BleDecodeResult.Rejected(
+                    BleCodecError.PROHIBITED_LOCATION_FIELD,
+                    "Pacote rejeitado: transporte de coordenadas pela pulseira é proibido na arquitetura v1.2",
+                ),
+            )
+        }
+
+        val versionVal = fields["protocol_version"]
+            ?: return ParsedInboundEnvelope.Invalid(
+                BleDecodeResult.Rejected(BleCodecError.MISSING_REQUIRED_FIELD, "Campo protocol_version ausente"),
+            )
+        val versionLong = (versionVal as? FlatJsonValue.LongVal)?.value
+            ?: return ParsedInboundEnvelope.Invalid(
+                BleDecodeResult.Rejected(BleCodecError.INVALID_FIELD_VALUE, "protocol_version deve ser inteiro"),
+            )
+        if (versionLong != supportedProtocolVersion.toLong()) {
+            return ParsedInboundEnvelope.Invalid(
+                BleDecodeResult.Rejected(
+                    BleCodecError.UNSUPPORTED_PROTOCOL_VERSION,
+                    "Versão de protocolo incompatível ($versionLong != $supportedProtocolVersion)",
+                ),
+            )
+        }
+
+        val messageTypeVal = fields["message_type"]
+            ?: return ParsedInboundEnvelope.Invalid(
+                BleDecodeResult.Rejected(BleCodecError.MISSING_REQUIRED_FIELD, "Campo message_type ausente"),
+            )
+        val messageType = (messageTypeVal as? FlatJsonValue.StringVal)?.value
+            ?: return ParsedInboundEnvelope.Invalid(
+                BleDecodeResult.Rejected(BleCodecError.INVALID_FIELD_VALUE, "Campo message_type deve ser string"),
+            )
+
+        return ParsedInboundEnvelope.Valid(
+            version = versionLong.toInt(),
+            messageType = messageType,
+            fields = fields,
+        )
+    }
+
+    private fun decodeSosEventFields(
+        version: Int,
+        fields: Map<String, FlatJsonValue>,
+    ): BleDecodeResult {
         val deviceId = (fields["device_id"] as? FlatJsonValue.StringVal)?.value?.trim()
             ?: return BleDecodeResult.Rejected(BleCodecError.MISSING_REQUIRED_FIELD, "Campo device_id ausente")
         val eventId = (fields["event_id"] as? FlatJsonValue.StringVal)?.value?.trim()
@@ -156,17 +260,10 @@ class ReferenceJsonBlePacketCodec(
         )
     }
 
-    private fun decodeDeviceStatus(
+    private fun decodeDeviceStatusFields(
         version: Int,
-        messageType: String,
         fields: Map<String, FlatJsonValue>,
     ): BleDecodeResult {
-        if (messageType != BleProtocol.MSG_TYPE_DEVICE_STATUS) {
-            return BleDecodeResult.Rejected(
-                BleCodecError.UNKNOWN_MESSAGE_TYPE,
-                "message_type inesperado em DEVICE_STATUS ($messageType)",
-            )
-        }
         val deviceId = (fields["device_id"] as? FlatJsonValue.StringVal)?.value?.trim()
             ?: return BleDecodeResult.Rejected(BleCodecError.MISSING_REQUIRED_FIELD, "Campo device_id ausente")
         val operationalState = (fields["state"] as? FlatJsonValue.StringVal)?.value?.trim()
@@ -181,18 +278,23 @@ class ReferenceJsonBlePacketCodec(
 
         val firmwareVersion = when (val fw = fields["firmware_version"]) {
             null, FlatJsonValue.NullVal -> null
-            is FlatJsonValue.StringVal -> fw.value.trim().takeIf { it.isNotEmpty() }
+            is FlatJsonValue.StringVal -> {
+                val trimmed = fw.value.trim()
+                if (trimmed.length > BleProtocol.MAX_IDENTIFIER_LENGTH) {
+                    return BleDecodeResult.Rejected(BleCodecError.INVALID_FIELD_VALUE, "firmware_version excede limite")
+                }
+                trimmed.takeIf { it.isNotEmpty() }
+            }
             else -> return BleDecodeResult.Rejected(BleCodecError.INVALID_FIELD_VALUE, "firmware_version inválido")
         }
 
         val battery = when (val bat = fields["battery_pct"]) {
             null, FlatJsonValue.NullVal -> null
             is FlatJsonValue.LongVal -> {
-                val pct = bat.value.toInt()
-                if (pct !in 0..100) {
+                if (bat.value !in 0L..100L) {
                     return BleDecodeResult.Rejected(BleCodecError.INVALID_FIELD_VALUE, "battery_pct fora de [0, 100]")
                 }
-                pct
+                bat.value.toInt()
             }
             else -> return BleDecodeResult.Rejected(BleCodecError.INVALID_FIELD_VALUE, "battery_pct deve ser inteiro")
         }
