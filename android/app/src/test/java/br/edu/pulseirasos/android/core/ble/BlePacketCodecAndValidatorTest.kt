@@ -420,4 +420,176 @@ class BlePacketCodecAndValidatorTest {
         val encodedWire = (encoder.encode(ackLocal) as SerialFrameEncodeResult.Encoded).framedBytes
         assertArrayEquals(ackLocal + byteArrayOf(SerialFramingDefaults.LF_BYTE), encodedWire)
     }
+
+    @Test
+    fun `FlatJsonParser supports all RFC 8259 string escapes including unicode and surrogate pairs`() {
+        val raw = (
+            """{"protocol_version":1,"message_type":"DEVICE_STATUS","device_id":"P\/1",""" +
+                """"state":"OK\b\f\n\r\t\"\\","firmware_version":"\u0041\u00e3-\uD83D\uDE80-\uD834\uDD1E","battery_pct":null}"""
+            ).toByteArray(StandardCharsets.UTF_8)
+
+        val result = codec.decodeInboundFrame(raw)
+        assertTrue("Resultado inesperado: $result", result is BleDecodeResult.DeviceStatusDecoded)
+        val payload = (result as BleDecodeResult.DeviceStatusDecoded).payload
+        assertEquals("P/1", payload.deviceId)
+        assertEquals("OK\b\u000C\n\r\t\"\\", payload.operationalState)
+        assertEquals("Aã-\uD83D\uDE80-\uD834\uDD1E", payload.firmwareVersion)
+    }
+
+    @Test
+    fun `FlatJsonParser rejects invalid escapes, incomplete unicode, and lone surrogates`() {
+        val invalidEscapes = listOf(
+            """{"protocol_version":1,"message_type":"DEVICE_STATUS","device_id":"P1","state":"\'"}""",
+            """{"protocol_version":1,"message_type":"DEVICE_STATUS","device_id":"P1","state":"\a"}""",
+            """{"protocol_version":1,"message_type":"DEVICE_STATUS","device_id":"P1","state":"\v"}""",
+            """{"protocol_version":1,"message_type":"DEVICE_STATUS","device_id":"P1","state":"\0"}""",
+            """{"protocol_version":1,"message_type":"DEVICE_STATUS","device_id":"P1","state":"\x41"}""",
+            """{"protocol_version":1,"message_type":"DEVICE_STATUS","device_id":"P1","state":"\u12"}""",
+            """{"protocol_version":1,"message_type":"DEVICE_STATUS","device_id":"P1","state":"\u123G"}""",
+            """{"protocol_version":1,"message_type":"DEVICE_STATUS","device_id":"P1","state":"\uD83D"}""",
+            """{"protocol_version":1,"message_type":"DEVICE_STATUS","device_id":"P1","state":"\uD83D\u0041"}""",
+            """{"protocol_version":1,"message_type":"DEVICE_STATUS","device_id":"P1","state":"\uD83D\uD83D"}""",
+            """{"protocol_version":1,"message_type":"DEVICE_STATUS","device_id":"P1","state":"\uDE80"}""",
+        )
+
+        for (json in invalidEscapes) {
+            val result = codec.decodeInboundFrame(json.toByteArray(StandardCharsets.UTF_8))
+            assertTrue("Deveria rejeitar $json", result is BleDecodeResult.Rejected)
+            assertEquals(
+                "Erro inesperado para $json",
+                BleCodecError.MALFORMED_SYNTAX,
+                (result as BleDecodeResult.Rejected).error,
+            )
+        }
+    }
+
+    @Test
+    fun `FlatJsonParser rejects unescaped ASCII control characters inside JSON strings`() {
+        val controlChars = listOf('\u0000', '\b', '\t', '\n', '\u000C', '\r', '\u001F')
+        for (ctrl in controlChars) {
+            val json =
+                """{"protocol_version":1,"message_type":"DEVICE_STATUS","device_id":"P1","state":"OK${ctrl}1"}"""
+            val result = codec.decodeInboundFrame(json.toByteArray(StandardCharsets.UTF_8)) as BleDecodeResult.Rejected
+            assertEquals(
+                "Controle 0x${ctrl.code.toString(16)} não escapado deveria gerar MALFORMED_SYNTAX",
+                BleCodecError.MALFORMED_SYNTAX,
+                result.error,
+            )
+        }
+    }
+
+    @Test
+    fun `FlatJsonParser validates RFC 8259 numbers and rejects malformed numbers`() {
+        // Números válidos pela RFC 8259: -0 em sequence vira 0L; fração/expoente em campo extra é válido no parser
+        val validZeroAndDecimalExtra =
+            """{"protocol_version":1,"message_type":"SOS_TRIGGER","device_id":"P1","event_id":"e1","sequence":-0,"rssi":-42.5e+1}"""
+                .toByteArray(StandardCharsets.UTF_8)
+        val validRes = codec.decodeInboundFrame(validZeroAndDecimalExtra)
+        assertTrue(validRes is BleDecodeResult.SosEventDecoded)
+        assertEquals(0L, (validRes as BleDecodeResult.SosEventDecoded).payload.sequence)
+
+        // Número JSON válido (decimal/exponencial) em campo inteiro obrigatório é rejeitado semanticamente
+        val decimalInIntField =
+            """{"protocol_version":1,"message_type":"SOS_TRIGGER","device_id":"P1","event_id":"e1","sequence":1.5}"""
+                .toByteArray(StandardCharsets.UTF_8)
+        assertEquals(
+            BleCodecError.INVALID_FIELD_VALUE,
+            (codec.decodeInboundFrame(decimalInIntField) as BleDecodeResult.Rejected).error,
+        )
+
+        // Formatos numéricos proibidos pela RFC 8259 devem gerar MALFORMED_SYNTAX
+        val malformedNumbers = listOf(
+            "00",
+            "01",
+            "-01",
+            "+1",
+            "-",
+            ".5",
+            "1.",
+            "0.",
+            "1e",
+            "1E+",
+            "1e-",
+            "0x10",
+            "\u0661",
+            "12abc",
+        )
+        for (badNum in malformedNumbers) {
+            val json =
+                """{"protocol_version":1,"message_type":"SOS_TRIGGER","device_id":"P1","event_id":"e1","sequence":$badNum}"""
+            val res = codec.decodeInboundFrame(json.toByteArray(StandardCharsets.UTF_8)) as BleDecodeResult.Rejected
+            assertEquals(
+                "Número malformado '$badNum' deveria gerar MALFORMED_SYNTAX",
+                BleCodecError.MALFORMED_SYNTAX,
+                res.error,
+            )
+        }
+    }
+
+    @Test
+    fun `FlatJsonParser accepts only RFC 8259 whitespace and preserves strict UTF-8 and escaped key checks`() {
+        // Whitespace RFC 8259 válido (espaço, \t, \n, \r) antes, dentro e depois do objeto
+        val validWhitespace =
+            " \t\r\n{\n\t\"protocol_version\" : 1 ,\r\"message_type\" : \"SOS_TRIGGER\" , \"device_id\" : \"P1\" , \"event_id\" : \"e1\" , \"sequence\" : 1 }\r\n\t "
+                .toByteArray(StandardCharsets.UTF_8)
+        assertTrue(codec.decodeInboundFrame(validWhitespace) is BleDecodeResult.SosEventDecoded)
+
+        // Caracteres não permitidos como whitespace JSON (NUL, VT, FF, NBSP, BOM, LS)
+        val nonJsonWhitespace = listOf(
+            "\u0000",
+            "\u000B",
+            "\u000C",
+            "\u00A0",
+            "\u2000",
+            "\u2028",
+            "\uFEFF",
+        )
+        val base = """{"protocol_version":1,"message_type":"DEVICE_STATUS","device_id":"P1","state":"READY"}"""
+        for (ws in nonJsonWhitespace) {
+            val leading = (ws + base).toByteArray(StandardCharsets.UTF_8)
+            val trailing = (base + ws).toByteArray(StandardCharsets.UTF_8)
+            val inside =
+                ("""{"protocol_version":$ws""" + """1,"message_type":"DEVICE_STATUS","device_id":"P1","state":"READY"}""")
+                    .toByteArray(StandardCharsets.UTF_8)
+
+            assertEquals(BleCodecError.MALFORMED_SYNTAX, (codec.decodeInboundFrame(leading) as BleDecodeResult.Rejected).error)
+            assertEquals(BleCodecError.MALFORMED_SYNTAX, (codec.decodeInboundFrame(trailing) as BleDecodeResult.Rejected).error)
+            assertEquals(BleCodecError.MALFORMED_SYNTAX, (codec.decodeInboundFrame(inside) as BleDecodeResult.Rejected).error)
+        }
+
+        // Chave duplicada equivalente após decodificação de escape \uXXXX
+        val dupEscapedKey =
+            """{"protocol_version":1,"message_type":"DEVICE_STATUS","device_id":"P1","device\u005fid":"P2","state":"READY"}"""
+                .toByteArray(StandardCharsets.UTF_8)
+        assertEquals(
+            BleCodecError.MALFORMED_SYNTAX,
+            (codec.decodeInboundFrame(dupEscapedKey) as BleDecodeResult.Rejected).error,
+        )
+
+        // Chave geográfica proibida disfarçada com escape \uXXXX continua bloqueada
+        val geoEscapedKey =
+            """{"protocol_version":1,"message_type":"SOS_TRIGGER","device_id":"P1","event_id":"e1","sequence":1,"lat\u0069tude":-23}"""
+                .toByteArray(StandardCharsets.UTF_8)
+        assertEquals(
+            BleCodecError.PROHIBITED_LOCATION_FIELD,
+            (codec.decodeInboundFrame(geoEscapedKey) as BleDecodeResult.Rejected).error,
+        )
+
+        // UTF-8 inválido (overlong / surrogate UTF-8 CESU-8)
+        val cesu8Surrogate = byteArrayOf(
+            '{'.code.toByte(),
+            '"'.code.toByte(),
+            'a'.code.toByte(),
+            '"'.code.toByte(),
+            ':'.code.toByte(),
+            0xED.toByte(),
+            0xA0.toByte(),
+            0x80.toByte(),
+            '}'.code.toByte(),
+        )
+        assertEquals(
+            BleCodecError.INVALID_UTF8,
+            (codec.decodeInboundFrame(cesu8Surrogate) as BleDecodeResult.Rejected).error,
+        )
+    }
 }

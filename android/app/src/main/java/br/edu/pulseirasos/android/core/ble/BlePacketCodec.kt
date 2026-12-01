@@ -381,10 +381,19 @@ class ReferenceJsonBlePacketCodec(
             when (ch) {
                 '"' -> append("\\\"")
                 '\\' -> append("\\\\")
+                '\b' -> append("\\b")
+                '\u000C' -> append("\\f")
                 '\n' -> append("\\n")
                 '\r' -> append("\\r")
                 '\t' -> append("\\t")
-                else -> append(ch)
+                else -> {
+                    if (ch.code < 0x20) {
+                        append("\\u")
+                        append(ch.code.toString(16).padStart(4, '0'))
+                    } else {
+                        append(ch)
+                    }
+                }
             }
         }
     }
@@ -392,68 +401,105 @@ class ReferenceJsonBlePacketCodec(
     private sealed interface FlatJsonValue {
         data class StringVal(val value: String) : FlatJsonValue
         data class LongVal(val value: Long) : FlatJsonValue
+        data class DecimalOrBigNumberVal(val raw: String) : FlatJsonValue
         data class BoolVal(val value: Boolean) : FlatJsonValue
         data object NullVal : FlatJsonValue
     }
 
     /**
-     * Parser JSON plano determinístico para envelopes BLE sem dependência de bibliotecas externas
-     * nem de `org.json.JSONObject` (stub no `android.jar` durante testes unitários locais).
+     * Parser JSON plano determinístico conforme RFC 8259 (apenas objetos planos) para envelopes
+     * da pulseira sem dependência de bibliotecas externas nem de `org.json.JSONObject`
+     * (stub no `android.jar` durante testes unitários JVM).
      */
     private object FlatJsonParser {
         fun parseObject(src: String): Map<String, FlatJsonValue>? {
-            val s = src.trim()
-            if (s.length < 2 || s.first() != '{' || s.last() != '}') return null
-            var idx = 1
-            val end = s.length - 1
+            var idx = skipWs(src, 0)
+            if (idx >= src.length || src[idx] != '{') return null
+            idx = skipWs(src, idx + 1)
             val result = LinkedHashMap<String, FlatJsonValue>()
 
-            idx = skipWs(s, idx, end)
-            if (idx == end) return result
-
-            while (idx < end) {
-                idx = skipWs(s, idx, end)
-                val (key, afterKey) = readString(s, idx, end) ?: return null
-                if (result.containsKey(key)) return null // chaves duplicadas rejeitadas
-                idx = skipWs(s, afterKey, end)
-                if (idx >= end || s[idx] != ':') return null
-                idx = skipWs(s, idx + 1, end)
-                val (value, afterVal) = readValue(s, idx, end) ?: return null
-                result[key] = value
-                idx = skipWs(s, afterVal, end)
-                if (idx == end) break
-                if (s[idx] != ',') return null
-                idx += 1
-                idx = skipWs(s, idx, end)
-                if (idx == end) return null // vírgula pendente no fim é inválida em JSON
+            if (idx < src.length && src[idx] == '}') {
+                idx = skipWs(src, idx + 1)
+                return if (idx == src.length) result else null
             }
-            return result
+
+            while (idx < src.length) {
+                val (key, afterKey) = readString(src, idx) ?: return null
+                if (result.containsKey(key)) return null // chaves duplicadas rejeitadas
+                idx = skipWs(src, afterKey)
+                if (idx >= src.length || src[idx] != ':') return null
+                idx = skipWs(src, idx + 1)
+                val (value, afterVal) = readValue(src, idx) ?: return null
+                result[key] = value
+                idx = skipWs(src, afterVal)
+                if (idx >= src.length) return null
+                if (src[idx] == '}') {
+                    idx = skipWs(src, idx + 1)
+                    return if (idx == src.length) result else null
+                }
+                if (src[idx] != ',') return null
+                idx = skipWs(src, idx + 1)
+                if (idx >= src.length || src[idx] != '"') return null // vírgula pendente rejeitada
+            }
+            return null
         }
 
-        private fun skipWs(s: String, start: Int, end: Int): Int {
+        private fun isJsonWhitespace(c: Char): Boolean =
+            c == ' ' || c == '\t' || c == '\n' || c == '\r'
+
+        private fun skipWs(s: String, start: Int): Int {
             var i = start
-            while (i < end && s[i].isWhitespace()) i++
+            while (i < s.length && isJsonWhitespace(s[i])) i++
             return i
         }
 
-        private fun readString(s: String, start: Int, end: Int): Pair<String, Int>? {
-            if (start >= end || s[start] != '"') return null
+        private fun readString(s: String, start: Int): Pair<String, Int>? {
+            if (start >= s.length || s[start] != '"') return null
             val sb = StringBuilder()
             var i = start + 1
-            while (i < end) {
+            while (i < s.length) {
                 val c = s[i]
                 if (c == '"') return sb.toString() to (i + 1)
-                if (c < ' ') return null
+                if (c.code < 0x20) return null // caracteres de controle não escapados proibidos na RFC 8259
                 if (c == '\\') {
                     i += 1
-                    if (i >= end) return null
+                    if (i >= s.length) return null
                     when (val esc = s[i]) {
                         '"', '\\', '/' -> sb.append(esc)
+                        'b' -> sb.append('\b')
+                        'f' -> sb.append('\u000C')
                         'n' -> sb.append('\n')
                         'r' -> sb.append('\r')
                         't' -> sb.append('\t')
+                        'u' -> {
+                            val codeUnit = parseHex4(s, i + 1) ?: return null
+                            i += 4
+                            if (codeUnit in 0xD800..0xDBFF) {
+                                // High surrogate exige low surrogate imediato via \uXXXX
+                                if (i + 6 >= s.length || s[i + 1] != '\\' || s[i + 2] != 'u') {
+                                    return null
+                                }
+                                val lowUnit = parseHex4(s, i + 3) ?: return null
+                                if (lowUnit !in 0xDC00..0xDFFF) return null
+                                sb.append(codeUnit.toChar())
+                                sb.append(lowUnit.toChar())
+                                i += 6
+                            } else if (codeUnit in 0xDC00..0xDFFF) {
+                                // Low surrogate isolado é inválido em Unicode/JSON
+                                return null
+                            } else {
+                                sb.append(codeUnit.toChar())
+                            }
+                        }
                         else -> return null
                     }
+                } else if (c.isHighSurrogate()) {
+                    if (i + 1 >= s.length || !s[i + 1].isLowSurrogate()) return null
+                    sb.append(c)
+                    sb.append(s[i + 1])
+                    i += 1
+                } else if (c.isLowSurrogate()) {
+                    return null
                 } else {
                     sb.append(c)
                 }
@@ -462,40 +508,93 @@ class ReferenceJsonBlePacketCodec(
             return null
         }
 
-        private fun readValue(s: String, start: Int, end: Int): Pair<FlatJsonValue, Int>? {
-            if (start >= end) return null
-            return when (val c = s[start]) {
-                '"' -> readString(s, start, end)?.let { (v, next) -> FlatJsonValue.StringVal(v) to next }
-                't' -> if (s.regionMatches(start, "true", 0, 4) && isDelimiter(s, start + 4, end)) {
+        private fun parseHex4(s: String, start: Int): Int? {
+            if (start + 4 > s.length) return null
+            var acc = 0
+            for (offset in 0 until 4) {
+                val digit = hexValue(s[start + offset])
+                if (digit < 0) return null
+                acc = (acc shl 4) or digit
+            }
+            return acc
+        }
+
+        private fun hexValue(c: Char): Int = when (c) {
+            in '0'..'9' -> c.code - '0'.code
+            in 'a'..'f' -> c.code - 'a'.code + 10
+            in 'A'..'F' -> c.code - 'A'.code + 10
+            else -> -1
+        }
+
+        private fun readValue(s: String, start: Int): Pair<FlatJsonValue, Int>? {
+            if (start >= s.length) return null
+            return when (s[start]) {
+                '"' -> readString(s, start)?.let { (v, next) -> FlatJsonValue.StringVal(v) to next }
+                't' -> if (s.regionMatches(start, "true", 0, 4) && isValueTerminator(s, start + 4)) {
                     FlatJsonValue.BoolVal(true) to (start + 4)
                 } else {
                     null
                 }
-                'f' -> if (s.regionMatches(start, "false", 0, 5) && isDelimiter(s, start + 5, end)) {
+                'f' -> if (s.regionMatches(start, "false", 0, 5) && isValueTerminator(s, start + 5)) {
                     FlatJsonValue.BoolVal(false) to (start + 5)
                 } else {
                     null
                 }
-                'n' -> if (s.regionMatches(start, "null", 0, 4) && isDelimiter(s, start + 4, end)) {
+                'n' -> if (s.regionMatches(start, "null", 0, 4) && isValueTerminator(s, start + 4)) {
                     FlatJsonValue.NullVal to (start + 4)
                 } else {
                     null
                 }
-                '-', in '0'..'9' -> {
-                    var i = start
-                    if (s[i] == '-') i++
-                    if (i >= end || !s[i].isDigit()) return null
-                    while (i < end && s[i].isDigit()) i++
-                    if (!isDelimiter(s, i, end)) return null
-                    val parsed = s.substring(start, i).toLongOrNull() ?: return null
-                    FlatJsonValue.LongVal(parsed) to i
-                }
+                '-', in '0'..'9' -> readNumber(s, start)
                 else -> null
             }
         }
 
-        private fun isDelimiter(s: String, idx: Int, end: Int): Boolean =
-            idx == end || s[idx] == ',' || s[idx].isWhitespace()
+        private fun readNumber(s: String, start: Int): Pair<FlatJsonValue, Int>? {
+            var i = start
+            if (s[i] == '-') i++
+            if (i >= s.length) return null
+
+            if (s[i] == '0') {
+                i++
+                // Zeros à esquerda (ex.: 00, 01, -01) são proibidos pela RFC 8259
+                if (i < s.length && s[i] in '0'..'9') return null
+            } else if (s[i] in '1'..'9') {
+                i++
+                while (i < s.length && s[i] in '0'..'9') i++
+            } else {
+                return null
+            }
+
+            var isIntegerLexeme = true
+            if (i < s.length && s[i] == '.') {
+                isIntegerLexeme = false
+                i++
+                if (i >= s.length || s[i] !in '0'..'9') return null
+                while (i < s.length && s[i] in '0'..'9') i++
+            }
+
+            if (i < s.length && (s[i] == 'e' || s[i] == 'E')) {
+                isIntegerLexeme = false
+                i++
+                if (i < s.length && (s[i] == '+' || s[i] == '-')) i++
+                if (i >= s.length || s[i] !in '0'..'9') return null
+                while (i < s.length && s[i] in '0'..'9') i++
+            }
+
+            if (!isValueTerminator(s, i)) return null
+            val raw = s.substring(start, i)
+            val parsedValue = if (isIntegerLexeme) {
+                raw.toLongOrNull()?.let { FlatJsonValue.LongVal(it) }
+                    ?: FlatJsonValue.DecimalOrBigNumberVal(raw)
+            } else {
+                FlatJsonValue.DecimalOrBigNumberVal(raw)
+            }
+            return parsedValue to i
+        }
+
+        private fun isValueTerminator(s: String, idx: Int): Boolean =
+            idx < s.length && (s[idx] == ',' || s[idx] == '}' || isJsonWhitespace(s[idx]))
     }
 
     companion object {
