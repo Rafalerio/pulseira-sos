@@ -112,7 +112,12 @@ class BleSosCoordinator(
     }
 
     suspend fun processInboundNotification(inbound: BleInboundNotification) {
-        when (val decoded = codec.decodeNotification(inbound.role, inbound.rawPayload)) {
+        val decoded = if (inbound.role != null) {
+            codec.decodeNotification(inbound.role, inbound.rawPayload)
+        } else {
+            codec.decodeInboundFrame(inbound.rawPayload)
+        }
+        when (decoded) {
             is BleDecodeResult.Rejected -> {
                 appendDiagnostic(
                     category = BleDiagnosticCategory.CODEC_REJECTED,
