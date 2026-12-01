@@ -5,7 +5,7 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
-    <!-- Comunicação BLE GATT com dispositivo associado (sem BLUETOOTH_SCAN, pois não há varredura livre) -->
+    <!-- Comunicação Bluetooth Classic SPP/RFCOMM com dispositivo previamente pareado (sem BLUETOOTH_SCAN) -->
     <uses-permission
         android:name="android.permission.BLUETOOTH"
         android:maxSdkVersion="30" />
@@ -17,7 +17,7 @@
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
 
     <!-- Foreground Services separados por responsabilidade (v1.2 §5.1–5.2 e §8.5):
-         - connectedDevice: monitoramento/conexão BLE com a pulseira;
+         - connectedDevice: monitoramento/conexão Bluetooth Classic SPP com a pulseira;
          - location: captura de coordenadas do telefone somente durante sessão SOS ativa. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
@@ -44,7 +44,7 @@
             </intent-filter>
         </activity>
 
-        <!-- Serviço dedicado exclusivamente à conexão BLE com a pulseira (nunca coleta localização) -->
+        <!-- Serviço dedicado exclusivamente à conexão Bluetooth Classic SPP com a pulseira (nunca coleta localização) -->
         <service
             android:name=".platform.service.BleMonitorForegroundService"
             android:enabled="true"

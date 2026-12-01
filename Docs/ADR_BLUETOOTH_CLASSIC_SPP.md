@@ -1,13 +1,13 @@
 # ADR — Migração do Transporte Físico de BLE GATT para Bluetooth Classic SPP/RFCOMM
 
-- **Status:** Proposto / Formalização Arquitetural (Tarefa 01 — sem alteração de código de produção)
+- **Status:** Implementado no Software Android (Pendente de Validação em Hardware Real UNO R3 + HC-06)
 - **Data:** 2026-12-01
-- **Repositório / Branch de referência:** `Rafalerio/pulseira-sos` (`main`)
+- **Repositório / Branch de referência:** `Rafalerio/pulseira-sos` (`feat/android-classic-spp-integration`)
 - **Escopo deste repositório:** Software Android nativo em Kotlin, contratos/regras Firebase e portal web. Hardware, eletrônica e firmware da pulseira são dependências externas de integração.
 - **Documentos impactados/substituídos no transporte físico:** substitui as seções exclusivas de transporte físico BLE GATT e características GATT em [`Docs/Pulseira_SOS_Android_v1.2.md`](file:///c:/Users/Jessica/Documents/Projetos/pulseira-sos/Docs/Pulseira_SOS_Android_v1.2.md) e [`Docs/Pulseira_SOS_Hardware_BLE_Etapa03.md`](file:///c:/Users/Jessica/Documents/Projetos/pulseira-sos/Docs/Pulseira_SOS_Hardware_BLE_Etapa03.md). Preserva integralmente a arquitetura v1.2 de localização exclusiva do smartphone, máquina de estados SOS, Room/Outbox e contratos Firebase.
 
 > [!NOTE]
-> Este ADR diferencia explicitamente **fatos observados no código atual**, **decisões arquiteturais confirmadas**, **propostas de contrato serial pendentes de validação com o firmware** e **decisões em aberto que exigem definição humana**.
+> Este ADR diferencia explicitamente **o que já está implementado e testado por suítes JVM/compilação no aplicativo Android**, **propostas de contrato serial pendentes de validação com o firmware** (incluindo o limite provisório de **256 bytes** por linha) e **decisões em aberto que exigem definição humana e teste real em bancada com HC-06**.
 
 ---
 
@@ -16,17 +16,14 @@
 ### 1.1 Contexto físico vigente
 
 - **Hardware da pulseira (externo ao repositório):** **Arduino UNO R3 (ATmega328P)** acoplado ao módulo **HC-06**.
-- **Aplicativo:** Android nativo em Kotlin (`minSdk = 26`, `targetSdk = 35`), contendo coordenador SOS, codec JSON plano de referência, validador semântico, persistência Room (`PulseiraSosDatabase` v3), Outbox (`pending_operations`), simulador `DEMO / MOCK`, serviço em primeiro plano de monitoramento/localização e integração backend.
+- **Aplicativo:** Android nativo em Kotlin (`minSdk = 26`, `targetSdk = 35`), utilizando `AndroidClassicSppTransport` (`BluetoothSocket` RFCOMM) como transporte físico padrão no `AppContainer`, além de `SerialFrameDecoder`/`SerialFrameEncoder`, `ReferenceJsonBlePacketCodec` (com `decodeInboundFrame`), `BlePacketValidator`, `BleSosCoordinator`, Room (`PulseiraSosDatabase` v3), Outbox (`pending_operations`), simulador `DEMO / MOCK`, serviços em primeiro plano e integração backend.
 - **Papel do smartphone e da pulseira (invariante v1.2):** o smartphone permanece com o usuário. A pulseira atua apenas como disparador físico de emergência (`SOS_TRIGGER`) e emissor espontâneo de status técnico (`DEVICE_STATUS`). Toda captura de coordenadas ocorre **exclusivamente no smartphone Android** durante uma sessão SOS ativa.
 
-### 1.2 Incompatibilidade do transporte atual (`BLE GATT`) com o HC-06
+### 1.2 Por que o transporte BLE GATT foi substituído no aplicativo
 
-A inspeção do código atual confirma que o adaptador físico implementado é exclusivamente BLE GATT:
+Anteriormente, o único adaptador físico no código era [`AndroidBleGattAdapter.kt`](file:///c:/Users/Jessica/Documents/Projetos/pulseira-sos/android/app/src/main/java/br/edu/pulseirasos/android/platform/ble/AndroidBleGattAdapter.kt) (`BluetoothDevice.TRANSPORT_LE` + 4 UUIDs `"UNCONFIGURED"` em `BleGattConfig`), mantido hoje apenas como implementação legada **não instanciada** pelo [`AppContainer.kt`](file:///c:/Users/Jessica/Documents/Projetos/pulseira-sos/android/app/src/main/java/br/edu/pulseirasos/android/app/AppContainer.kt).
 
-- [`AndroidBleGattAdapter.kt`](file:///c:/Users/Jessica/Documents/Projetos/pulseira-sos/android/app/src/main/java/br/edu/pulseirasos/android/platform/ble/AndroidBleGattAdapter.kt) conecta com `BluetoothDevice.TRANSPORT_LE`, realiza descoberta de serviços (`discoverServices`), exige 3 características mapeadas em `BleCharacteristicRole` (`SOS_EVENT`, `DEVICE_STATUS`, `APP_COMMAND`) e habilita descritores CCCD (`00002902-0000-1000-8000-00805f9b34fb`).
-- Em [`build.gradle.kts`](file:///c:/Users/Jessica/Documents/Projetos/pulseira-sos/android/app/build.gradle.kts), os campos `BLE_SERVICE_UUID`, `BLE_SOS_EVENT_CHAR_UUID`, `BLE_DEVICE_STATUS_CHAR_UUID` e `BLE_APP_COMMAND_CHAR_UUID` estão todos como `"UNCONFIGURED"`, mantendo `BleGattConfig.isConfigured == false` e o adaptador físico permanentemente bloqueado em `BleConnectionPhase.UNCONFIGURED`.
-
-O módulo **HC-06** opera exclusivamente em **Bluetooth Classic 2.0+EDR** utilizando o perfil **Serial Port Profile (SPP)** sobre **RFCOMM** no papel de *Slave*. Ele **não implementa Bluetooth Low Energy (BLE) nem servidor GATT** (não existem serviços GATT customizados, características `Notify`/`Write` ou descritores CCCD). Portanto, o transporte BLE GATT nunca conseguirá se comunicar com o hardware UNO R3 + HC-06.
+O módulo **HC-06** opera exclusivamente em **Bluetooth Classic 2.0+EDR** utilizando o perfil **Serial Port Profile (SPP)** sobre **RFCOMM** no papel de *Slave* e **não implementa BLE nem servidor GATT**. Por isso, o aplicativo passou a instanciar [`AndroidClassicSppTransport`](file:///c:/Users/Jessica/Documents/Projetos/pulseira-sos/android/app/src/main/java/br/edu/pulseirasos/android/platform/bluetooth/AndroidClassicSppTransport.kt) como transporte físico vigente.
 
 ### 1.3 Benefícios da migração para Bluetooth Classic SPP/RFCOMM
 
@@ -51,9 +48,9 @@ A arquitetura de comunicação com a pulseira é organizada em **cinco camadas c
 ```mermaid
 flowchart TB
     HW["Hardware Externo<br/>Arduino UNO R3 + Botão S1 + HC-06 (SPP Slave)"]
-    L1["Camada 1 — Transporte Físico (Platform Android)<br/>ClassicSppTransport (BluetoothSocket RFCOMM, InputStream/OutputStream, Dispatchers.IO)"]
-    L2["Camada 2 — Framing Serial (Core Kotlin Puro)<br/>SerialLineFramer (acumulação por byte/chunk, LF/CRLF, limite 244B, descarte overflow)"]
-    L3["Camada 3 — Codec de Protocolo (Core Kotlin Puro)<br/>ReferenceJsonBlePacketCodec (JSON plano UTF-8, roteamento por message_type, bloqueio geo)"]
+    L1["Camada 1 — Transporte Físico (Platform Android)<br/>AndroidClassicSppTransport (BluetoothSocket RFCOMM, InputStream/OutputStream, Dispatchers.IO)"]
+    L2["Camada 2 — Framing Serial (Core Kotlin Puro)<br/>SerialFrameDecoder / SerialFrameEncoder (LF/CRLF, limite provisório 256B, descarte overflow)"]
+    L3["Camada 3 — Codec de Protocolo (Core Kotlin Puro)<br/>ReferenceJsonBlePacketCodec (JSON plano UTF-8, decodeInboundFrame por message_type, bloqueio geo)"]
     L4["Camada 4 — Validação Semântica (Core Kotlin Puro)<br/>BlePacketValidator (protocol_version, device_id associado, event_id idempotente, sequence monotônica)"]
     L5["Camada 5 — Coordenador e Domínio SOS (Core + Domain Kotlin Puro)<br/>BleSosCoordinator + SosStateMachine + Room/Outbox + SosLocationCoordinator"]
 
@@ -67,15 +64,15 @@ flowchart TB
     L2 -->|"JSON ACK + LF (\n)"| L1
 ```
 
-### 2.1 Responsabilidades por camada
+### 2.1 Responsabilidades por camada (implementadas no Android)
 
-| Camada | Componente Principal | Pacote / Dependências Permitidas | Responsabilidades | O que NÃO deve fazer |
+| Camada | Componente Principal | Pacote / Dependências | Responsabilidades Implementadas | Limites Arquiteturais |
 | :--- | :--- | :--- | :--- | :--- |
-| **1. Transporte Físico** | `ClassicSppTransport` (novo, implementando `BleTransport`) | `platform/ble/` — depende de `android.bluetooth.*` (`BluetoothAdapter`, `BluetoothDevice`, `BluetoothSocket`), `kotlinx.coroutines` (`Dispatchers.IO`) | Abrir/fechar `BluetoothSocket` RFCOMM (`SPP_UUID`); ler chunks de `InputStream` em loop bloqueante; repassar bytes ao `SerialLineFramer`; enfileirar frames completos em `inboundNotifications`; escrever e dar `flush()` em quadros delimitados no `OutputStream` sob `Mutex`; detectar queda de link (`EOF`/`IOException`) e aplicar reconexão com backoff limitado. | Não interpretar JSON, não validar `sequence`/`event_id`, não acessar Room ou `SosLocationCoordinator`, não iniciar descoberta ativa sem permissão, não inventar polling. |
-| **2. Framing Serial** | `SerialLineFramer` (novo) | `core/ble/` — **Kotlin puro** (zero imports Android/`BluetoothSocket`) | Reconstruir mensagens linha a linha a partir de fragmentos arbitrários; separar múltiplas mensagens em uma única leitura; remover `\r` de `\r\n`; descartar linhas vazias/whitespace; impor limite máximo de `244 bytes` sem OOM; ressicronizar após overflow no próximo `\n`; anexar `\n` na transmissão de saída (`frameOutbound`). | Não fazer parsing JSON, não validar semântica de negócio, não manter estado de sessão SOS. |
-| **3. Codec de Protocolo** | `ReferenceJsonBlePacketCodec` (`BlePacketCodec`) | `core/ble/` — **Kotlin puro** (usa `FlatJsonParser` próprio, sem `org.json`) | Validar tamanho (`8..244 B`) e UTF-8 estrito; decodificar JSON plano identificando `SOS_TRIGGER` ou `DEVICE_STATUS` pelo campo `"message_type"` (independentemente de UUID/characteristic GATT); bloquear chaves geográficas proibidas (`PROHIBITED_GEO_KEYS`); codificar `BleAckCommand` em JSON plano UTF-8. | Não depender de `BleCharacteristicRole` para decodificar linhas SPP; não gerenciar conexão nem persistência. |
-| **4. Validação Semântica** | `BlePacketValidator` | `core/ble/` — **Kotlin puro** | Verificar `protocolVersion == 1`, existência de pulseira associada (`NO_ASSOCIATED_DEVICE`), correspondência exata `device_id == associatedDeviceId` (`UNASSOCIATED_DEVICE`), idempotência por `event_id` já persistido (`DuplicateEvent`) e monotonicidade estrita `sequence > lastAcceptedSequenceForDevice` (`NON_MONOTONIC_SEQUENCE`). | Não acessar `BluetoothSocket`, Room diretamente ou UI. |
-| **5. Coordenador e Domínio SOS** | `BleSosCoordinator`, `SosStateMachine`, `SosHistoryRepository`, `SosLocationCoordinator` | `core/ble/`, `domain/`, `core/location/` — **Kotlin puro** (interfaces/repositórios) | Orquestrar transição na `SosStateMachine`; persistir `SosEvent` (`LOCAL_EVENT_SAVED`) no Room **antes** do `ACK`; enviar `ACK` correlacionado; enfileirar `SEND_BLE_ACK` na Outbox em falha de escrita e drenar pendências ao reconectar; atualizar dispositivo em `DEVICE_STATUS`; abrir `EmergencySession` e acionar fluxo de localização do smartphone. | **Regra estrita:** zero dependência de `BluetoothSocket`, `BluetoothDevice`, características GATT, UUIDs GATT ou APIs Android. |
+| **1. Transporte Físico** | [`AndroidClassicSppTransport`](file:///c:/Users/Jessica/Documents/Projetos/pulseira-sos/android/app/src/main/java/br/edu/pulseirasos/android/platform/bluetooth/AndroidClassicSppTransport.kt), [`ClassicSppConfig`](file:///c:/Users/Jessica/Documents/Projetos/pulseira-sos/android/app/src/main/java/br/edu/pulseirasos/android/platform/bluetooth/ClassicSppConfig.kt) | `platform/bluetooth/` — usa `android.bluetooth.*` encapsulado por `ClassicSppSocket` / `ClassicBluetoothEnvironment`, `Dispatchers.IO` | Conectar `BluetoothSocket` RFCOMM (`SPP_UUID` padrão configurável) a MAC já pareado (`BOND_BONDED`), ler `InputStream`, alimentar `SerialFrameDecoder`, emitir `BleInboundNotification(role = null)`, serializar `OutputStream.write/flush` com `Mutex`, tratar `EOF`/`IOException`/`SecurityException` e reconectar com backoff limitado. | Não interpreta JSON, não faz descoberta ativa (`BLUETOOTH_SCAN`), não acessa Room nem coleta localização. |
+| **2. Framing Serial** | [`SerialFrameDecoder`](file:///c:/Users/Jessica/Documents/Projetos/pulseira-sos/android/app/src/main/java/br/edu/pulseirasos/android/core/serial/SerialFrameDecoder.kt), [`SerialFrameEncoder`](file:///c:/Users/Jessica/Documents/Projetos/pulseira-sos/android/app/src/main/java/br/edu/pulseirasos/android/core/serial/SerialFrameEncoder.kt) | `core/serial/` — **Kotlin puro** (zero imports Android/`BluetoothSocket`) | Reconstruir linhas delimitadas por `LF` (`0x0A`) com suporte a `CRLF`, buffer estático com limite provisório de **`256 bytes`** úteis, descarte $O(1)$ (`FRAME_TOO_LARGE`) até próximo `LF`, `onStreamClosed()`/`reset()`, e acréscimo exclusivo de `LF` na saída rejeitando `CR`/`LF` internos. | Não faz parsing JSON, não valida semântica SOS, não mantém estado de sessão. |
+| **3. Codec de Protocolo** | [`ReferenceJsonBlePacketCodec`](file:///c:/Users/Jessica/Documents/Projetos/pulseira-sos/android/app/src/main/java/br/edu/pulseirasos/android/core/ble/BlePacketCodec.kt) (`decodeInboundFrame`) | `core/ble/` — **Kotlin puro** (`FlatJsonParser` próprio, sem `org.json`) | Validar tamanho (`8..256 B` no serial; `244 B` mantido apenas no legado GATT) e UTF-8 estrito; decodificar JSON plano roteando por `"message_type"` (`SOS_TRIGGER` e `DEVICE_STATUS`, rejeitando `ACK` de entrada); bloquear chaves geográficas proibidas; codificar `BleAckCommand`. | Não depende de `BleCharacteristicRole` no caminho SPP. |
+| **4. Validação Semântica** | [`BlePacketValidator`](file:///c:/Users/Jessica/Documents/Projetos/pulseira-sos/android/app/src/main/java/br/edu/pulseirasos/android/core/ble/BlePacketValidator.kt) | `core/ble/` — **Kotlin puro** | Verificar `protocolVersion == 1`, dispositivo associado, idempotência por `event_id` (`DuplicateEvent`) e sequência monotônica. | Zero acoplamento com socket ou Android Framework. |
+| **5. Coordenador e Domínio SOS** | [`BleSosCoordinator`](file:///c:/Users/Jessica/Documents/Projetos/pulseira-sos/android/app/src/main/java/br/edu/pulseirasos/android/core/ble/BleSosCoordinator.kt), `SosStateMachine`, Room/Outbox, `SosLocationCoordinator` | `core/ble/`, `domain/`, `core/location/` — **Kotlin puro** | Persistir `SosEvent` (`LOCAL_EVENT_SAVED`) no Room **antes** de enviar o `ACK`; atualizar dispositivo em `DEVICE_STATUS`; enfileirar `SEND_BLE_ACK` / `CREATE_SESSION` na Outbox; acionar `BleMonitorForegroundService` (`PHYSICAL_SPP`) e localização do smartphone durante SOS ativo. | Zero dependência de `BluetoothSocket`, características GATT ou APIs Android no domínio. |
 
 ---
 
@@ -93,7 +90,7 @@ flowchart TB
 - **Delimitador de quadro:**
   - **Recepção (Arduino → Android):** delimitador oficial LF (`\n`, `0x0A`), aceitando nativamente CRLF (`\r\n`, `0x0D 0x0A`) emitido por funções como `Serial.println()` no Arduino.
   - **Transmissão (Android → Arduino):** encerrado sempre com LF único (`\n`, `0x0A`).
-- **Limite inicial de payload:** **244 bytes** em UTF-8, **sem contar o delimitador** (`\n` ou `\r\n`), e mínimo de **8 bytes** (`MIN_PAYLOAD_BYTES = 8`, `MAX_PAYLOAD_BYTES = 244`), alinhado às constantes atuais de [`BleProtocol.kt`](file:///c:/Users/Jessica/Documents/Projetos/pulseira-sos/android/app/src/main/java/br/edu/pulseirasos/android/core/ble/BleProtocol.kt). Esse limite inicial permanece **sujeito à validação dos buffers de recepção e memória SRAM do firmware no Arduino UNO R3** (ver Seção 10).
+- **Limite inicial provisório de payload no enlace SPP:** **256 bytes** em UTF-8, **sem contar o delimitador** (`\n` ou `\r\n`), definido em [`SerialFramingDefaults.PROVISIONAL_DEFAULT_MAX_LINE_BYTES`](file:///c:/Users/Jessica/Documents/Projetos/pulseira-sos/android/app/src/main/java/br/edu/pulseirasos/android/core/serial/SerialFramingModels.kt) e adotado por `SerialFrameDecoder`, `SerialFrameEncoder` e `ReferenceJsonBlePacketCodec.decodeInboundFrame()`, com mínimo de **8 bytes** (`BleProtocol.MIN_PAYLOAD_BYTES = 8`). O valor de `244` bytes (`BleProtocol.MAX_PAYLOAD_BYTES`) foi mantido isolado apenas no método legado GATT `decodeNotification(...)`. **Importante:** o limite de **256 bytes é estritamente provisório** e **ainda não foi validado** contra o firmware, a SRAM e os buffers UART reais do Arduino UNO R3 (ver Seção 10).
 - **Ausência de relógio e coordenadas no firmware:** a pulseira não envia `timestamp` confiável nem quaisquer campos geográficos. O instante oficial do evento (`receivedAt`) é atribuído pelo smartphone no recebimento.
 
 ### 3.2 Mensagem SOS — Arduino para Android (`SOS_TRIGGER`)
@@ -169,40 +166,40 @@ O `ReferenceJsonBlePacketCodec` rejeita integralmente com `BleCodecError.PROHIBI
 
 Diferentemente do BLE GATT — onde cada `onCharacteristicChanged` já entrega um datagrama isolado — o RFCOMM do Bluetooth Classic entrega um **fluxo contínuo e não delimitado de bytes** (`InputStream`). Uma leitura pode trazer meia mensagem, uma mensagem exata ou várias mensagens concatenadas.
 
-Para tornar o recebimento determinístico e imune a falhas de stream, o `SerialLineFramer` deve seguir as regras abaixo:
+Para tornar o recebimento determinístico e imune a falhas de stream, o [`SerialFrameDecoder`](file:///c:/Users/Jessica/Documents/Projetos/pulseira-sos/android/app/src/main/java/br/edu/pulseirasos/android/core/serial/SerialFrameDecoder.kt) implementa as regras abaixo:
 
-### 4.1 Máquina de estados de recepção (`SerialLineFramer`)
+### 4.1 Máquina de estados de recepção (`SerialFrameDecoder`)
 
-O framer opera por conexão ativa com dois estados mutuamente exclusivos:
-1. **`ACCUMULATING` (estado padrão):** acumula bytes recebidos no buffer interno de capacidade fixa (`maxPayloadBytes + 1` bytes para acomodar `\r` antes de `\n`).
-2. **`DISCARDING_OVERSIZED_LINE` (estado de proteção e ressicronização):** descarta bytes em custo de memória $O(1)$ após detectar excedente de tamanho, aguardando o próximo `\n` (`0x0A`) para voltar ao estado `ACCUMULATING`.
+O decodificador opera por conexão ativa com buffer estático de tamanho fixo (`ByteArray(maxLineBytes)`) e estado de descarte (`discardingOversizedLine`):
+1. **Acumulação padrão (`discardingOversizedLine == false`):** acumula bytes recebidos até encontrar `LF` (`0x0A`), tratando `CR` (`0x0D`) pendente para remover apenas o `CR` imediatamente anterior ao `LF`.
+2. **Descarte seguro de linha excedente (`discardingOversizedLine == true`):** descarta bytes em custo de memória $O(1)$ após detectar excedente ao limite provisório (`maxLineBytes = 256`), aguardando o próximo `LF` (`0x0A`) para retomar a acumulação limpa.
 
 ### 4.2 Regras operacionais do framing RX
 
-| Cenário | Comportamento Obrigatório |
+| Cenário | Comportamento Implementado |
 | :--- | :--- |
-| **Mensagem fragmentada em múltiplas leituras** | Ex.: `{"protocol_` no 1º `read()`, restante no 2º `read()`. Os bytes permanecem no acumulador até o byte `0x0A` (`\n`), só então sendo emitidos como uma linha completa. |
-| **Múltiplas mensagens em uma única leitura** | Ex.: `{"message_type":"DEVICE_STATUS",...}\n{"message_type":"SOS_TRIGGER",...}\n` em um único `read()`. O framer itera por todo o chunk e emite uma lista ordenada FIFO de todos os quadros completos encontrados. |
-| **Normalização LF (`\n`) e CRLF (`\r\n`)** | Ao encontrar `0x0A` (`\n`), se o último byte acumulado for `0x0D` (`\r`), o `\r` final é removido antes de contabilizar o tamanho útil e antes de entregar ao codec. Um payload útil de exatamente **244 bytes** terminado por `\r\n` (total 246 bytes no fio) deve ser **aceito**. |
-| **Linhas vazias ou apenas whitespace** | Linhas com `0 bytes` após remoção de `\r` (ex.: `\n`, `\r\n`, ou `\r\n\r\n` no boot da UART) ou compostas apenas por espaços/tabs ASCII são descartadas silenciosamente no framer (contabilizadas apenas em log/métrica de debug) sem gerar erro nem abortar a conexão. |
-| **Linha excedente ao limite (`> 244 bytes` úteis)** | Ao receber um byte diferente de `\n` quando o buffer já atingiu `244 bytes` úteis (considerando eventual `\r` pendente), o buffer é imediatamente limpo (`clear()`), um evento diagnóstico `FrameTooLarge` é emitido uma única vez para aquela linha e o framer entra em `DISCARDING_OVERSIZED_LINE`. Ao encontrar o próximo `\n`, retorna a `ACCUMULATING`, garantindo que a **próxima mensagem válida não seja contaminada** e impedindo `OutOfMemoryError`. |
-| **Caracteres `\r` isolados sem `\n`** | `\r` sozinho não atua como delimitador de quadro; permanece tratado como dado comum até a chegada de `\n` (exceto quando é o último byte imediatamente anterior a `\n`). |
-| **Desconexão / `EOF` com linha parcial pendente** | Se o socket fechar ou lançar `IOException`, chama-se `framer.reset()`, descartando quaisquer bytes parciais sem `\n` final. Nunca enviar quadro truncado ao codec. |
+| **Mensagem fragmentada em múltiplas leituras** | Ex.: `{"protocol_` no 1º `read()`, restante no 2º `read()`. Os bytes permanecem no acumulador até o byte `0x0A` (`\n`), só então sendo emitidos como `SerialFrameResult.Frame`. |
+| **Múltiplas mensagens em uma única leitura** | Ex.: `{"message_type":"DEVICE_STATUS",...}\n{"message_type":"SOS_TRIGGER",...}\n` em um único `read()`. O decodificador itera por todo o chunk e emite lista FIFO ordenada de quadros completos. |
+| **Normalização LF (`\n`) e CRLF (`\r\n`)** | Ao encontrar `0x0A` (`\n`), eventual `\r` imediatamente anterior é removido antes de contabilizar o tamanho útil. Um payload útil de exatamente **256 bytes** (limite provisório) terminado por `\r\n` é **aceito**. |
+| **Linhas vazias** | Linhas com `0 bytes` após remoção de `\r` (ex.: `\n`, `\r\n`, ou `\r\n\r\n`) são ignoradas silenciosamente sem emitir quadro. |
+| **Linha excedente ao limite (`> 256 bytes` úteis)** | Ao exceder `maxLineBytes`, o buffer é limpo, um único `SerialFrameResult.Rejected(FRAME_TOO_LARGE)` é emitido e o decodificador entra em `discardingOversizedLine = true` até o próximo `\n`, garantindo que a **próxima mensagem válida não seja contaminada** e impedindo `OutOfMemoryError`. |
+| **Caracteres `\r` isolados sem `\n`** | `\r` sozinho seguido de outro byte permanece no conteúdo da linha; apenas `CR` imediatamente antes de `LF` é removido. |
+| **Desconexão / `EOF` com linha parcial pendente** | Em `onStreamClosed()` / `reset()`, quaisquer bytes parciais sem `\n` final e o estado `discardingOversizedLine` são descartados imediatamente; nunca emite quadro truncado. |
 
 ### 4.3 Tratamento de erros de codec e semântica sem derrubar o enlace
 
-Após uma linha completa válida em tamanho ser entregue pelo `SerialLineFramer`:
+Após uma linha completa válida em tamanho ser entregue pelo `SerialFrameDecoder`:
 
-1. **UTF-8 inválido (`INVALID_UTF8`) ou JSON malformado (`MALFORMED_SYNTAX`) / tamanho `< 8 bytes` (`PAYLOAD_TOO_SMALL`):** a linha é rejeitada e registrada em log técnico; o loop de leitura do `BluetoothSocket` **continua ativo** aguardando a próxima linha.
-2. **Tipo desconhecido (`UNSUPPORTED_MESSAGE_TYPE`) ou comando invertido (ex.: `ACK` vindo no canal RX):** a linha é descartada sem alterar estado SOS ou dispositivo.
+1. **UTF-8 inválido (`INVALID_UTF8`) ou JSON malformado (`MALFORMED_SYNTAX`) / tamanho `< 8 bytes` (`PAYLOAD_TOO_SMALL`):** a linha é rejeitada e registrada em diagnóstico técnico; o loop de leitura do `BluetoothSocket` **continua ativo** aguardando a próxima linha.
+2. **Tipo desconhecido (`UNKNOWN_MESSAGE_TYPE`) ou comando invertido (ex.: `ACK` vindo no canal RX):** a linha é descartada sem alterar estado SOS ou dispositivo.
 3. **Chaves de localização proibidas (`PROHIBITED_LOCATION_FIELD`):** rejeição imediata e log explícito de violação arquitetural.
 4. **Falhas semânticas (`NO_ASSOCIATED_DEVICE`, `UNASSOCIATED_DEVICE`, `NON_MONOTONIC_SEQUENCE`):** o `BlePacketValidator` rejeita apenas o evento suspeito/regressivo sem fechar o socket RFCOMM.
 
 ### 4.4 Regras de framing TX (Android → Arduino)
 
 1. `ReferenceJsonBlePacketCodec.encodeAck(...)` gera o JSON plano UTF-8 validado (`<= 244 bytes`, sem `\n` ou `\r` no conteúdo).
-2. A camada de framing/transporte acrescenta exatamente um byte `0x0A` (`\n`) ao final.
-3. A escrita no `BluetoothSocket.outputStream` (`write(framedBytes)` seguido de `flush()`) ocorre em `Dispatchers.IO` protegida por `Mutex` dedicado de escrita, evitando intercalação de bytes caso haja reenvio simultâneo de ACK.
+2. O [`SerialFrameEncoder`](file:///c:/Users/Jessica/Documents/Projetos/pulseira-sos/android/app/src/main/java/br/edu/pulseirasos/android/core/serial/SerialFrameEncoder.kt) rejeita payload vazio, excedente (`> 256 bytes` provisório) ou com `CR`/`LF` internos e acrescenta exatamente um byte `0x0A` (`\n`) ao final.
+3. A escrita no `BluetoothSocket.outputStream` (`write(framedBytes)` seguido de `flush()`) ocorre em `Dispatchers.IO` protegida pelo `writeMutex` de `AndroidClassicSppTransport`, evitando intercalação de bytes em envios concorrentes.
 
 ---
 
@@ -213,8 +210,8 @@ sequenceDiagram
     autonumber
     actor User as Usuário
     participant HW as Arduino UNO R3 + HC-06
-    participant Transport as ClassicSppTransport (Dispatchers.IO)
-    participant Framer as SerialLineFramer
+    participant Transport as AndroidClassicSppTransport (Dispatchers.IO)
+    participant Decoder as SerialFrameDecoder / Encoder
     participant Codec as ReferenceJsonBlePacketCodec
     participant Validator as BlePacketValidator
     participant Coord as BleSosCoordinator + SosStateMachine
@@ -223,10 +220,10 @@ sequenceDiagram
 
     User->>HW: Pressiona botão S1
     HW->>Transport: UART -> HC-06 -> RFCOMM: {"protocol_version":1,"message_type":"SOS_TRIGGER",...}\n
-    Transport->>Framer: feed(chunk, bytesRead)
-    Framer-->>Transport: linha completa (sem \r\n, <= 244 B)
-    Transport-->>Coord: inboundNotifications (rawPayload)
-    Coord->>Codec: decodeInboundLine(rawPayload)
+    Transport->>Decoder: feed(chunk, 0, bytesRead)
+    Decoder-->>Transport: SerialFrameResult.Frame (sem \r\n, <= 256 B provisório)
+    Transport-->>Coord: inboundNotifications (role = null, rawPayload)
+    Coord->>Codec: decodeInboundFrame(rawPayload)
     Codec-->>Coord: SosEventDecoded(deviceId, eventId, sequence)
     Coord->>Room: getEventById(eventId) e getLastDeviceSequence(deviceId)
     Coord->>Validator: validateSosEvent(payload, associatedDeviceId, persisted, lastSeq)
@@ -236,19 +233,19 @@ sequenceDiagram
     Room-->>Coord: Persistência local confirmada
     Coord->>Codec: encodeAck(LOCAL_PERSISTED)
     Codec-->>Coord: JSON ACK UTF-8
-    Coord->>Transport: writeAck(ackBytes)
-    Transport->>Transport: anexa \n + write() + flush() sob Mutex em Dispatchers.IO
+    Coord->>Transport: writeAppCommand(ackBytes)
+    Transport->>Decoder: encodeToResult(ackBytes) -> anexa LF (\n)
+    Transport->>Transport: write() + flush() sob writeMutex em Dispatchers.IO
     Transport-->>HW: {"protocol_version":1,"message_type":"ACK","event_id":"evt-000001","ack_status":"LOCAL_PERSISTED"}\n
-    Coord->>Room: saveEvent(ACK_SENT)
     Coord->>Loc: initiateEmergencySessionFlow() -> cria sessão + ativa SosLocationForegroundService (smartphone)
 ```
 
 ### Ordem invariante obrigatória
 
-1. Recepção física de bytes em `Dispatchers.IO` e reconstrução da linha no `SerialLineFramer`.
-2. Decodificação UTF-8 / JSON plano (`decodeInboundLine`) e validação semântica (`BlePacketValidator`).
-3. Transição da `SosStateMachine` e gravação síncrona/transacional no Room (`saveEvent` com `SosEventStage.LOCAL_EVENT_SAVED`) **antes de qualquer escrita no `OutputStream`**.
-4. Codificação e envio físico do `ACK` (`LOCAL_PERSISTED` + `\n` + `flush()`).
+1. Recepção física de bytes em `Dispatchers.IO` e reconstrução da linha no `SerialFrameDecoder`.
+2. Decodificação UTF-8 / JSON plano (`decodeInboundFrame`) e validação semântica (`BlePacketValidator`).
+3. Transição da `SosStateMachine` e gravação síncrona/transacional no Room (`saveEvent` com `LOCAL_EVENT_SAVED`) **antes de qualquer escrita no `OutputStream`**.
+4. Enquadramento via `SerialFrameEncoder` e envio físico do `ACK` (`LOCAL_PERSISTED` + `\n` + `flush()`).
 5. Somente após `saveEvent` (e independentemente do sucesso ou falha momentânea do envio de ACK), abertura da `EmergencySession` (Outbox `CREATE_SESSION` / backend) e início da captura de localização do smartphone via `SosLocationCoordinator`.
 
 ---
@@ -292,112 +289,77 @@ Mantém-se a mesma política já adotada em `AndroidBleGattAdapter` (`MAX_RECONN
 
 ---
 
-## 7. Estratégia de Compatibilidade Incremental com Coordenador e Simulador Existentes
+## 7. Estratégia de Compatibilidade Incremental Aplicada
 
-Para reduzir risco de regressão e cumprir a diretriz de **não realizar renomeação em massa nesta fase**, a transição na próxima tarefa deve ser feita por evolução incremental das abstrações existentes:
+A migração no código Android foi aplicada sem renomeação em massa e sem quebrar os testes existentes:
 
-### 7.1 Preservação dos nomes públicos atuais (etapa atual e próxima)
+### 7.1 Preservação dos nomes de contrato existentes
 
-Permanecem com seus nomes atuais: `BleTransport`, `SelectableBleTransport`, `BleSosCoordinator`, `BlePacketCodec`, `ReferenceJsonBlePacketCodec`, `BlePacketValidator`, `DemoMockBleSimulator`, `BleLinkContract`, `BleLinkStatus` e `BleMonitorForegroundService`. A dívida semântica do prefixo `Ble*` fica registrada conscientemente para eventual refatoração cosmética isolada após a estabilização em hardware real.
+Permaneceram com seus nomes atuais: `BleTransport`, `SelectableBleTransport`, `BleSosCoordinator`, `BlePacketCodec`, `ReferenceJsonBlePacketCodec`, `BlePacketValidator`, `DemoMockBleSimulator`, `BleLinkContract`, `BleLinkStatus` e `BleMonitorForegroundService`. O adaptador legado [`AndroidBleGattAdapter.kt`](file:///c:/Users/Jessica/Documents/Projetos/pulseira-sos/android/app/src/main/java/br/edu/pulseirasos/android/platform/ble/AndroidBleGattAdapter.kt) permanece apenas como código legado **não selecionado** no `AppContainer`.
 
-### 7.2 Eliminação do acoplamento obrigatório a `BleCharacteristicRole`
+### 7.2 Roteamento livre de `BleCharacteristicRole` no caminho SPP
 
-No código atual ([`BlePacketCodec.kt`](file:///c:/Users/Jessica/Documents/Projetos/pulseira-sos/android/app/src/main/java/br/edu/pulseirasos/android/core/ble/BlePacketCodec.kt#L35-L120)), `decodeNotification(role, rawBytes)` exige que o transporte informe antecipadamente se os bytes vieram da característica `SOS_EVENT` ou `DEVICE_STATUS`. Em Bluetooth Classic SPP todos os pacotes chegam pelo **mesmo canal serial**.
+- `BlePacketCodec.decodeInboundFrame(rawBytes: ByteArray)` roteia diretamente por `"message_type"` (`"SOS_TRIGGER"` e `"DEVICE_STATUS"`) com limite provisório de `256` bytes, enquanto `decodeNotification(role, rawBytes)` permanece preservado para compatibilidade legada GATT com limite de `244` bytes.
+- `BleInboundNotification.role` tornou-se opcional (`BleCharacteristicRole? = null`). `AndroidClassicSppTransport` emite com `role = null`, e `BleSosCoordinator` aciona `codec.decodeInboundFrame(inbound.rawPayload)`.
 
-Estratégia incremental sem quebrar testes antigos:
-1. Adicionar à interface `BlePacketCodec` o método `fun decodeInboundLine(rawBytes: ByteArray): BleDecodeResult` que valida tamanho/UTF-8/JSON e despacha diretamente por `fields["message_type"]` (`"SOS_TRIGGER"` → `decodeSosEvent`, `"DEVICE_STATUS"` → `decodeDeviceStatus`, outros → `Rejected(UNSUPPORTED_MESSAGE_TYPE)`).
-2. Manter `decodeNotification(role, rawBytes)` como método de compatibilidade (validando coerência de `role` quando fornecido por chamadores legados).
-3. Em `BleInboundNotification` ([`BleTransport.kt`](file:///c:/Users/Jessica/Documents/Projetos/pulseira-sos/android/app/src/main/java/br/edu/pulseirasos/android/core/ble/BleTransport.kt#L86-L93)), tornar `role: BleCharacteristicRole? = null` opcional. `ClassicSppTransport` emitirá notificações com `role = null`, e `BleSosCoordinator` usará `codec.decodeInboundLine(notification.rawPayload)` quando `role == null` (ou para ambos os modos).
+### 7.3 Adaptação de `BleTransportMode` e `BleTransportSnapshot`
 
-### 7.3 Adaptação de `BleTransport`, `BleTransportMode` e `BleTransportSnapshot`
-
-1. Adicionar `BleTransportMode.PHYSICAL_SPP` (mantendo `DEMO_MOCK`; `PHYSICAL_GATT` pode ser marcado como `@Deprecated` até remoção segura de testes legados).
-2. Em `ClassicSppTransport`, a propriedade `isContractConfigured` será `true` por padrão (UUID SPP padrão já conhecido) — a prontidão de conexão dependerá apenas de Bluetooth habilitado, permissão `BLUETOOTH_CONNECT` e `PairedDevice.bluetoothAddress` válido e pareado.
-3. O fluxo de estados de `ClassicSppTransport` será simplificado para `DISCONNECTED → CONNECTING → READY` (ou `ERROR`), pulando `DISCOVERING_SERVICES` e `ENABLING_NOTIFICATIONS`, enquanto `BleSosCoordinator` e `BleMonitorForegroundService` continuam funcionando normalmente pois já monitoram o conjunto de fases ativas incluindo `CONNECTING` e `READY`.
-4. Sobre `readDeviceStatus()`: atualmente nenhum código de produção em `core/`, `app/` ou `presentation/` chama `BleTransport.readDeviceStatus()`. Em `ClassicSppTransport`, esse método deve retornar falha explícita controlada (`UnsupportedOperationException("Status no contrato SPP é espontâneo; consulta ativa desabilitada")`) sem enviar nenhum comando pela serial.
+- Adicionado `BleTransportMode.PHYSICAL_SPP`.
+- `AndroidClassicSppTransport` transita exclusivamente por `UNCONFIGURED`, `DISCONNECTED`, `CONNECTING`, `READY` e `ERROR` (sem `DISCOVERING_SERVICES` ou `ENABLING_NOTIFICATIONS`).
+- `BleTransportSnapshot.isActivePhysicalMonitoring()` reconhece `PHYSICAL_SPP` ativo em `CONNECTING` e `READY`.
+- `readDeviceStatus()` em `AndroidClassicSppTransport` retorna falha explícita controlada (`UnsupportedOperationException`) sem enviar comando de polling.
 
 ### 7.4 Compatibilidade com `DemoMockBleSimulator`
 
-O [`DemoMockBleSimulator`](file:///c:/Users/Jessica/Documents/Projetos/pulseira-sos/android/app/src/main/java/br/edu/pulseirasos/android/core/ble/DemoMockBleSimulator.kt) já usa `ReferenceJsonBlePacketCodec` para codificar/emitir frames em memória e simular cenários (`emitValidSos`, `reemitLastDuplicateSos`, `emitInvalidSequenceSos`, `emitDeviceStatus`, `emitCorruptedPayload`, `emitIncompatibleProtocolVersion`, `emitUnassociatedIntruderSos`, `setAutoAckDropMode`).
-
-Na próxima tarefa, o simulador pode:
-- Preservar todos os botões e cenários já testados no roteiro Android;
-- Opcionalmente encaminhar seus bytes serializados com `\n` por uma instância real de `SerialLineFramer` (incluindo um cenário opcional de stream fragmentado/múltiplas linhas no mesmo buffer) para exercitar o pipeline completo de framing no modo `DEMO / MOCK`.
+[`DemoMockBleSimulator`](file:///c:/Users/Jessica/Documents/Projetos/pulseira-sos/android/app/src/main/java/br/edu/pulseirasos/android/core/ble/DemoMockBleSimulator.kt) e a alternância `DEMO_MOCK` ↔ `PHYSICAL_SPP` no `SelectableBleTransport` permanecem integralmente operacionais.
 
 ---
 
-## 8. Inventário Detalhado dos Pontos do Código que Precisarão Mudar
+## 8. Estado Atual da Implementação e O Que Ainda Falta Validar
 
-### 8.1 Novos arquivos planejados para a próxima tarefa
+### 8.1 Já implementado e integrado no aplicativo Android
 
-| Arquivo Novo | Camada / Responsabilidade |
-| :--- | :--- |
-| `android/app/src/main/java/br/edu/pulseirasos/android/core/ble/SerialLineFramer.kt` | Máquina de estados de framing serial (`ACCUMULATING` / `DISCARDING_OVERSIZED_LINE`), suporte LF/CRLF, limite `244 B`, `reset()`, framing TX `+ \n`. |
-| `android/app/src/main/java/br/edu/pulseirasos/android/platform/ble/ClassicSppTransport.kt` | Implementação de `BleTransport` sobre `BluetoothSocket` RFCOMM (`SPP_UUID`), abstração de conector de socket testável, leitura em `Dispatchers.IO`, escrita sincronizada, detecção de EOF/ACL e reconexão com backoff. |
-| `android/app/src/test/java/br/edu/pulseirasos/android/core/ble/SerialLineFramerTest.kt` | Cobertura unitária completa de fragmentação, aglutinação, CRLF, linhas vazias e overflow `> 244 B`. |
-| `android/app/src/test/java/br/edu/pulseirasos/android/platform/ble/ClassicSppTransportTest.kt` | Testes JVM com `PipedInputStream`/`PipedOutputStream` ou conector fake validando leitura, escrita `ACK+\n`, queda e backoff. |
+- **Framing serial (`core/serial/`):** [`SerialFramingModels.kt`](file:///c:/Users/Jessica/Documents/Projetos/pulseira-sos/android/app/src/main/java/br/edu/pulseirasos/android/core/serial/SerialFramingModels.kt), [`SerialFrameDecoder.kt`](file:///c:/Users/Jessica/Documents/Projetos/pulseira-sos/android/app/src/main/java/br/edu/pulseirasos/android/core/serial/SerialFrameDecoder.kt) e [`SerialFrameEncoder.kt`](file:///c:/Users/Jessica/Documents/Projetos/pulseira-sos/android/app/src/main/java/br/edu/pulseirasos/android/core/serial/SerialFrameEncoder.kt) implementados em Kotlin puro com limite provisório de `256` bytes.
+- **Codec JSON para quadros seriais (`core/ble/`):** [`BlePacketCodec.kt`](file:///c:/Users/Jessica/Documents/Projetos/pulseira-sos/android/app/src/main/java/br/edu/pulseirasos/android/core/ble/BlePacketCodec.kt) com `decodeInboundFrame(rawBytes)` roteando por `"message_type"`, separação entre limite serial (`256` B) e legado GATT (`244` B), bloqueio geográfico e preservação de `encodeAck`.
+- **Transporte físico SPP (`platform/bluetooth/`):** [`ClassicSppConfig.kt`](file:///c:/Users/Jessica/Documents/Projetos/pulseira-sos/android/app/src/main/java/br/edu/pulseirasos/android/platform/bluetooth/ClassicSppConfig.kt), [`ClassicSppSocketContract.kt`](file:///c:/Users/Jessica/Documents/Projetos/pulseira-sos/android/app/src/main/java/br/edu/pulseirasos/android/platform/bluetooth/ClassicSppSocketContract.kt) e [`AndroidClassicSppTransport.kt`](file:///c:/Users/Jessica/Documents/Projetos/pulseira-sos/android/app/src/main/java/br/edu/pulseirasos/android/platform/bluetooth/AndroidClassicSppTransport.kt) utilizando `BluetoothDevice.createRfcommSocketToServiceRecord(rfcommUuid)` (`00001101-0000-1000-8000-00805F9B34FB`), leitura em `Dispatchers.IO`, escrita serializada por `Mutex` e reconexão automática limitada.
+- **Coordenação, Foreground Service, DI e UI:**
+  - [`BleTransport.kt`](file:///c:/Users/Jessica/Documents/Projetos/pulseira-sos/android/app/src/main/java/br/edu/pulseirasos/android/core/ble/BleTransport.kt) (`BleTransportMode.PHYSICAL_SPP`, `BleInboundNotification.role` opcional e `isActivePhysicalMonitoring()`);
+  - [`BleSosCoordinator.kt`](file:///c:/Users/Jessica/Documents/Projetos/pulseira-sos/android/app/src/main/java/br/edu/pulseirasos/android/core/ble/BleSosCoordinator.kt) consumindo quadros sem `BleCharacteristicRole`, com subscrição determinística no `start()`;
+  - [`AppContainer.kt`](file:///c:/Users/Jessica/Documents/Projetos/pulseira-sos/android/app/src/main/java/br/edu/pulseirasos/android/app/AppContainer.kt) instanciando `AndroidClassicSppTransport` como transporte físico padrão (GATT antigo permanece legado e não selecionado);
+  - [`PlatformProviders.kt`](file:///c:/Users/Jessica/Documents/Projetos/pulseira-sos/android/app/src/main/java/br/edu/pulseirasos/android/platform/PlatformProviders.kt) expondo `AppRuntimeConfig.classicSppConfig` e `BondedDevicesProvider` (somente dispositivos previamente pareados via `BLUETOOTH_CONNECT`, sem `BLUETOOTH_SCAN`);
+  - [`SosForegroundServices.kt`](file:///c:/Users/Jessica/Documents/Projetos/pulseira-sos/android/app/src/main/java/br/edu/pulseirasos/android/platform/service/SosForegroundServices.kt) (`BleMonitorForegroundService` reconhecendo `PHYSICAL_SPP` em `CONNECTING`/`READY`, preservando `connectedDevice` e sem exigir fases GATT);
+  - [`DeviceScreen.kt`](file:///c:/Users/Jessica/Documents/Projetos/pulseira-sos/android/app/src/main/java/br/edu/pulseirasos/android/presentation/screens/DeviceScreen.kt), [`SosViewModels.kt`](file:///c:/Users/Jessica/Documents/Projetos/pulseira-sos/android/app/src/main/java/br/edu/pulseirasos/android/presentation/viewmodel/SosViewModels.kt) e demais telas atualizadas para o fluxo de pareamento e conexão SPP com HC-06.
 
-### 8.2 Arquivos existentes que precisarão de alteração pontual
+### 8.2 Subsistemas preservados sem alteração
 
-| Arquivo Atual | Pontos / Símbolos Afetados | Mudança Necessária na Próxima Tarefa |
-| :--- | :--- | :--- |
-| [`BleProtocol.kt`](file:///c:/Users/Jessica/Documents/Projetos/pulseira-sos/android/app/src/main/java/br/edu/pulseirasos/android/core/ble/BleProtocol.kt) | `BleProtocol`, `BleCharacteristicRole`, `BleGattConfig` | Adicionar `SPP_UUID = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")`; depreciar `CLIENT_CHARACTERISTIC_CONFIG_UUID` e `BleGattConfig`; atualizar KDoc refletindo Bluetooth Classic SPP. |
-| [`BlePacketCodec.kt`](file:///c:/Users/Jessica/Documents/Projetos/pulseira-sos/android/app/src/main/java/br/edu/pulseirasos/android/core/ble/BlePacketCodec.kt) | `BlePacketCodec`, `ReferenceJsonBlePacketCodec.decodeNotification` | Adicionar `decodeInboundLine(rawBytes: ByteArray): BleDecodeResult` roteando por `"message_type"`; manter `decodeNotification` como ponte compatível; alinhar `encodeDeviceStatusFrame` caso deseje emitir `"battery_pct":null` explícito (decodificador já aceita `null` e campo omitido). |
-| [`BleTransport.kt`](file:///c:/Users/Jessica/Documents/Projetos/pulseira-sos/android/app/src/main/java/br/edu/pulseirasos/android/core/ble/BleTransport.kt) | `BleTransportMode`, `BleTransportSnapshot`, `BleInboundNotification`, `BleTransport.readDeviceStatus` | Adicionar `PHYSICAL_SPP`; atualizar `transportModeLabel`; tornar `role: BleCharacteristicRole? = null`; depreciar/documentar `readDeviceStatus()` como não aplicável ao SPP espontâneo. |
-| [`BleSosCoordinator.kt`](file:///c:/Users/Jessica/Documents/Projetos/pulseira-sos/android/app/src/main/java/br/edu/pulseirasos/android/core/ble/BleSosCoordinator.kt) | `handleInboundNotification`, drenagem Outbox `SEND_BLE_ACK`, `linkStatus` | Chamar `codec.decodeInboundLine(...)` quando `role == null`; ao transicionar `snapshot.phase` para `READY`, drenar operações pendentes `SEND_BLE_ACK` na Outbox; atualizar strings de estado que citam GATT. |
-| [`DemoMockBleSimulator.kt`](file:///c:/Users/Jessica/Documents/Projetos/pulseira-sos/android/app/src/main/java/br/edu/pulseirasos/android/core/ble/DemoMockBleSimulator.kt) | `emitRaw`, cenários de simulação | Passar frames emitidos pelo `SerialLineFramer` (`+ \n`) mantendo compatibilidade de assinaturas com `DeviceViewModel`; opcionalmente expor cenário de pacotes fragmentados/múltiplos. |
-| [`AndroidBleGattAdapter.kt`](file:///c:/Users/Jessica/Documents/Projetos/pulseira-sos/android/app/src/main/java/br/edu/pulseirasos/android/platform/ble/AndroidBleGattAdapter.kt) | Classe inteira | Substituir sua instanciação no grafo de dependências por `ClassicSppTransport` (depreciar ou remover após atualização dos testes legados). |
-| [`AppContainer.kt`](file:///c:/Users/Jessica/Documents/Projetos/pulseira-sos/android/app/src/main/java/br/edu/pulseirasos/android/app/AppContainer.kt#L33-L88) | `physicalBleAdapter` | Trocar `AndroidBleGattAdapter` por `ClassicSppTransport` conectado ao `SerialLineFramer` e ao `BluetoothAdapter` do sistema. |
-| [`PlatformProviders.kt`](file:///c:/Users/Jessica/Documents/Projetos/pulseira-sos/android/app/src/main/java/br/edu/pulseirasos/android/platform/PlatformProviders.kt#L33-L58) | `AppRuntimeConfig`, `bleGattConfig`, utilitários Bluetooth | Remover dependência de `bleGattConfig` como pré-requisito para enlace físico; adicionar consulta segura a `BluetoothAdapter.bondedDevices` (somente com `BLUETOOTH_CONNECT`) e validação MAC (`BluetoothAdapter.checkBluetoothAddress`). |
-| [`build.gradle.kts`](file:///c:/Users/Jessica/Documents/Projetos/pulseira-sos/android/app/build.gradle.kts#L30-L61) | `buildConfigField("String", "BLE_*_UUID", ...)` | Limpar os 4 campos GATT `"UNCONFIGURED"` (quando `BleGattConfig` for removido do `AppRuntimeConfig`) e ajustar `versionName` se aplicável. |
-| [`AndroidManifest.xml`](file:///c:/Users/Jessica/Documents/Projetos/pulseira-sos/android/app/src/main/AndroidManifest.xml) | `<uses-feature>` BLE | Substituir ou complementar `android.hardware.bluetooth_le` por `android.hardware.bluetooth` (`required="false"`). Manter `BLUETOOTH` (`maxSdkVersion="30"`), `BLUETOOTH_CONNECT` e `FOREGROUND_SERVICE_CONNECTED_DEVICE`. Avaliar `BLUETOOTH_SCAN` apenas se houver discovery in-app (ver Seção 10). |
-| [`SosForegroundServices.kt`](file:///c:/Users/Jessica/Documents/Projetos/pulseira-sos/android/app/src/main/java/br/edu/pulseirasos/android/platform/service/SosForegroundServices.kt#L141-L215) | `BleMonitorForegroundService` | Atualizar textos das notificações (ID `4101`) de `"BLE"` para `"Bluetooth"` / `"pulseira"`; garantir verificação de `BLUETOOTH_CONNECT` antes de `startForeground` em `connectedDevice`. |
-| [`Repositories.kt`](file:///c:/Users/Jessica/Documents/Projetos/pulseira-sos/android/app/src/main/java/br/edu/pulseirasos/android/domain/repository/Repositories.kt#L51-L62), `RoomEntitiesAndDaos.kt`, `RoomRepositories.kt` | `BleLinkStatus` defaults e `PendingOperationDao` | Atualizar mensagem padrão de `BleLinkStatus` (`"Bluetooth Classic SPP (HC-06)"`) e adicionar método no DAO/repositório para listar/concluir `PendingOperation` de ACK após reenvio bem-sucedido (sem alterar schema SQLite/Room v3). |
-| [`DeviceScreen.kt`](file:///c:/Users/Jessica/Documents/Projetos/pulseira-sos/android/app/src/main/java/br/edu/pulseirasos/android/presentation/screens/DeviceScreen.kt), [`SosViewModels.kt`](file:///c:/Users/Jessica/Documents/Projetos/pulseira-sos/android/app/src/main/java/br/edu/pulseirasos/android/presentation/viewmodel/SosViewModels.kt) | `DeviceViewModel`, `SettingsViewModel`, textos de UI | Atualizar labels de `"BLE GATT"` para `"Bluetooth Classic SPP (HC-06)"`; disponibilizar seletor dos dispositivos já pareados (`bondedDevices`) para preencher `bluetoothAddress` e `displayName` sem digitação manual propensa a erros. |
+- [`BlePacketValidator.kt`](file:///c:/Users/Jessica/Documents/Projetos/pulseira-sos/android/app/src/main/java/br/edu/pulseirasos/android/core/ble/BlePacketValidator.kt), `DemoMockBleSimulator.kt`, `SosStateMachine`, `SosLocationCoordinator`, `SosLocationForegroundService`, `AndroidSosNotificationController`, Room schema v3 (`schemas/.../3.json`), [`firestore.rules`](file:///c:/Users/Jessica/Documents/Projetos/pulseira-sos/firestore.rules) e [`database.rules.json`](file:///c:/Users/Jessica/Documents/Projetos/pulseira-sos/database.rules.json).
 
-### 8.3 Subsistemas que NÃO devem ser alterados
+### 8.3 O que já foi validado por testes automatizados vs. o que depende de bancada real
 
-- [`BlePacketValidator.kt`](file:///c:/Users/Jessica/Documents/Projetos/pulseira-sos/android/app/src/main/java/br/edu/pulseirasos/android/core/ble/BlePacketValidator.kt) (lógica semântica intacta);
-- `SosStateMachine`, `SosLocationCoordinator`, `PlatformLocationProvider` / `FakePhoneLocationProvider`, `SosLocationForegroundService`, `AndroidSosNotificationController`;
-- Definições de tabelas/colunas do Room (`PulseiraSosDatabase` v3 / `schemas/.../3.json`);
-- [`firestore.rules`](file:///c:/Users/Jessica/Documents/Projetos/pulseira-sos/firestore.rules), [`database.rules.json`](file:///c:/Users/Jessica/Documents/Projetos/pulseira-sos/database.rules.json) e `public/**`.
+- **Validado por testes automatizados JVM + builds `Debug`/`Demo`:** framing serial (`SerialFramingTest`), codec SPP (`BlePacketCodecAndValidatorTest`), transporte SPP com socket mockado e coordenador (`AndroidClassicSppTransportTest`), preservação do simulador `DEMO / MOCK`, ciclo de vida de serviços/localização e startup/permissões (`ConnectivityAndSettingsStartupTest`).
+- **Pendências abertas que exigem validação em hardware real (UNO R3 + HC-06):**
+  1. Teste ponta a ponta em aparelho Android real pareado a um módulo **HC-06** e **Arduino UNO R3** físico — **a integração física não é considerada concluída até essa validação em bancada**;
+  2. Validação do limite provisório de **256 bytes** por linha contra os buffers UART (`64 bytes`) e SRAM do ATmega328P;
+  3. Implementação da drenagem automática de `PendingOperationType.SEND_BLE_ACK` pendentes na Outbox ao reconectar (`READY`), quando validado o comportamento de retransmissão do firmware.
 
 ---
 
-## 9. Plano de Testes Necessários
+## 9. Cobertura de Testes (Automatizados JVM vs. Bancada Física)
 
-### 9.1 Testes unitários JVM (execução rápida sem emulador/hardware)
+### 9.1 Testes automatizados já implementados e executados em JVM
 
-1. **`SerialLineFramerTest`:**
-   - Recepção de linha única terminada em `\n` e em `\r\n` (CRLF).
-   - Fragmentação severa: entrega de um JSON `SOS_TRIGGER` partido em 3 chunks arbitrários e também **1 byte por vez**.
-   - Aglutinação: duas ou três mensagens completas (`DEVICE_STATUS` + `SOS_TRIGGER` + duplicata) recebidas em uma única chamada `feed()`, validando ordem FIFO.
-   - Descarte silencioso de linhas vazias (`\n`, `\r\n\r\n`, espaços + `\n`).
-   - Teste de fronteira exata: payload de **244 bytes + `\n`** (aceito), **244 bytes + `\r\n`** (aceito), **245 bytes + `\n`** (rejeitado como `FrameTooLarge`).
-   - Ataque/ruído de overflow: **10.000 bytes** contínuos sem `\n` seguidos de `\n` + `SOS_TRIGGER` válido — garantindo memória constante e **ressincronização imediata** da linha seguinte.
-   - `reset()` na desconexão descartando fragmento parcial sem emitir frame corrompido.
-2. **`BlePacketCodecAndValidatorTest` (extensão):**
-   - `decodeInboundLine(...)` sem `BleCharacteristicRole` para os 4 exemplos exatos deste ADR (`SOS_TRIGGER`, `DEVICE_STATUS` com `battery_pct: null` e inteiro `0..100`, rejeição de `ACK` recebido no canal RX, UTF-8 inválido, JSON malformado e `PROHIBITED_LOCATION_FIELD`).
-3. **`ClassicSppTransportTest` (via streams in-memory / conector fake):**
-   - Conexão bem-sucedida com socket fake (`PipedInputStream` / `PipedOutputStream`);
-   - Reconstrução e emissão em `inboundNotifications` de stream fragmentado/aglutinado;
-   - Escrita de `ACK` garantindo término em `\n` e `flush()`;
-   - Detecção de queda por `EOF` (`read() == -1`) e `IOException`, fechamento limpo do socket e contagem do backoff exponencial limitado;
-   - Cancelamento de reconexão em `disconnect()`.
-4. **`BleSosCoordinatorAndSimulatorTest` (extensão):**
-   - Prova de ordem: `Room.saveEvent(LOCAL_EVENT_SAVED)` acontece **antes** da escrita do `ACK` no transporte;
-   - Retransmissão gerando `ACK DUPLICATE_PERSISTED` sem duplicar `EmergencySession`;
-   - Falha na escrita do `ACK` enfileirando `SEND_BLE_ACK` e **reenvio automático após transição do transporte para `READY`**.
-5. **Testes existentes de ciclo de vida e localização:**
-   - Adaptar referências de fixture `BleTransportMode` nos testes [`SosSessionRecoveryAndLifecycleTest.kt`](file:///c:/Users/Jessica/Documents/Projetos/pulseira-sos/android/app/src/test/java/br/edu/pulseirasos/android/core/location/SosSessionRecoveryAndLifecycleTest.kt), [`SosNotificationAndLifecycleTest.kt`](file:///c:/Users/Jessica/Documents/Projetos/pulseira-sos/android/app/src/test/java/br/edu/pulseirasos/android/core/notification/SosNotificationAndLifecycleTest.kt) e [`ConnectivityAndSettingsStartupTest.kt`](file:///c:/Users/Jessica/Documents/Projetos/pulseira-sos/android/app/src/test/java/br/edu/pulseirasos/android/platform/ConnectivityAndSettingsStartupTest.kt) sem enfraquecer nenhuma asserção de FGS, notificação ou recuperação de sessão.
+1. **[`SerialFramingTest.kt`](file:///c:/Users/Jessica/Documents/Projetos/pulseira-sos/android/app/src/test/java/br/edu/pulseirasos/android/core/serial/SerialFramingTest.kt):** `LF`, `CRLF` dividido, fragmentação em 2 chamadas e byte a byte, concatenação FIFO, linhas vazias, limite exato provisório de **256 bytes** (`LF`/`CRLF`), rejeição de `257` bytes com erro único `FRAME_TOO_LARGE` até o próximo `LF`, recuperação após overflow, `onStreamClosed()`/`reset()` e validações do `SerialFrameEncoder`.
+2. **[`BlePacketCodecAndValidatorTest.kt`](file:///c:/Users/Jessica/Documents/Projetos/pulseira-sos/android/app/src/test/java/br/edu/pulseirasos/android/core/ble/BlePacketCodecAndValidatorTest.kt):** `decodeInboundFrame` por `"message_type"`, rejeição de `ACK` na entrada e desconhecidos, limite separado (`256` B serial vs `244` B legado GATT), UTF-8 estrito, chaves geográficas proibidas e `encodeAck` sem `LF`.
+3. **[`AndroidClassicSppTransportTest.kt`](file:///c:/Users/Jessica/Documents/Projetos/pulseira-sos/android/app/src/test/java/br/edu/pulseirasos/android/platform/bluetooth/AndroidClassicSppTransportTest.kt):** `ClassicSppConfig`, UUID configurável, MAC válido/inválido, pré-condições (`BLUETOOTH_CONNECT`, Bluetooth desligado, `NOT_BONDED`), ausência de fases GATT, integração `InputStream → SerialFrameDecoder → decodeInboundFrame → BleSosCoordinator → OutputStream (ACK + \n)`, `EOF` com reset, serialização concorrente, falha de escrita preservando Outbox `SEND_BLE_ACK`, reconexão limitada e preservação do `DemoMockBleSimulator`.
+4. **[`ConnectivityAndSettingsStartupTest.kt`](file:///c:/Users/Jessica/Documents/Projetos/pulseira-sos/android/app/src/test/java/br/edu/pulseirasos/android/platform/ConnectivityAndSettingsStartupTest.kt) e testes de integração App/ViewModel/FGS:** `AppRuntimeConfig` usando `ClassicSppConfig` sem depender de UUIDs GATT, monitoramento `connectedDevice` nos 5 estados SPP e `DeviceViewModel` com `BondedDevicesProvider`.
 
-### 9.2 Testes instrumentados e em bancada com hardware real (UNO R3 + HC-06)
+### 9.2 Testes instrumentados e em bancada com hardware real (pendentes de execução física)
 
-1. Regressão de [`SosForegroundServicesInstrumentedTest.kt`](file:///c:/Users/Jessica/Documents/Projetos/pulseira-sos/android/app/src/androidTest/java/br/edu/pulseirasos/android/platform/service/SosForegroundServicesInstrumentedTest.kt) confirmando compatibilidade de `BleMonitorForegroundService` (`connectedDevice`) e `SosLocationForegroundService` (`location`) no `targetSdk = 35`.
+1. Execução de [`SosForegroundServicesInstrumentedTest.kt`](file:///c:/Users/Jessica/Documents/Projetos/pulseira-sos/android/app/src/androidTest/java/br/edu/pulseirasos/android/platform/service/SosForegroundServicesInstrumentedTest.kt) confirmando comportamento de `BleMonitorForegroundService` (`connectedDevice`) e `SosLocationForegroundService` (`location`) em aparelho real.
 2. **Bancada física UNO R3 + HC-06:**
-   - Pareamento prévio via configurações do Android e associação do dispositivo no app;
+   - Pareamento prévio via configurações do Android e associação na `DeviceScreen`;
    - Conexão RFCOMM mantida em segundo plano com tela bloqueada;
-   - Acionamento físico do botão S1 → persistência no Room → confirmação do recebimento integral do JSON `ACK` (99 bytes) no monitor serial/LED do Arduino;
+   - Acionamento físico do botão S1 → persistência no Room → confirmação do recebimento integral do JSON `ACK` (~99 bytes) no firmware/UART do Arduino;
    - Confirmação do disparo simultâneo da localização no smartphone (`SosLocationForegroundService`);
    - Corte de alimentação da pulseira e religamento validando detecção de queda (`EOF`) e reconexão automática.
 
@@ -424,8 +386,8 @@ Na próxima tarefa, o simulador pode:
 
 As seis decisões abaixo permanecem **em aberto** e precisam de validação/definição formal antes ou durante a validação em hardware real:
 
-1. **Confirmação do formato físico das mensagens e variante/firmware do módulo HC-06:**
-   - Validar se o módulo HC-06 adotado suporta integralmente payloads JSON UTF-8 de até 244 bytes sem quebras ou banners AT espúrios, se o envelope JSON proposto (`SOS_TRIGGER`, `ACK`, `DEVICE_STATUS`) cabe na SRAM disponível do ATmega328P junto à biblioteca serial escolhida, e qual variante de firmware HC-06 (`linvor` / `hc01.com`) está embarcada.
+1. **Confirmação do formato físico das mensagens, limite provisório de 256 bytes e firmware do HC-06:**
+   - Validar em bancada se o limite serial provisório de **256 bytes** (`SerialFramingDefaults.PROVISIONAL_DEFAULT_MAX_LINE_BYTES`) é compatível com a SRAM e os buffers UART do ATmega328P e com o módulo HC-06 escolhido (sem banners AT espúrios). O contrato completo de envio do Arduino ainda aguarda validação física com firmware real.
 2. **Baud rate e interface serial do enlace Arduino–HC-06:**
    - Definir oficialmente o baud rate (padrão de fábrica usual do HC-06 é `9600 bps`, 8N1) e confirmar se o HC-06 será ligado à `HardwareSerial` (pinos D0/D1) ou `SoftwareSerial`, garantindo escoamento do `ACK` de ~100 bytes sem overflow do buffer de 64 bytes.
 3. **Estratégia de retransmissão do SOS pelo firmware e geração de `event_id` / `sequence`:**

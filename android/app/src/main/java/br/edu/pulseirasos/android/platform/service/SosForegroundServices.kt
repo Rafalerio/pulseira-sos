@@ -23,7 +23,8 @@ import br.edu.pulseirasos.android.platform.notification.AndroidSosNotificationCo
 
 /**
  * Controlador Android exclusivo para os dois Foreground Services separados (`v1.2 §5.1–5.3 e §8.5`):
- * 1. `BleMonitorForegroundService` (`connectedDevice`): dedicado exclusivamente ao enlace BLE real.
+ * 1. `BleMonitorForegroundService` (`connectedDevice`): dedicado exclusivamente ao enlace Bluetooth
+ *    físico com a pulseira (`PHYSICAL_SPP`, ou legado `PHYSICAL_GATT`).
  * 2. `SosLocationForegroundService` (`location`): dedicado exclusivamente à captura de localização
  *    do smartphone durante sessão SOS real ativa.
  *
@@ -54,7 +55,7 @@ class AndroidSosServiceController(
             putExtra(BleMonitorForegroundService.EXTRA_DEVICE_ID, deviceId)
             putExtra(BleMonitorForegroundService.EXTRA_IS_CONNECTED, isConnected)
         }
-        return startForegroundSafely(intent, "monitoramento BLE (connectedDevice)")
+        return startForegroundSafely(intent, "monitoramento Bluetooth SPP (connectedDevice)")
     }
 
     override fun stopBleMonitoringService() {
@@ -158,17 +159,9 @@ class BleMonitorForegroundService : Service() {
 
         val container = (application as? SosApplication)?.container
         val bleSnap = container?.bleTransport?.snapshot?.value
-        val activePhysicalBle = bleSnap != null &&
-                !bleSnap.isSimulatedDemo &&
-                bleSnap.isContractConfigured &&
-                bleSnap.phase in setOf(
-            BleConnectionPhase.CONNECTING,
-            BleConnectionPhase.DISCOVERING_SERVICES,
-            BleConnectionPhase.ENABLING_NOTIFICATIONS,
-            BleConnectionPhase.READY,
-        )
+        val activePhysicalLink = bleSnap?.isActivePhysicalMonitoring() == true
 
-        if (!activePhysicalBle) {
+        if (!activePhysicalLink) {
             stopSelfSafely()
             return START_NOT_STICKY
         }
@@ -178,15 +171,15 @@ class BleMonitorForegroundService : Service() {
                 bleSnap?.phase == BleConnectionPhase.READY
 
         val bodyText = if (isConnected) {
-            "Conectado à pulseira ($deviceLabel) — monitoramento BLE ativo."
+            "Conectado à pulseira ($deviceLabel) — monitoramento Bluetooth SPP ativo."
         } else {
-            "Conectando à pulseira ($deviceLabel)..."
+            "Conectando à pulseira ($deviceLabel) via Bluetooth SPP..."
         }
 
         val notification = AndroidSosNotificationController.buildSanitizedNotification(
             context = this,
             channelId = NotificationChannelsConfig.CHANNEL_MONITORING,
-            title = "Pulseira SOS — Monitoramento BLE",
+            title = "Pulseira SOS — Monitoramento Bluetooth",
             body = bodyText,
             publicTitle = "Pulseira SOS — Monitoramento ativo",
             publicBody = "Monitoramento da pulseira conectada.",

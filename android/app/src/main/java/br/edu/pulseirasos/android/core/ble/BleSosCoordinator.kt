@@ -21,7 +21,9 @@ import br.edu.pulseirasos.android.domain.repository.SosHistoryRepository
 import br.edu.pulseirasos.android.domain.statemachine.SosAction
 import br.edu.pulseirasos.android.domain.statemachine.SosStateMachine
 import br.edu.pulseirasos.android.domain.statemachine.SosTransitionResult
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -87,27 +89,38 @@ class BleSosCoordinator(
 
     fun start() {
         if (collectionJob != null) return
-        collectionJob = scope.launch {
-            val existingEvents = runCatching { historyRepository.observeEvents().first() }.getOrDefault(emptyList())
-            if (existingEvents.isNotEmpty()) {
-                stateMachine.dispatch(
-                    SosAction.HydrateProcessedEventIds(existingEvents.map { it.eventId }.toSet()),
-                )
+        val hydrationComplete = CompletableDeferred<Unit>()
+        collectionJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            launch(start = CoroutineStart.UNDISPATCHED) {
+                transport.inboundNotifications.collect { inbound ->
+                    hydrationComplete.await()
+                    processInboundNotification(inbound)
+                }
             }
 
-            launch {
+            launch(start = CoroutineStart.UNDISPATCHED) {
                 val snapFlow = (transport as? SelectableBleTransport)?.combinedSnapshotFlow ?: transport.snapshot
                 snapFlow.collect { snap ->
+                    hydrationComplete.await()
                     _linkStatus.value = snap.toBleLinkStatus()
                     syncPrimaryDeviceConnectionState(snap)
                 }
             }
 
-            launch {
-                transport.inboundNotifications.collect { inbound ->
-                    processInboundNotification(inbound)
+            try {
+                val existingEvents = runCatching { historyRepository.observeEvents().first() }.getOrDefault(emptyList())
+                if (existingEvents.isNotEmpty()) {
+                    stateMachine.dispatch(
+                        SosAction.HydrateProcessedEventIds(existingEvents.map { it.eventId }.toSet()),
+                    )
                 }
+            } finally {
+                hydrationComplete.complete(Unit)
             }
+
+            val currentSnap = transport.snapshot.value
+            _linkStatus.value = currentSnap.toBleLinkStatus()
+            syncPrimaryDeviceConnectionState(currentSnap)
         }
     }
 
@@ -506,16 +519,9 @@ class BleSosCoordinator(
             stateMachine.dispatch(SosAction.ArmMonitoring(primary.deviceId))
         }
 
-        // Nunca mantém notificação de monitoramento BLE ativo em modo DEMO/MOCK ou UNCONFIGURED
-        val shouldRunBleService = !snap.isSimulatedDemo &&
-                snap.isContractConfigured &&
-                snap.phase in setOf(
-            BleConnectionPhase.CONNECTING,
-            BleConnectionPhase.DISCOVERING_SERVICES,
-            BleConnectionPhase.ENABLING_NOTIFICATIONS,
-            BleConnectionPhase.READY,
-        )
-        if (shouldRunBleService) {
+        // Nunca mantém notificação de monitoramento físico em modo DEMO/MOCK, UNCONFIGURED, DISCONNECTED ou ERROR
+        val shouldRunMonitorService = snap.isActivePhysicalMonitoring()
+        if (shouldRunMonitorService) {
             serviceController.startOrUpdateBleMonitoringService(
                 deviceId = primary.deviceId,
                 isConnected = snap.phase == BleConnectionPhase.READY,

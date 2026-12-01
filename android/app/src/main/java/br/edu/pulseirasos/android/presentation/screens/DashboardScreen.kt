@@ -66,8 +66,8 @@ fun DashboardScreen(
                 style = MaterialTheme.typography.bodyMedium,
             )
             InfoRow("Máquina SOS", uiState.sosSnapshot.state.name)
-            InfoRow("Transporte BLE", uiState.bleStatus.transportModeLabel)
-            InfoRow("Fase BLE", uiState.bleStatus.phaseName)
+            InfoRow("Transporte", uiState.bleStatus.transportModeLabel)
+            InfoRow("Fase Bluetooth", uiState.bleStatus.phaseName)
             InfoRow(
                 "Backend Firebase",
                 if (uiState.runtimeConfig?.backendConfigured == true) "Conectado" else "Pendente de integração",
@@ -92,8 +92,8 @@ fun DashboardScreen(
             val device = uiState.primaryDevice
             if (device != null) {
                 InfoRow("deviceId lógico", "${device.displayName} (${device.deviceId})")
-                InfoRow("bluetoothAddress", device.bluetoothAddress ?: "UNCONFIGURED")
-                InfoRow("Conexão BLE", device.connectionState.name)
+                InfoRow("MAC Bluetooth", device.bluetoothAddress ?: "UNCONFIGURED")
+                InfoRow("Conexão", device.connectionState.name)
                 InfoRow("Bateria", device.lastKnownBattery?.let { "$it%" } ?: "Não reportada")
                 if (device.isSimulatedDemo) {
                     StatusBadge("DEMO / MOCK Simulado", BadgeTone.WARNING)
@@ -102,7 +102,7 @@ fun DashboardScreen(
                 Text("Nenhuma pulseira registrada localmente.", style = MaterialTheme.typography.bodyMedium)
             }
             OutlinedButton(onClick = onOpenDevice, modifier = Modifier.fillMaxWidth()) {
-                Text("Gerenciar Dispositivo / Simulador BLE")
+                Text("Gerenciar Pulseira / Simulador")
             }
         }
 

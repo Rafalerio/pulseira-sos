@@ -1,6 +1,7 @@
 package br.edu.pulseirasos.android.platform
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.Application
 import android.app.Notification
@@ -18,8 +19,8 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.core.location.LocationManagerCompat
 import br.edu.pulseirasos.android.BuildConfig
-import br.edu.pulseirasos.android.core.ble.BleGattConfig
 import br.edu.pulseirasos.android.core.location.AppForegroundStateProvider
+import br.edu.pulseirasos.android.platform.bluetooth.ClassicSppConfig
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -32,18 +33,13 @@ data class AppRuntimeConfig(
     val applicationId: String,
     val protocolVersion: Int,
     val coordinateRetentionHours: Int,
-    val bleGattConfig: BleGattConfig,
-    val bleContractConfigured: Boolean,
+    val classicSppConfig: ClassicSppConfig = ClassicSppConfig(),
+    val bleContractConfigured: Boolean = classicSppConfig.isConfigured,
     val backendConfigured: Boolean,
 ) {
     companion object {
         fun fromBuildConfig(): AppRuntimeConfig {
-            val gattConfig = BleGattConfig(
-                serviceUuidRaw = BuildConfig.BLE_SERVICE_UUID,
-                sosEventCharUuidRaw = BuildConfig.BLE_SOS_EVENT_CHAR_UUID,
-                deviceStatusCharUuidRaw = BuildConfig.BLE_DEVICE_STATUS_CHAR_UUID,
-                appCommandCharUuidRaw = BuildConfig.BLE_APP_COMMAND_CHAR_UUID,
-            )
+            val sppConfig = ClassicSppConfig()
             return AppRuntimeConfig(
                 buildModeLabel = BuildConfig.BUILD_MODE_LABEL,
                 isDemoMode = BuildConfig.IS_DEMO_MODE,
@@ -52,11 +48,78 @@ data class AppRuntimeConfig(
                 applicationId = BuildConfig.APPLICATION_ID,
                 protocolVersion = BuildConfig.PROTOCOL_VERSION,
                 coordinateRetentionHours = BuildConfig.COORDINATE_RETENTION_HOURS,
-                bleGattConfig = gattConfig,
-                bleContractConfigured = gattConfig.isConfigured,
+                classicSppConfig = sppConfig,
+                bleContractConfigured = sppConfig.isConfigured,
                 backendConfigured = BuildConfig.BACKEND_BASE_URL != "UNCONFIGURED" &&
                         BuildConfig.BACKEND_BASE_URL != "DEMO_MOCK_LOCAL",
             )
+        }
+    }
+}
+
+data class BondedBluetoothDevice(
+    val displayName: String,
+    val address: String,
+)
+
+sealed interface BondedDevicesLoadResult {
+    data class Ready(val devices: List<BondedBluetoothDevice>) : BondedDevicesLoadResult
+    data object PermissionMissing : BondedDevicesLoadResult
+    data object BluetoothUnsupported : BondedDevicesLoadResult
+    data object BluetoothDisabled : BondedDevicesLoadResult
+    data class Error(val reason: String) : BondedDevicesLoadResult
+}
+
+/**
+ * Consulta exclusivamente dispositivos já pareados nas configurações do Android (`bondedDevices`)
+ * usando somente `BLUETOOTH_CONNECT`, sem iniciar descoberta ativa (`BLUETOOTH_SCAN`).
+ */
+class BondedDevicesProvider internal constructor(
+    private val probePermissionGranted: () -> Boolean,
+    private val probeBluetoothSupported: () -> Boolean,
+    private val probeBluetoothEnabled: () -> Boolean,
+    private val readBondedDevices: () -> List<BondedBluetoothDevice>,
+) {
+    @SuppressLint("MissingPermission")
+    constructor(
+        context: Context,
+        permissionStatusProvider: PermissionStatusProvider = PermissionStatusProvider(context),
+    ) : this(
+        probePermissionGranted = { permissionStatusProvider.currentSnapshot().bluetoothConnectGranted },
+        probeBluetoothSupported = {
+            context.getSystemService(BluetoothManager::class.java)?.adapter != null
+        },
+        probeBluetoothEnabled = {
+            context.getSystemService(BluetoothManager::class.java)?.adapter?.isEnabled == true
+        },
+        readBondedDevices = {
+            val adapter = context.getSystemService(BluetoothManager::class.java)?.adapter
+            val rawBonded = adapter?.bondedDevices.orEmpty()
+            rawBonded.mapNotNull { device ->
+                val normalizedAddress = ClassicSppConfig.normalizeBluetoothAddressOrNull(device.address)
+                    ?: return@mapNotNull null
+                val name = try {
+                    device.name?.trim()
+                } catch (_: SecurityException) {
+                    null
+                }?.takeIf { it.isNotEmpty() }
+                    ?: "Dispositivo Bluetooth ($normalizedAddress)"
+                BondedBluetoothDevice(displayName = name, address = normalizedAddress)
+            }.sortedWith(compareBy({ it.displayName.lowercase() }, { it.address }))
+        },
+    )
+
+    fun loadBondedDevices(): BondedDevicesLoadResult {
+        if (!probeBluetoothSupported()) return BondedDevicesLoadResult.BluetoothUnsupported
+        if (!probePermissionGranted()) return BondedDevicesLoadResult.PermissionMissing
+        if (!probeBluetoothEnabled()) return BondedDevicesLoadResult.BluetoothDisabled
+
+        return try {
+            BondedDevicesLoadResult.Ready(readBondedDevices())
+        } catch (_: SecurityException) {
+            BondedDevicesLoadResult.PermissionMissing
+        } catch (e: RuntimeException) {
+            BondedDevicesLoadResult.Error(e.message ?: "Falha ao listar dispositivos pareados")
         }
     }
 }
@@ -359,7 +422,7 @@ object NotificationChannelsConfig {
             "Monitoramento da Pulseira",
             NotificationManager.IMPORTANCE_LOW,
         ).apply {
-            description = "Status do serviço de conexão BLE com a pulseira"
+            description = "Status do serviço de conexão Bluetooth Classic SPP com a pulseira"
             lockscreenVisibility = Notification.VISIBILITY_PRIVATE
         }
 
@@ -377,7 +440,7 @@ object NotificationChannelsConfig {
             "Avisos de Conexão",
             NotificationManager.IMPORTANCE_DEFAULT,
         ).apply {
-            description = "Alertas de desconexão BLE ou Bluetooth indisponível"
+            description = "Alertas de desconexão da pulseira ou Bluetooth indisponível"
             lockscreenVisibility = Notification.VISIBILITY_PRIVATE
         }
 

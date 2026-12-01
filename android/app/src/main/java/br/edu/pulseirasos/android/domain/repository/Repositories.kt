@@ -44,6 +44,7 @@ interface SosHistoryRepository {
         closedOrExpiredAt: Instant,
         expiredByTimeout: Boolean,
     ): EmergencySession?
+
     suspend fun purgeExpiredCoordinates(now: Instant): Int
     suspend fun enqueuePendingOperation(operation: PendingOperation)
 }
@@ -51,12 +52,12 @@ interface SosHistoryRepository {
 data class BleLinkStatus(
     val isContractConfigured: Boolean = false,
     val isSimulatedDemo: Boolean = false,
-    val transportModeLabel: String = "BLE GATT Físico (UNCONFIGURED)",
-    val phaseName: String = "UNCONFIGURED",
+    val transportModeLabel: String = "Bluetooth Classic SPP (HC-06)",
+    val phaseName: String = "DISCONNECTED",
     val connectionState: ConnectionState = ConnectionState.DISCONNECTED,
     val connectedDeviceId: String? = null,
     val connectedBluetoothAddress: String? = null,
-    val statusNote: String = "Módulo BLE externo (GATT Server) e UUIDs ainda não definidos para o Arduino Uno R3",
+    val statusNote: String = "Aguardando associação e conexão Bluetooth Classic SPP com a pulseira",
     val acksSentCount: Int = 0,
     val lastAckedEventId: String? = null,
 )

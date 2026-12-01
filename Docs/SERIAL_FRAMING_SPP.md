@@ -34,16 +34,17 @@
 
 ---
 
-## 3. Como o Resultado Será Encaminhado ao Codec JSON na Próxima Etapa
+## 3. Integração Efetiva na Pilha Android Classic SPP
 
-Na etapa seguinte (transporte SPP + integração de codec):
+Os componentes de framing serial já estão integrados ao restante da pilha SPP no aplicativo:
 
-1. **Fluxo RX (Arduino → Android):**
-   - O futuro `ClassicSppTransport` lerá blocos de bytes do `BluetoothSocket.inputStream` e chamará `serialFrameDecoder.feed(readBuffer, offset = 0, byteCount = bytesRead)`.
-   - Para cada `SerialFrameResult.Frame(payload)` emitido, o `payload: ByteArray` conterá **apenas** os bytes do JSON (já sem `\n` e sem `\r` final), prontos para validação de UTF-8 estrito e parsing no codec JSON.
-   - **Adaptação em [`BlePacketCodec.kt`](file:///c:/Users/Jessica/Documents/Projetos/pulseira-sos/android/app/src/main/java/br/edu/pulseirasos/android/core/ble/BlePacketCodec.kt) (concluída na Tarefa 03):** foi adicionada a API `BlePacketCodec.decodeInboundFrame(rawBytes: ByteArray)`, que roteia pelo campo JSON `"message_type"` (`"SOS_TRIGGER"` e `"DEVICE_STATUS"`, rejeitando `ACK` e desconhecidos) sem depender de `BleCharacteristicRole`, mantendo `decodeNotification(role, rawBytes)` intacto e separado no limite legado de `244` bytes enquanto `decodeInboundFrame` usa o limite serial provisório de `256` bytes.
-   - **Próximas etapas:** integrar `SerialFrameDecoder`/`SerialFrameEncoder` e `decodeInboundFrame` no futuro `ClassicSppTransport` e atualizar o `BleSosCoordinator` para consumir frames sem papel GATT.
-   - Eventos `SerialFrameResult.Rejected(FRAME_TOO_LARGE)` devem ser apenas registrados em diagnóstico técnico sem derrubar o loop de leitura nem abortar a conexão.
-2. **Fluxo TX (Android → Arduino):**
-   - O coordenador continuará chamando `codec.encodeAck(command)` para obter o `ByteArray` JSON em UTF-8 (sem delimitador).
-   - O transporte SPP passará esses bytes por `serialFrameEncoder.encodeToResult(ackJsonBytes)` para anexar exatamente um `\n` (`0x0A`) e enviá-los ao `BluetoothSocket.outputStream` com `flush()`.
+1. **Fluxo RX (Arduino → HC-06 → Android):**
+   - [`AndroidClassicSppTransport.kt`](file:///c:/Users/Jessica/Documents/Projetos/pulseira-sos/android/app/src/main/java/br/edu/pulseirasos/android/platform/bluetooth/AndroidClassicSppTransport.kt) lê blocos do `InputStream` do `BluetoothSocket` em `Dispatchers.IO` e chama `serialFrameDecoder.feed(readBuffer, offset = 0, byteCount = bytesRead)`.
+   - Cada `SerialFrameResult.Frame(payload)` é emitido em `inboundNotifications` com `role = null`, sem depender de características GATT.
+   - O [`BleSosCoordinator.kt`](file:///c:/Users/Jessica/Documents/Projetos/pulseira-sos/android/app/src/main/java/br/edu/pulseirasos/android/core/ble/BleSosCoordinator.kt) encaminha quadros sem papel GATT para [`BlePacketCodec.decodeInboundFrame(rawBytes)`](file:///c:/Users/Jessica/Documents/Projetos/pulseira-sos/android/app/src/main/java/br/edu/pulseirasos/android/core/ble/BlePacketCodec.kt), que valida UTF-8 estrito, JSON plano, chaves geográficas proibidas e limite serial provisório de **256 bytes** (mantendo `244` bytes isolado apenas no legado GATT `decodeNotification`), roteando por `"message_type"`.
+   - Eventos `SerialFrameResult.Rejected(FRAME_TOO_LARGE)` atualizam diagnóstico técnico sem derrubar o loop de leitura nem encerrar o socket RFCOMM.
+2. **Fluxo TX (Android → HC-06 → Arduino):**
+   - O coordenador chama `codec.encodeAck(command)` (somente após `saveEvent` no Room) para obter o JSON UTF-8 sem delimitador.
+   - O `AndroidClassicSppTransport` enquadra via `serialFrameEncoder.encodeToResult(payload)` adicionando exatamente um `\n` (`0x0A`) e escreve no `OutputStream` com `flush()` protegido por `Mutex`.
+3. **Validação pendente em hardware real:**
+   - Embora toda a integração Android (`AppContainer`, `BleMonitorForegroundService` e `DeviceScreen`) já utilize a pilha SPP com cobertura unitária automatizada, o limite de **256 bytes** por linha continua **provisório** até validação prática no Arduino UNO R3 + HC-06.

@@ -30,10 +30,14 @@ import br.edu.pulseirasos.android.domain.statemachine.SosAction
 import br.edu.pulseirasos.android.domain.statemachine.SosStateMachine
 import br.edu.pulseirasos.android.domain.statemachine.SosStateSnapshot
 import br.edu.pulseirasos.android.platform.AppRuntimeConfig
+import br.edu.pulseirasos.android.platform.BondedBluetoothDevice
+import br.edu.pulseirasos.android.platform.BondedDevicesLoadResult
+import br.edu.pulseirasos.android.platform.BondedDevicesProvider
 import br.edu.pulseirasos.android.platform.ConnectivitySnapshot
 import br.edu.pulseirasos.android.platform.ConnectivityStatusProvider
 import br.edu.pulseirasos.android.platform.PermissionSnapshot
 import br.edu.pulseirasos.android.platform.PermissionStatusProvider
+import br.edu.pulseirasos.android.platform.bluetooth.ClassicSppConfig
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -54,7 +58,7 @@ fun <T : ViewModel> viewModelFactory(creator: () -> T): ViewModelProvider.Factor
 
 data class DashboardUiState(
     val readiness: ReadinessStatus = ReadinessStatus.NOT_READY,
-    val readinessExplanation: String = "Módulo BLE externo, UUIDs e backend ainda pendentes de integração.",
+    val readinessExplanation: String = "Associe o HC-06 pareado por Bluetooth Classic SPP e conclua o backend quando aplicável.",
     val primaryDevice: PairedDevice? = null,
     val primaryContact: EmergencyContact? = null,
     val sosSnapshot: SosStateSnapshot = SosStateSnapshot(),
@@ -135,7 +139,7 @@ class DashboardViewModel(
             }
             if (ble.connectionState != ConnectionState.CONNECTED) {
                 return ReadinessStatus.DEVICE_DISCONNECTED to
-                        "DEMO / MOCK ativo: conecte o simulador BLE na aba Pulseira (sem rádio físico)."
+                        "DEMO / MOCK ativo: conecte o simulador local na aba Pulseira (sem rádio físico)."
             }
             return ReadinessStatus.NOT_READY to
                     "DEMO / MOCK conectado (ensaio local; não equivale a prontidão física real)."
@@ -163,21 +167,27 @@ class DashboardViewModel(
         }
         if (!ble.isContractConfigured) {
             return ReadinessStatus.NOT_READY to
-                    "Integração BLE física em estado UNCONFIGURED (módulo BLE externo e UUIDs pendentes)."
+                    "Configuração Bluetooth Classic SPP em estado UNCONFIGURED."
+        }
+        if (!device.isSimulatedDemo && device.bluetoothAddress.isNullOrBlank()) {
+            return ReadinessStatus.NOT_READY to
+                    "Associe o endereço MAC Bluetooth (HC-06 pareado) à pulseira cadastrada."
         }
         if (ble.connectionState != ConnectionState.CONNECTED && ble.connectionState != ConnectionState.BONDED) {
-            return ReadinessStatus.DEVICE_DISCONNECTED to "Pulseira desconectada."
+            return ReadinessStatus.DEVICE_DISCONNECTED to "Pulseira desconectada (solicite conexão SPP na aba Pulseira)."
         }
         if (!conn.internetAvailable) {
             return ReadinessStatus.NETWORK_UNAVAILABLE to "Sem conectividade com a internet."
         }
-        return ReadinessStatus.READY to "Monitoramento pronto (localização do smartphone ativada somente em SOS)."
+        return ReadinessStatus.READY to "Monitoramento Bluetooth SPP pronto (localização do smartphone ativada somente em SOS)."
     }
 }
 
 data class DeviceUiState(
     val devices: List<PairedDevice> = emptyList(),
     val bleStatus: BleLinkStatus = BleLinkStatus(),
+    val bondedDevices: List<BondedBluetoothDevice> = emptyList(),
+    val bondedDevicesStatusMessage: String? = null,
     val isSimulatorAvailable: Boolean = false,
     val isSimulatorSelected: Boolean = false,
     val failNextAckWrite: Boolean = false,
@@ -191,13 +201,21 @@ class DeviceViewModel(
     private val selectableTransport: SelectableBleTransport,
     private val coordinator: BleSosCoordinator,
     private val runtimeConfig: AppRuntimeConfig,
+    private val permissionStatusProvider: PermissionStatusProvider? = null,
+    private val connectivityStatusProvider: ConnectivityStatusProvider? = null,
+    private val bondedDevicesProvider: BondedDevicesProvider? = null,
 ) : ViewModel() {
 
     private val simulator: DemoMockBleSimulator? = selectableTransport.demoSimulator
     private val _feedback = MutableStateFlow<String?>(null)
+    private val _bondedState = MutableStateFlow<Pair<List<BondedBluetoothDevice>, String?>>(emptyList<BondedBluetoothDevice>() to null)
 
     private val simFailFlow = simulator?.failNextAckWrite ?: flowOf(false)
     private val simAckFramesFlow = simulator?.writtenAckFrames ?: flowOf(emptyList())
+
+    init {
+        refreshBondedDevices()
+    }
 
     val uiState: StateFlow<DeviceUiState> = combine(
         combine(
@@ -210,11 +228,14 @@ class DeviceViewModel(
             simAckFramesFlow,
             coordinator.diagnosticLog,
         ) { failAck, ackFrames, diag -> Triple(failAck, ackFrames, diag) },
+        _bondedState,
         _feedback,
-    ) { (devices, ble, useSim), (failAck, ackFrames, diag), feedback ->
+    ) { (devices, ble, useSim), (failAck, ackFrames, diag), bondedState, feedback ->
         DeviceUiState(
             devices = devices,
             bleStatus = ble,
+            bondedDevices = bondedState.first,
+            bondedDevicesStatusMessage = bondedState.second,
             isSimulatorAvailable = runtimeConfig.allowInteractiveBleSimulator,
             isSimulatorSelected = useSim,
             failNextAckWrite = failAck,
@@ -226,10 +247,34 @@ class DeviceViewModel(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
         initialValue = DeviceUiState(
+            bondedDevices = _bondedState.value.first,
+            bondedDevicesStatusMessage = _bondedState.value.second,
             isSimulatorAvailable = runtimeConfig.allowInteractiveBleSimulator,
             isSimulatorSelected = selectableTransport.useSimulator.value,
         ),
     )
+
+    fun refreshBondedDevices() {
+        val provider = bondedDevicesProvider ?: return
+        _bondedState.value = when (val loadRes = provider.loadBondedDevices()) {
+            is BondedDevicesLoadResult.Ready -> {
+                val msg = if (loadRes.devices.isEmpty()) {
+                    "Nenhum dispositivo Bluetooth pareado encontrado. Pareie o HC-06 primeiro nas Configurações do Android."
+                } else {
+                    "Dispositivos já pareados no Android (${loadRes.devices.size}): toque para preencher o endereço MAC."
+                }
+                loadRes.devices to msg
+            }
+            BondedDevicesLoadResult.PermissionMissing ->
+                emptyList<BondedBluetoothDevice>() to "Permissão BLUETOOTH_CONNECT ausente: conceda a permissão para listar o HC-06 pareado."
+            BondedDevicesLoadResult.BluetoothDisabled ->
+                emptyList<BondedBluetoothDevice>() to "Bluetooth do smartphone desligado. Ligue o Bluetooth para listar dispositivos pareados."
+            BondedDevicesLoadResult.BluetoothUnsupported ->
+                emptyList<BondedBluetoothDevice>() to "Adaptador Bluetooth indisponível neste dispositivo."
+            is BondedDevicesLoadResult.Error ->
+                emptyList<BondedBluetoothDevice>() to loadRes.reason
+        }
+    }
 
     fun saveManualDevice(
         deviceId: String,
@@ -239,10 +284,22 @@ class DeviceViewModel(
     ) {
         val cleanId = deviceId.trim()
         val cleanName = displayName.trim()
-        val cleanBtAddr = bluetoothAddress?.trim()?.takeIf { it.isNotEmpty() }
+        val rawBtAddr = bluetoothAddress?.trim()?.takeIf { it.isNotEmpty() }
         if (cleanId.isBlank() || cleanName.isBlank()) {
             _feedback.value = "Informe o deviceId lógico e o nome da pulseira."
             return
+        }
+        if (!isSimulatedDemo && ClassicSppConfig.isValidBluetoothAddress(cleanId)) {
+            _feedback.value = "Use um identificador lógico em deviceId (ex.: PULSEIRA_001), não o endereço MAC físico."
+            return
+        }
+        val normalizedBtAddr = if (isSimulatedDemo || rawBtAddr == null) {
+            null
+        } else {
+            ClassicSppConfig.normalizeBluetoothAddressOrNull(rawBtAddr) ?: run {
+                _feedback.value = "Endereço Bluetooth inválido. Use o formato XX:XX:XX:XX:XX:XX ou selecione um HC-06 pareado."
+                return
+            }
         }
         viewModelScope.launch {
             val now = Instant.now()
@@ -250,7 +307,7 @@ class DeviceViewModel(
                 PairedDevice(
                     deviceId = cleanId,
                     displayName = cleanName,
-                    bluetoothAddress = if (isSimulatedDemo) null else cleanBtAddr,
+                    bluetoothAddress = normalizedBtAddr,
                     associationId = if (isSimulatedDemo) "DEMO-ASSOC-$cleanId" else null,
                     lastKnownBattery = null,
                     lastPhoneLocationState = PhoneLocationState.INACTIVE_OUTSIDE_SOS,
@@ -265,7 +322,7 @@ class DeviceViewModel(
             _feedback.value = if (isSimulatedDemo) {
                 "DEMO / MOCK: pulseira simulada ($cleanId) salva sem bluetoothAddress físico."
             } else {
-                "Pulseira salva (deviceId=$cleanId, bluetoothAddress=${cleanBtAddr ?: "UNCONFIGURED"})."
+                "Pulseira salva (deviceId=$cleanId, bluetoothAddress=${normalizedBtAddr ?: "UNCONFIGURED"})."
             }
         }
     }
@@ -285,7 +342,7 @@ class DeviceViewModel(
                 if (enabled) {
                     "Modo DEMO / MOCK ativado explicitamente (nenhum Bluetooth físico ou alerta real)."
                 } else {
-                    "Modo BLE GATT físico selecionado (UNCONFIGURED enquanto UUIDs/endereço não definidos)."
+                    "Modo físico Bluetooth Classic SPP (HC-06) selecionado."
                 }
             } else {
                 res.exceptionOrNull()?.message
@@ -300,16 +357,40 @@ class DeviceViewModel(
                 _feedback.value = "Cadastre primeiro uma pulseira principal no Room antes de conectar."
                 return@launch
             }
+            val usingSimulator = selectableTransport.useSimulator.value
+            if (!usingSimulator) {
+                val permSnap = permissionStatusProvider?.currentSnapshot()
+                if (permSnap != null && permSnap.bluetoothConnectRequired && !permSnap.bluetoothConnectGranted) {
+                    _feedback.value = "Permissão BLUETOOTH_CONNECT ausente. Conceda a permissão para conectar via SPP."
+                    return@launch
+                }
+                val connSnap = connectivityStatusProvider?.currentSnapshot()
+                if (connSnap != null) {
+                    if (!connSnap.bluetoothSupported) {
+                        _feedback.value = "Bluetooth indisponível neste dispositivo."
+                        return@launch
+                    }
+                    if (!connSnap.bluetoothEnabled) {
+                        _feedback.value = "Bluetooth do smartphone desligado. Ative o Bluetooth antes de conectar ao HC-06."
+                        return@launch
+                    }
+                }
+                if (primary.bluetoothAddress.isNullOrBlank()) {
+                    _feedback.value = "Associe o endereço MAC de um HC-06 previamente pareado antes de iniciar a conexão SPP."
+                    return@launch
+                }
+            }
+
             val target = BleConnectionTarget(
                 deviceId = primary.deviceId,
                 bluetoothAddress = primary.bluetoothAddress,
             )
             val res = selectableTransport.connect(target)
             _feedback.value = if (res.isSuccess) {
-                if (selectableTransport.useSimulator.value) {
+                if (usingSimulator) {
                     "DEMO / MOCK: conectado ao deviceId lógico ${primary.deviceId}."
                 } else {
-                    "Conexão GATT física iniciada para ${primary.deviceId}."
+                    "Conexão Bluetooth Classic SPP ativa para ${primary.deviceId} (${primary.bluetoothAddress})."
                 }
             } else {
                 res.exceptionOrNull()?.message
@@ -320,7 +401,7 @@ class DeviceViewModel(
     fun disconnectTransport() {
         viewModelScope.launch {
             selectableTransport.disconnect()
-            _feedback.value = "Transporte BLE desconectado."
+            _feedback.value = "Transporte Bluetooth desconectado."
         }
     }
 
@@ -329,7 +410,7 @@ class DeviceViewModel(
         val next = !sim.failNextAckWrite.value
         sim.setFailNextAckWrite(next)
         _feedback.value = if (next) {
-            "DEMO / MOCK: próximo envio de ACK em APP_COMMAND falhará propositalmente."
+            "DEMO / MOCK: próximo envio de ACK falhará propositalmente."
         } else {
             "DEMO / MOCK: falha proposital de ACK desativada."
         }
