@@ -13,6 +13,7 @@ import java.time.Instant
 
 enum class BleTransportMode {
     PHYSICAL_GATT,
+    PHYSICAL_SPP,
     DEMO_MOCK,
 }
 
@@ -55,11 +56,12 @@ data class BleTransportSnapshot(
         BleConnectionPhase.CONNECTING,
         BleConnectionPhase.DISCOVERING_SERVICES,
         BleConnectionPhase.ENABLING_NOTIFICATIONS,
-        -> ConnectionState.CONNECTING
+            -> ConnectionState.CONNECTING
+
         BleConnectionPhase.UNCONFIGURED,
         BleConnectionPhase.DISCONNECTED,
         BleConnectionPhase.ERROR,
-        -> ConnectionState.DISCONNECTED
+            -> ConnectionState.DISCONNECTED
     }
 
     fun toBleLinkStatus(): BleLinkStatus = BleLinkStatus(
@@ -71,6 +73,12 @@ data class BleTransportSnapshot(
                 "BLE GATT Físico"
             } else {
                 "BLE GATT Físico (UNCONFIGURED)"
+            }
+
+            BleTransportMode.PHYSICAL_SPP -> if (isContractConfigured) {
+                "Bluetooth Classic SPP"
+            } else {
+                "Bluetooth Classic SPP (UNCONFIGURED)"
             }
         },
         phaseName = phase.name,
@@ -84,13 +92,34 @@ data class BleTransportSnapshot(
 }
 
 data class BleInboundNotification(
-    val role: BleCharacteristicRole,
+    val role: BleCharacteristicRole? = null,
     val sourceDeviceId: String?,
     val sourceBluetoothAddress: String? = null,
     val rawPayload: ByteArray,
     val receivedAt: Instant,
     val isSimulatedDemo: Boolean,
-)
+) {
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is BleInboundNotification) return false
+        return role == other.role &&
+                sourceDeviceId == other.sourceDeviceId &&
+                sourceBluetoothAddress == other.sourceBluetoothAddress &&
+                rawPayload.contentEquals(other.rawPayload) &&
+                receivedAt == other.receivedAt &&
+                isSimulatedDemo == other.isSimulatedDemo
+    }
+
+    override fun hashCode(): Int {
+        var result = role?.hashCode() ?: 0
+        result = 31 * result + (sourceDeviceId?.hashCode() ?: 0)
+        result = 31 * result + (sourceBluetoothAddress?.hashCode() ?: 0)
+        result = 31 * result + rawPayload.contentHashCode()
+        result = 31 * result + receivedAt.hashCode()
+        result = 31 * result + isSimulatedDemo.hashCode()
+        return result
+    }
+}
 
 /**
  * Abstração de transporte BLE independente do módulo externo (`v1.2 §3.3, §4.4`).
