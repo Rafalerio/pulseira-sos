@@ -1,7 +1,7 @@
 package br.edu.pulseirasos.android.platform
 
 import android.Manifest
-import br.edu.pulseirasos.android.core.ble.BleGattConfig
+import br.edu.pulseirasos.android.platform.bluetooth.ClassicSppConfig
 import br.edu.pulseirasos.android.presentation.viewmodel.SettingsViewModel
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -151,6 +151,14 @@ class ConnectivityAndSettingsStartupTest {
         assertFalse(allMissing.contains(Manifest.permission.BLUETOOTH_SCAN))
     }
 
+    @Test
+    fun `AppRuntimeConfig enables Classic SPP contract by default without GATT UUIDs`() {
+        val cfg = sampleRuntimeConfig()
+        assertTrue(cfg.classicSppConfig.isConfigured)
+        assertTrue(cfg.bleContractConfigured)
+        assertEquals(ClassicSppConfig.STANDARD_SPP_UUID, cfg.classicSppConfig.rfcommUuid)
+    }
+
     private fun sampleRuntimeConfig(): AppRuntimeConfig = AppRuntimeConfig(
         buildModeLabel = "DEMO",
         isDemoMode = true,
@@ -159,13 +167,8 @@ class ConnectivityAndSettingsStartupTest {
         applicationId = "br.edu.pulseirasos.android.dev.demo",
         protocolVersion = 1,
         coordinateRetentionHours = 96,
-        bleGattConfig = BleGattConfig(
-            serviceUuidRaw = "UNCONFIGURED",
-            sosEventCharUuidRaw = "UNCONFIGURED",
-            deviceStatusCharUuidRaw = "UNCONFIGURED",
-            appCommandCharUuidRaw = "UNCONFIGURED",
-        ),
-        bleContractConfigured = false,
+        classicSppConfig = ClassicSppConfig(),
+        bleContractConfigured = true,
         backendConfigured = false,
     )
 }

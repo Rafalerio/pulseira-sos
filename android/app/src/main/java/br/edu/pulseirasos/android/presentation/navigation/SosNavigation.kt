@@ -172,6 +172,9 @@ fun SosRootApp(container: AppContainer) {
                                 selectableTransport = container.bleTransport,
                                 coordinator = container.bleCoordinator,
                                 runtimeConfig = container.runtimeConfig,
+                                permissionStatusProvider = container.permissionStatusProvider,
+                                connectivityStatusProvider = container.connectivityStatusProvider,
+                                bondedDevicesProvider = container.bondedDevicesProvider,
                             )
                         },
                     )
@@ -180,6 +183,7 @@ fun SosRootApp(container: AppContainer) {
                         uiState = state,
                         onSaveDevice = vm::saveManualDevice,
                         onRemoveDevice = vm::removeDevice,
+                        onRefreshBondedDevices = vm::refreshBondedDevices,
                         onSelectSimulatorMode = vm::selectSimulatorMode,
                         onConnectTransport = vm::connectTransport,
                         onDisconnectTransport = vm::disconnectTransport,

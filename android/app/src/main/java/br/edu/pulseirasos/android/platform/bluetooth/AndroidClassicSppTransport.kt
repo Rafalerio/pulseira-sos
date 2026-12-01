@@ -113,6 +113,9 @@ class AndroidClassicSppTransport internal constructor(
     )
     override val inboundNotifications: Flow<BleInboundNotification> = _inboundNotifications.asSharedFlow()
 
+    internal val inboundSubscriberCount: StateFlow<Int>
+        get() = _inboundNotifications.subscriptionCount
+
     override suspend fun connect(target: BleConnectionTarget): Result<Unit> =
         connectInternal(target = target, fromAutoReconnect = false)
 

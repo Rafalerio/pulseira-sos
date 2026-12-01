@@ -43,7 +43,7 @@ fun EmergencyScreen(
     val locCap = uiState.locationCapture
     val sample = snap.lastPhoneLocationSample
     val isDegraded = snap.state == SosState.DEGRADED ||
-        (snap.isEmergencyActive && !snap.hasValidPhoneLocation)
+            (snap.isEmergencyActive && !snap.hasValidPhoneLocation)
 
     if (showCloseDialog) {
         AlertDialog(
@@ -93,12 +93,12 @@ fun EmergencyScreen(
                 StatusBadge(snap.state.name, tone)
             },
         ) {
-            InfoRow("Evento BLE (event_id)", snap.activeEventId ?: "Nenhum")
+            InfoRow("Evento SOS (event_id)", snap.activeEventId ?: "Nenhum")
             InfoRow("Sessão", snap.activeEmergencyId ?: "Não criada")
             InfoRow("Início da sessão", snap.sessionStartedAt?.toString() ?: "-")
             InfoRow("Nível de confirmação", snap.confirmationLevel?.name ?: "N/A")
             InfoRow("Estado do alerta", snap.alertDeliveryState.name)
-            InfoRow("Transporte BLE", uiState.bleStatus.transportModeLabel)
+            InfoRow("Transporte", uiState.bleStatus.transportModeLabel)
             InfoRow(
                 "Natureza da sessão",
                 if (snap.isSimulatedSession) "DEMO / MOCK (Simulação Local — Sem Alerta Real)" else "Operacional",
@@ -184,7 +184,10 @@ fun EmergencyScreen(
             )
             InfoRow("Horário de captura (provedor)", sample?.capturedAt?.toString() ?: "-")
             InfoRow("Horário de recebimento (app)", sample?.receivedAt?.toString() ?: "-")
-            InfoRow("Amostras aceitas / fila offline", "${locCap.acceptedSamplesCount} / ${locCap.queuedOfflineSamplesCount}")
+            InfoRow(
+                "Amostras aceitas / fila offline",
+                "${locCap.acceptedSamplesCount} / ${locCap.queuedOfflineSamplesCount}"
+            )
             Text(
                 text = locCap.statusNote,
                 style = MaterialTheme.typography.bodySmall,
@@ -225,7 +228,7 @@ fun EmergencyScreen(
                     onClick = onTriggerSimulatedBleSos,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text("Acionar SOS via Simulador BLE (DEMO / MOCK)")
+                    Text("Acionar SOS via Simulador (DEMO / MOCK)")
                 }
                 OutlinedButton(
                     onClick = onSimulatePhoneLocationSample,

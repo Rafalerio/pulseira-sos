@@ -28,9 +28,10 @@ import br.edu.pulseirasos.android.domain.repository.EmergencyBackendContract
 import br.edu.pulseirasos.android.domain.repository.SosHistoryRepository
 import br.edu.pulseirasos.android.domain.statemachine.SosStateMachine
 import br.edu.pulseirasos.android.platform.AppRuntimeConfig
+import br.edu.pulseirasos.android.platform.BondedDevicesProvider
 import br.edu.pulseirasos.android.platform.ConnectivityStatusProvider
 import br.edu.pulseirasos.android.platform.PermissionStatusProvider
-import br.edu.pulseirasos.android.platform.ble.AndroidBleGattAdapter
+import br.edu.pulseirasos.android.platform.bluetooth.AndroidClassicSppTransport
 import br.edu.pulseirasos.android.platform.location.AndroidPhoneLocationProvider
 import br.edu.pulseirasos.android.platform.notification.AndroidSosNotificationController
 import br.edu.pulseirasos.android.platform.service.AndroidSosServiceController
@@ -48,6 +49,10 @@ class AppContainer(
 
     val permissionStatusProvider: PermissionStatusProvider = PermissionStatusProvider(context)
     val connectivityStatusProvider: ConnectivityStatusProvider = ConnectivityStatusProvider(context)
+    val bondedDevicesProvider: BondedDevicesProvider = BondedDevicesProvider(
+        context = context,
+        permissionStatusProvider = permissionStatusProvider,
+    )
 
     private val database: SosDatabase = SosDatabase.build(context)
 
@@ -75,9 +80,9 @@ class AppContainer(
         supportedProtocolVersion = runtimeConfig.protocolVersion,
     )
 
-    private val physicalBleAdapter: AndroidBleGattAdapter = AndroidBleGattAdapter(
+    private val physicalSppTransport: AndroidClassicSppTransport = AndroidClassicSppTransport(
         context = context,
-        config = runtimeConfig.bleGattConfig,
+        config = runtimeConfig.classicSppConfig,
         scope = appScope,
     )
 
@@ -88,7 +93,7 @@ class AppContainer(
     }
 
     val bleTransport: SelectableBleTransport = SelectableBleTransport(
-        physicalTransport = physicalBleAdapter,
+        physicalTransport = physicalSppTransport,
         demoSimulator = demoMockBleSimulator,
         startInSimulatorMode = runtimeConfig.isDemoMode,
     )

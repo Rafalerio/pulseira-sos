@@ -51,6 +51,21 @@ data class BleTransportSnapshot(
     val acksSentCount: Int = 0,
     val lastAckedEventId: String? = null,
 ) {
+    fun isActivePhysicalMonitoring(): Boolean {
+        if (isSimulatedDemo || !isContractConfigured) return false
+        return when (mode) {
+            BleTransportMode.PHYSICAL_SPP ->
+                phase == BleConnectionPhase.CONNECTING || phase == BleConnectionPhase.READY
+            BleTransportMode.PHYSICAL_GATT -> phase in setOf(
+                BleConnectionPhase.CONNECTING,
+                BleConnectionPhase.DISCOVERING_SERVICES,
+                BleConnectionPhase.ENABLING_NOTIFICATIONS,
+                BleConnectionPhase.READY,
+            )
+            BleTransportMode.DEMO_MOCK -> false
+        }
+    }
+
     fun toConnectionState(): ConnectionState = when (phase) {
         BleConnectionPhase.READY -> ConnectionState.CONNECTED
         BleConnectionPhase.CONNECTING,
@@ -68,7 +83,7 @@ data class BleTransportSnapshot(
         isContractConfigured = isContractConfigured,
         isSimulatedDemo = isSimulatedDemo,
         transportModeLabel = when (mode) {
-            BleTransportMode.DEMO_MOCK -> "DEMO / MOCK (Simulador BLE Local)"
+            BleTransportMode.DEMO_MOCK -> "DEMO / MOCK (Simulador Local)"
             BleTransportMode.PHYSICAL_GATT -> if (isContractConfigured) {
                 "BLE GATT Físico"
             } else {
@@ -76,7 +91,7 @@ data class BleTransportSnapshot(
             }
 
             BleTransportMode.PHYSICAL_SPP -> if (isContractConfigured) {
-                "Bluetooth Classic SPP"
+                "Bluetooth Classic SPP (HC-06)"
             } else {
                 "Bluetooth Classic SPP (UNCONFIGURED)"
             }

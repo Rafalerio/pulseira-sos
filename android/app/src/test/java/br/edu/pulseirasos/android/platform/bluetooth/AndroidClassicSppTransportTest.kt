@@ -483,6 +483,7 @@ class AndroidClassicSppTransportTest {
             clock = { coordEnv.now },
         )
         coordinator.start()
+        awaitCondition { transport.inboundSubscriberCount.value >= 1 }
 
         assertTrue(transport.connect(BleConnectionTarget("PULSEIRA_001", "98:D3:31:F5:12:AB")).isSuccess)
         assertEquals(ClassicSppConfig.STANDARD_SPP_UUID, btEnv.requestedUuids.single())
@@ -549,6 +550,7 @@ class AndroidClassicSppTransportTest {
             clock = { coordEnv.now },
         )
         coordinator.start()
+        awaitCondition { transport.inboundSubscriberCount.value >= 1 }
 
         assertTrue(transport.connect(BleConnectionTarget("PULSEIRA_001", "98:D3:31:F5:12:AB")).isSuccess)
 
@@ -699,6 +701,7 @@ class AndroidClassicSppTransportTest {
             clock = { coordEnv.now },
         )
         coordinator.start()
+        awaitCondition { transport.inboundSubscriberCount.value >= 1 }
 
         assertTrue(transport.connect(BleConnectionTarget("PULSEIRA_001", "98:D3:31:F5:12:AB")).isSuccess)
 

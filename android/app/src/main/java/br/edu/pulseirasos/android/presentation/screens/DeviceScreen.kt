@@ -33,6 +33,7 @@ fun DeviceScreen(
     uiState: DeviceUiState,
     onSaveDevice: (deviceId: String, displayName: String, bluetoothAddress: String?, isSimulatedDemo: Boolean) -> Unit,
     onRemoveDevice: (deviceId: String) -> Unit,
+    onRefreshBondedDevices: () -> Unit,
     onSelectSimulatorMode: (Boolean) -> Unit,
     onConnectTransport: () -> Unit,
     onDisconnectTransport: () -> Unit,
@@ -58,18 +59,21 @@ fun DeviceScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text("Dispositivo e Contrato BLE (v1.2)", style = MaterialTheme.typography.titleLarge)
+        Text("Dispositivo e Conexão Bluetooth SPP", style = MaterialTheme.typography.titleLarge)
 
         SectionCard(
-            title = "Estado do Transporte BLE",
+            title = "Estado do Transporte (Classic SPP / RFCOMM)",
             badge = {
                 val label = when {
                     uiState.bleStatus.isSimulatedDemo -> "DEMO / MOCK"
+                    uiState.bleStatus.phaseName == "ERROR" -> "ERROR"
                     uiState.bleStatus.isContractConfigured -> uiState.bleStatus.phaseName
                     else -> "UNCONFIGURED"
                 }
                 val tone = when {
                     uiState.bleStatus.isSimulatedDemo -> BadgeTone.WARNING
+                    uiState.bleStatus.phaseName == "ERROR" -> BadgeTone.DANGER
+                    uiState.bleStatus.phaseName == "READY" -> BadgeTone.OK
                     uiState.bleStatus.isContractConfigured -> BadgeTone.INFO
                     else -> BadgeTone.WARNING
                 }
@@ -77,10 +81,10 @@ fun DeviceScreen(
             },
         ) {
             InfoRow("Modo ativo", uiState.bleStatus.transportModeLabel)
-            InfoRow("Fase GATT", uiState.bleStatus.phaseName)
-            InfoRow("Conexão", uiState.bleStatus.connectionState.name)
+            InfoRow("Fase da conexão", uiState.bleStatus.phaseName)
+            InfoRow("Estado", uiState.bleStatus.connectionState.name)
             InfoRow("deviceId conectado", uiState.bleStatus.connectedDeviceId ?: "-")
-            InfoRow("bluetoothAddress", uiState.bleStatus.connectedBluetoothAddress ?: "Não configurado")
+            InfoRow("MAC Bluetooth (HC-06)", uiState.bleStatus.connectedBluetoothAddress ?: "Não conectado")
             InfoRow("ACKs enviados", uiState.bleStatus.acksSentCount.toString())
             InfoRow("Último ACK (event_id)", uiState.bleStatus.lastAckedEventId ?: "-")
             Text(uiState.bleStatus.statusNote, style = MaterialTheme.typography.bodyMedium)
@@ -92,7 +96,7 @@ fun DeviceScreen(
                     onClick = onConnectTransport,
                     modifier = Modifier.weight(1f),
                 ) {
-                    Text("Conectar")
+                    Text("Conectar SPP")
                 }
                 OutlinedButton(
                     onClick = onDisconnectTransport,
@@ -103,11 +107,49 @@ fun DeviceScreen(
             }
         }
 
-        SectionCard(title = "Cadastrar Pulseira Local (Room)") {
+        SectionCard(title = "Associar Pulseira HC-06 (Bluetooth Classic SPP)") {
+            Text(
+                text = "1. Pareie previamente o módulo HC-06 nas Configurações Bluetooth do Android (PIN padrão geralmente 1234).\n" +
+                        "2. Selecione abaixo um dispositivo já pareado ou informe o endereço MAC.\n" +
+                        "3. Associe esse MAC ao identificador lógico (deviceId) da pulseira e salve.\n" +
+                        "4. Toque em Conectar SPP.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            OutlinedButton(
+                onClick = onRefreshBondedDevices,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text("Atualizar dispositivos pareados")
+            }
+
+            if (uiState.bondedDevicesStatusMessage != null) {
+                Text(
+                    text = uiState.bondedDevicesStatusMessage,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
+            uiState.bondedDevices.forEach { bonded ->
+                OutlinedButton(
+                    onClick = {
+                        bluetoothAddressInput = bonded.address
+                        if (displayNameInput.isBlank()) {
+                            displayNameInput = bonded.displayName
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("${bonded.displayName} (${bonded.address})")
+                }
+            }
+
             OutlinedTextField(
                 value = deviceIdInput,
                 onValueChange = { deviceIdInput = it },
-                label = { Text("Identificador lógico (deviceId)") },
+                label = { Text("Identificador lógico (deviceId, ex.: PULSEIRA_001)") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
             )
@@ -121,12 +163,12 @@ fun DeviceScreen(
             OutlinedTextField(
                 value = bluetoothAddressInput,
                 onValueChange = { bluetoothAddressInput = it },
-                label = { Text("Endereço Bluetooth físico opcional (bluetoothAddress)") },
+                label = { Text("Endereço MAC Bluetooth pareado (XX:XX:XX:XX:XX:XX)") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
             )
             Text(
-                text = "O deviceId lógico identifica a pulseira no domínio; o bluetoothAddress físico só é preenchido quando disponível pela plataforma Android.",
+                text = "O deviceId lógico identifica a pulseira no protocolo e no Room; ele é distinto do endereço MAC físico do HC-06.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -165,7 +207,7 @@ fun DeviceScreen(
 
         if (uiState.isSimulatorAvailable) {
             SectionCard(
-                title = "Simulador BLE (DEMO / MOCK)",
+                title = "Simulador Local (DEMO / MOCK)",
                 badge = { StatusBadge("Simulação Explícita", BadgeTone.WARNING) },
             ) {
                 Text(
@@ -241,7 +283,7 @@ fun DeviceScreen(
                     }
                     if (uiState.writtenAckFrames.isNotEmpty()) {
                         Text(
-                            text = "Último ACK gravado em APP_COMMAND: ${uiState.writtenAckFrames.last()}",
+                            text = "Último ACK simulado enviado: ${uiState.writtenAckFrames.last()}",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -250,9 +292,9 @@ fun DeviceScreen(
             }
         }
 
-        SectionCard(title = "Diagnóstico Sanitizado BLE (${uiState.diagnostics.size})") {
+        SectionCard(title = "Diagnóstico Sanitizado do Enlace (${uiState.diagnostics.size})") {
             if (uiState.diagnostics.isEmpty()) {
-                Text("Nenhum evento diagnóstico BLE registrado.", style = MaterialTheme.typography.bodyMedium)
+                Text("Nenhum evento diagnóstico registrado.", style = MaterialTheme.typography.bodyMedium)
             } else {
                 uiState.diagnostics.take(8).forEach { entry ->
                     Text(

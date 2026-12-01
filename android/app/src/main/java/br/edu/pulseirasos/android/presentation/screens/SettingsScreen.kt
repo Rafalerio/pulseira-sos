@@ -48,15 +48,22 @@ fun SettingsScreen(
         ) {
             InfoRow("Versão do App", cfg.versionName)
             InfoRow("Application ID (dev)", cfg.applicationId)
-            InfoRow("Versão do Protocolo BLE", "v${cfg.protocolVersion}")
+            InfoRow("Versão do Protocolo Serial", "v${cfg.protocolVersion}")
             InfoRow("Retenção de Coordenadas", "${cfg.coordinateRetentionHours}h após endedAt (fixa)")
-            InfoRow("UUIDs BLE Físicos", if (cfg.bleContractConfigured) "Configurados" else "UNCONFIGURED")
+            InfoRow(
+                "Transporte Bluetooth",
+                "Classic SPP / RFCOMM (${if (cfg.bleContractConfigured) "Configurado" else "UNCONFIGURED"})"
+            )
+            InfoRow("UUID RFCOMM SPP", cfg.classicSppConfig.rfcommUuid?.toString() ?: "UNCONFIGURED")
         }
 
         SectionCard(title = "Diagnóstico de Permissões, Localização e Rádios") {
             InfoRow("BLUETOOTH_CONNECT", if (uiState.permissions.bluetoothConnectGranted) "Concedida" else "Pendente")
             InfoRow("POST_NOTIFICATIONS", if (uiState.permissions.postNotificationsGranted) "Concedida" else "Pendente")
-            InfoRow("Notificações do app", if (uiState.permissions.appNotificationsEnabled) "Habilitadas" else "Bloqueadas pelo usuário")
+            InfoRow(
+                "Notificações do app",
+                if (uiState.permissions.appNotificationsEnabled) "Habilitadas" else "Bloqueadas pelo usuário"
+            )
             InfoRow(
                 "Canal Emergência SOS",
                 when (uiState.permissions.emergencyChannelState) {
@@ -74,8 +81,14 @@ fun SettingsScreen(
                 )
             }
             InfoRow("ACCESS_FINE_LOCATION", if (uiState.permissions.fineLocationGranted) "Concedida" else "Pendente")
-            InfoRow("ACCESS_COARSE_LOCATION", if (uiState.permissions.coarseLocationGranted) "Concedida" else "Pendente")
-            InfoRow("Serviço de Localização", if (uiState.connectivity.locationServicesEnabled) "Ativo" else "Desativado")
+            InfoRow(
+                "ACCESS_COARSE_LOCATION",
+                if (uiState.permissions.coarseLocationGranted) "Concedida" else "Pendente"
+            )
+            InfoRow(
+                "Serviço de Localização",
+                if (uiState.connectivity.locationServicesEnabled) "Ativo" else "Desativado"
+            )
             InfoRow("Origem da Posição (v1.2)", "Smartphone Android (PHONE — somente durante SOS)")
             InfoRow("Bluetooth ativo", if (uiState.connectivity.bluetoothEnabled) "Sim" else "Não")
             InfoRow("Internet ativa", if (uiState.connectivity.internetAvailable) "Sim" else "Não")
@@ -88,9 +101,18 @@ fun SettingsScreen(
             title = "Dependências Externas de Integração",
             badge = { StatusBadge("Escopo de Software", BadgeTone.WARNING) },
         ) {
-            Text("• Contrato BLE físico externo (módulo GATT Peripheral com Notify/Write e UUIDs para a placa de referência Arduino Uno R3)", style = MaterialTheme.typography.bodyMedium)
-            Text("• Integração remota Firebase Auth / Firestore / RTDB e endpoint confiável de sessão", style = MaterialTheme.typography.bodyMedium)
-            Text("• Gateway de alerta WhatsApp Cloud API operado exclusivamente no servidor", style = MaterialTheme.typography.bodyMedium)
+            Text(
+                "• Validação em bancada com hardware físico Arduino Uno R3 + HC-06 (Bluetooth Classic SPP/RFCOMM e limite serial provisório de 256 bytes)",
+                style = MaterialTheme.typography.bodyMedium
+            )
+            Text(
+                "• Integração remota Firebase Auth / Firestore / RTDB e endpoint confiável de sessão",
+                style = MaterialTheme.typography.bodyMedium
+            )
+            Text(
+                "• Gateway de alerta WhatsApp Cloud API operado exclusivamente no servidor",
+                style = MaterialTheme.typography.bodyMedium
+            )
         }
     }
 }

@@ -67,7 +67,7 @@ fun OnboardingScreen(
             badge = { StatusBadge("Arquitetura v1.2", BadgeTone.INFO) },
         ) {
             Text(
-                text = "1. O aplicativo recebe o acionamento SOS por Bluetooth Low Energy (BLE) a partir da pulseira associada.",
+                text = "1. O aplicativo recebe o acionamento SOS por Bluetooth Classic SPP (HC-06 previamente pareado) a partir da pulseira associada.",
                 style = MaterialTheme.typography.bodyMedium,
             )
             Text(
