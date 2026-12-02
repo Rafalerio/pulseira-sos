@@ -88,9 +88,9 @@ fun ContactsScreen(
 
     ConfirmActionDialog(
         visible = contactPendingRemoval != null,
-        title = "Remover contato de emergência?",
-        message = "Deseja remover \"${contactPendingRemoval?.name.orEmpty()}\" da sua lista de pessoas de confiança?",
-        confirmLabel = "Remover contato",
+        title = "Remover contato?",
+        message = "Deseja remover \"${contactPendingRemoval?.name.orEmpty()}\" da sua lista de emergência?",
+        confirmLabel = "Remover",
         onConfirm = {
             contactPendingRemoval?.let { target ->
                 if (editingContactId == target.contactId) {
@@ -113,44 +113,42 @@ fun ContactsScreen(
         Text("Contatos de emergência", style = MaterialTheme.typography.titleLarge, color = SosTextPrimary)
 
         SectionCard(
-            title = "Quem recebe ajuda no SOS",
+            title = "Quem será avisado",
             icon = Icons.Rounded.Notifications,
             badge = {
                 StatusBadge(
-                    label = if (uiState.isDemoMode) "Envio simulado (Demo)" else "Servidor em integração",
+                    label = if (uiState.isDemoMode) "Simulação Demo" else "Integração em curso",
                     tone = if (uiState.isDemoMode) BadgeTone.DEMO else BadgeTone.INFO,
                 )
             },
         ) {
             Text(
-                text = "O contato marcado como principal é a primeira pessoa considerada quando uma emergência é registrada. " +
-                    "O envio automático externo de mensagens é feito pelo servidor do Pulseira SOS, nunca diretamente pelo aparelho sem o backend.",
+                text = "O contato principal tem prioridade no atendimento. O envio automático de mensagens externas depende da ativação do serviço em nuvem.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = SosTextSecondary,
             )
         }
 
         SectionCard(
-            title = if (isEditing) "Editar contato de emergência" else "Adicionar novo contato",
-            subtitle = "Campos marcados com * são obrigatórios",
+            title = if (isEditing) "Editar contato" else "Adicionar contato",
             icon = if (isEditing) Icons.Rounded.Edit else Icons.Rounded.Add,
         ) {
             OutlinedTextField(
                 value = nameInput,
                 onValueChange = { nameInput = it },
-                label = { Text("Nome completo ou apelido *") },
+                label = { Text("Nome *") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
             )
             OutlinedTextField(
                 value = phoneInput,
                 onValueChange = { phoneInput = it },
-                label = { Text("Telefone com DDI e DDD * (ex.: +5511999990001)") },
+                label = { Text("Telefone com +55 e DDD *") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
             )
             Text(
-                text = "Formato internacional com + e DDD, sem espaços ou parênteses. Exemplo para São Paulo: +5511999990001.",
+                text = "Exemplo: +5511999990001 (sem espaços ou parênteses).",
                 style = MaterialTheme.typography.bodySmall,
                 color = SosTextSecondary,
             )
@@ -160,7 +158,7 @@ fun ContactsScreen(
             ) {
                 Checkbox(checked = optIn, onCheckedChange = { optIn = it })
                 Text(
-                    text = "Esta pessoa concordou em receber alertas de emergência",
+                    text = "Autorizou receber alertas",
                     style = MaterialTheme.typography.bodyMedium,
                     color = SosTextPrimary,
                 )
@@ -171,7 +169,7 @@ fun ContactsScreen(
             ) {
                 Checkbox(checked = primary, onCheckedChange = { primary = it })
                 Text(
-                    text = "Definir como contato principal",
+                    text = "Contato principal",
                     style = MaterialTheme.typography.bodyMedium,
                     color = SosTextPrimary,
                 )
@@ -198,21 +196,23 @@ fun ContactsScreen(
         }
 
         SectionCard(
-            title = "Contatos configurados (${uiState.contacts.size})",
+            title = "Contatos salvos (${uiState.contacts.size})",
             icon = Icons.Rounded.Contacts,
         ) {
             if (uiState.contacts.isEmpty()) {
                 EmptyStateCard(
                     icon = Icons.Rounded.Contacts,
-                    title = "Nenhum contato configurado",
-                    description = "Adicione pelo menos um contato principal acima para definir quem deve acompanhar uma emergência.",
+                    title = "Nenhum contato cadastrado",
+                    description = "Adicione uma pessoa de confiança acima.",
                 )
             } else {
                 uiState.contacts.forEach { contact ->
                     Surface(
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(16.dp),
-                        color = if (contact.isPrimary) SosBrandSoft.copy(alpha = 0.55f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+                        color = if (contact.isPrimary) SosBrandSoft.copy(alpha = 0.55f) else MaterialTheme.colorScheme.surfaceVariant.copy(
+                            alpha = 0.4f
+                        ),
                         border = BorderStroke(1.dp, if (contact.isPrimary) SosBrandBorder else SosBorder),
                     ) {
                         Column(
@@ -238,12 +238,8 @@ fun ContactsScreen(
                             }
                             InfoRow("Telefone", contact.phoneE164)
                             InfoRow(
-                                "Autorização de alertas",
-                                if (contact.notificationOptIn) "Confirmada" else "Não autorizada",
-                            )
-                            InfoRow(
-                                "Validação no servidor",
-                                if (contact.isVerified) "Confirmado" else "Aguardando integração do servidor",
+                                "Autorização",
+                                if (contact.notificationOptIn) "Confirmada" else "Pendente",
                             )
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -283,7 +279,7 @@ fun ContactsScreen(
                             }
                             if (!contact.isPrimary) {
                                 SecondaryActionButton(
-                                    text = "Definir como contato principal",
+                                    text = "Tornar principal",
                                     icon = Icons.Rounded.Star,
                                     onClick = { onSetPrimary(contact.contactId) },
                                 )
@@ -294,20 +290,17 @@ fun ContactsScreen(
             }
         }
 
-        ExpandableTechnicalSection(
-            title = "Diagnóstico do canal de mensagens",
-            subtitle = "Ensaio local sem envio real para WhatsApp ou SMS",
-        ) {
-            Text(
-                text = "As credenciais da API oficial de mensagens permanecem exclusivamente no servidor. Use o botão abaixo apenas para testar o retorno simulado local.",
-                style = MaterialTheme.typography.bodySmall,
-                color = SosTextSecondary,
-            )
-            SecondaryActionButton(
-                text = "Testar canal simulado (Demo)",
-                icon = Icons.Rounded.Science,
-                onClick = onTestMockGateway,
-            )
+        if (uiState.isDemoMode) {
+            ExpandableTechnicalSection(
+                title = "Teste do canal (Modo Demo)",
+                subtitle = "Simulação local sem envio real",
+            ) {
+                SecondaryActionButton(
+                    text = "Testar canal simulado",
+                    icon = Icons.Rounded.Science,
+                    onClick = onTestMockGateway,
+                )
+            }
         }
     }
 }

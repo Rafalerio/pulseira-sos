@@ -35,6 +35,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
 import br.edu.pulseirasos.android.domain.model.ConnectionState
 import br.edu.pulseirasos.android.domain.model.ReadinessStatus
@@ -54,7 +55,6 @@ import br.edu.pulseirasos.android.presentation.theme.SosGreenLight
 import br.edu.pulseirasos.android.presentation.theme.SosTextPrimary
 import br.edu.pulseirasos.android.presentation.theme.SosTextSecondary
 import br.edu.pulseirasos.android.presentation.ui.BadgeTone
-import br.edu.pulseirasos.android.presentation.ui.ExpandableTechnicalSection
 import br.edu.pulseirasos.android.presentation.ui.FeedbackBanner
 import br.edu.pulseirasos.android.presentation.ui.HeroStatusBanner
 import br.edu.pulseirasos.android.presentation.ui.InfoRow
@@ -78,7 +78,8 @@ fun DashboardScreen(
     onOpenHistory: () -> Unit = {},
 ) {
     val isEmergencyActive = uiState.sosSnapshot.isEmergencyActive
-    val isSimActive = uiState.bleStatus.isSimulatedDemo || uiState.isSimulatorSelected
+    val isDemoBuild = uiState.runtimeConfig?.isDemoMode == true && uiState.allowInteractiveSimulator
+    val isSimActive = isDemoBuild && (uiState.bleStatus.isSimulatedDemo || uiState.isSimulatorSelected)
     val isReady = uiState.readiness == ReadinessStatus.READY
     val hasPendingPermissions = !uiState.permissions.allEssentialPermissionsGranted
 
@@ -86,11 +87,11 @@ fun DashboardScreen(
         isEmergencyActive -> HeroStyle(
             title = SosFormatters.readinessTitle(uiState.readiness, isSimActive, true),
             description = if (uiState.sosSnapshot.isSimulatedSession) {
-                "Sessão de demonstração em andamento. Nenhum contato real está sendo notificado."
+                "Demonstração em andamento sem envio real de alertas."
             } else {
-                "Acompanhamento SOS em curso. Toque abaixo para abrir a tela de atendimento."
+                "Atendimento SOS ativo. Toque para acompanhar."
             },
-            badgeLabel = if (uiState.sosSnapshot.isSimulatedSession) "SOS Simulado" else "Emergência Ativa",
+            badgeLabel = if (uiState.sosSnapshot.isSimulatedSession) "SOS Demo" else "Emergência Ativa",
             badgeTone = if (uiState.sosSnapshot.isSimulatedSession) BadgeTone.DEMO else BadgeTone.DANGER,
             icon = Icons.Rounded.Warning,
             container = SosBrandSoft,
@@ -98,10 +99,11 @@ fun DashboardScreen(
             accent = SosBrand,
             pulse = true,
         )
+
         isSimActive -> HeroStyle(
             title = SosFormatters.readinessTitle(uiState.readiness, true, false),
             description = uiState.readinessExplanation,
-            badgeLabel = "Simulação Demo",
+            badgeLabel = "Modo Demo",
             badgeTone = BadgeTone.DEMO,
             icon = Icons.Rounded.Science,
             container = SosDemoLight,
@@ -109,6 +111,7 @@ fun DashboardScreen(
             accent = SosDemo,
             pulse = false,
         )
+
         isReady -> HeroStyle(
             title = SosFormatters.readinessTitle(uiState.readiness, false, false),
             description = uiState.readinessExplanation,
@@ -120,10 +123,11 @@ fun DashboardScreen(
             accent = SosGreen,
             pulse = false,
         )
+
         else -> HeroStyle(
             title = SosFormatters.readinessTitle(uiState.readiness, false, false),
             description = uiState.readinessExplanation,
-            badgeLabel = "Atenção necessária",
+            badgeLabel = "Atenção",
             badgeTone = BadgeTone.WARNING,
             icon = Icons.Rounded.Warning,
             container = SosAmberLight,
@@ -153,42 +157,40 @@ fun DashboardScreen(
         ) {
             when {
                 isEmergencyActive -> PrimaryActionButton(
-                    text = "Acompanhar emergência SOS",
+                    text = "Acompanhar emergência",
                     icon = Icons.Rounded.Warning,
                     onClick = onOpenEmergency,
                 )
+
                 hasPendingPermissions && !isSimActive -> PrimaryActionButton(
-                    text = "Conceder permissões pendentes",
+                    text = "Liberar permissões",
                     icon = Icons.Rounded.Shield,
                     onClick = onOpenOnboarding,
                 )
+
                 uiState.primaryDevice == null -> PrimaryActionButton(
-                    text = if (uiState.allowInteractiveSimulator) "Associar pulseira ou testar Demo" else "Associar minha pulseira",
+                    text = "Escolher pulseira",
                     icon = Icons.Rounded.Watch,
                     onClick = onOpenDevice,
                 )
+
                 uiState.primaryContact == null -> PrimaryActionButton(
-                    text = "Cadastrar contato de emergência",
+                    text = "Adicionar contato",
                     icon = Icons.Rounded.Contacts,
                     onClick = onOpenContacts,
                 )
+
                 else -> PrimaryActionButton(
-                    text = "Abrir central SOS",
-                    icon = Icons.Rounded.Shield,
+                    text = "Verificar localização",
+                    icon = Icons.Rounded.LocationOn,
                     onClick = onOpenEmergency,
                 )
             }
         }
 
-        // Card Pulseira Associada
         val device = uiState.primaryDevice
         SectionCard(
-            title = "Sua pulseira",
-            subtitle = if (device != null) {
-                if (device.isSimulatedDemo) "Dispositivo virtual para demonstração" else "Conexão Bluetooth do celular"
-            } else {
-                "Nenhuma pulseira vinculada ainda"
-            },
+            title = "Conexão da pulseira",
             icon = if (uiState.bleStatus.connectionState == ConnectionState.CONNECTED) {
                 Icons.Rounded.BluetoothConnected
             } else {
@@ -196,9 +198,8 @@ fun DashboardScreen(
             },
             badge = {
                 val label = when {
-                    device == null -> "Não associada"
-                    device.isSimulatedDemo && uiState.bleStatus.connectionState == ConnectionState.CONNECTED -> "Simulada conectada"
-                    device.isSimulatedDemo -> "Simulada"
+                    device == null -> "Pulseira não configurada"
+                    device.isSimulatedDemo -> "Simulada (Demo)"
                     else -> SosFormatters.connectionStateLabel(uiState.bleStatus.connectionState, false)
                 }
                 val tone = when {
@@ -211,36 +212,27 @@ fun DashboardScreen(
             },
         ) {
             if (device != null) {
-                InfoRow("Nome", device.displayName)
-                if (!device.isSimulatedDemo) {
-                    InfoRow(
-                        "Endereço pareado",
-                        device.bluetoothAddress ?: "Aguardando vinculação",
-                    )
+                InfoRow("Dispositivo", device.displayName)
+                device.lastKnownBattery?.let { bat ->
+                    InfoRow("Bateria", "$bat%")
                 }
-                InfoRow(
-                    "Bateria da pulseira",
-                    device.lastKnownBattery?.let { "$it%" } ?: "Aguardando leitura",
-                )
             } else {
                 Text(
-                    text = "Associe sua pulseira já pareada nas configurações Bluetooth do Android ou use uma pulseira simulada no Modo Demonstração.",
+                    text = "Nenhuma pulseira selecionada ainda.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = SosTextSecondary,
                 )
             }
             SecondaryActionButton(
-                text = if (device == null) "Associar pulseira" else "Gerenciar pulseira",
+                text = if (device == null) "Escolher dispositivo" else "Gerenciar pulseira",
                 icon = Icons.Rounded.Watch,
                 onClick = onOpenDevice,
             )
         }
 
-        // Card Contato Principal
         val contact = uiState.primaryContact
         SectionCard(
-            title = "Contato de emergência",
-            subtitle = "Quem recebe o pedido de ajuda quando o SOS é acionado",
+            title = "Contato principal",
             icon = Icons.Rounded.Contacts,
             badge = {
                 StatusBadge(
@@ -250,43 +242,32 @@ fun DashboardScreen(
             },
         ) {
             if (contact != null) {
-                InfoRow("Contato principal", contact.name)
+                InfoRow("Nome", contact.name)
                 InfoRow("Telefone", contact.phoneE164)
-                InfoRow(
-                    "Autorização de alertas",
-                    if (contact.notificationOptIn) "Autorizado" else "Pendente",
-                )
             } else {
                 Text(
-                    text = "Cadastre pelo menos uma pessoa de confiança para saber quem deve ser acionado em uma emergência.",
+                    text = "Cadastre quem deve ser avisado em caso de emergência.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = SosTextSecondary,
                 )
             }
             SecondaryActionButton(
-                text = if (contact == null) "Adicionar contato principal" else "Gerenciar contatos",
+                text = if (contact == null) "Adicionar contato" else "Gerenciar contatos",
                 icon = Icons.Rounded.Contacts,
                 onClick = onOpenContacts,
             )
         }
 
-        // Card Saúde e Permissões do Celular
         SectionCard(
             title = "Estado do celular",
-            subtitle = "Itens necessários para receber e enviar emergências",
             icon = Icons.Rounded.Shield,
             badge = {
+                val allOk = !hasPendingPermissions &&
+                        uiState.connectivity.bluetoothEnabled &&
+                        uiState.connectivity.locationServicesEnabled
                 StatusBadge(
-                    label = if (!hasPendingPermissions && uiState.connectivity.bluetoothEnabled && uiState.connectivity.locationServicesEnabled) {
-                        "Sem pendências"
-                    } else {
-                        "Verificar itens"
-                    },
-                    tone = if (!hasPendingPermissions && uiState.connectivity.bluetoothEnabled && uiState.connectivity.locationServicesEnabled) {
-                        BadgeTone.OK
-                    } else {
-                        BadgeTone.WARNING
-                    },
+                    label = if (allOk) "Pronto" else "Verificar",
+                    tone = if (allOk) BadgeTone.OK else BadgeTone.WARNING,
                 )
             },
         ) {
@@ -294,39 +275,41 @@ fun DashboardScreen(
                 icon = Icons.Rounded.Bluetooth,
                 label = "Bluetooth",
                 status = when {
-                    !uiState.connectivity.bluetoothSupported -> "Não disponível neste aparelho"
-                    !uiState.permissions.bluetoothConnectGranted -> "Permissão pendente"
-                    uiState.connectivity.bluetoothEnabled -> "Ligado e autorizado"
-                    else -> "Desligado no celular"
+                    !uiState.connectivity.bluetoothSupported -> "Não disponível"
+                    !uiState.permissions.bluetoothConnectGranted -> "Permita o acesso ao Bluetooth"
+                    uiState.connectivity.bluetoothEnabled -> "Ligado"
+                    else -> "Ative o Bluetooth do celular"
                 },
                 ok = uiState.connectivity.bluetoothEnabled && uiState.permissions.bluetoothConnectGranted,
             )
             ReadinessCheckRow(
                 icon = Icons.Rounded.LocationOn,
-                label = "Localização para SOS",
+                label = "Localização",
                 status = when {
-                    !uiState.permissions.anyLocationPermissionGranted -> "Autorização pendente"
-                    !uiState.connectivity.locationServicesEnabled -> "GPS do celular desligado"
-                    uiState.sosSnapshot.isEmergencyActive -> "Em uso durante SOS ativo"
-                    else -> "Pronta (inativa fora de SOS)"
+                    !uiState.permissions.anyLocationPermissionGranted -> "Permita o acesso à localização"
+                    !uiState.connectivity.locationServicesEnabled -> "Ative a localização do celular"
+                    uiState.sosSnapshot.isEmergencyActive -> "Em uso no SOS ativo"
+                    !uiState.permissions.fineLocationGranted -> "Aproximada (recomendado ativar precisa)"
+                    else -> "Precisa (ativa apenas em SOS)"
                 },
                 ok = uiState.permissions.anyLocationPermissionGranted && uiState.connectivity.locationServicesEnabled,
             )
             ReadinessCheckRow(
                 icon = Icons.Rounded.Notifications,
-                label = "Notificações SOS",
+                label = "Notificações",
                 status = when {
                     uiState.permissions.canPostEmergencyNotifications -> "Ativas"
                     uiState.permissions.emergencyChannelState == EmergencyChannelState.DISABLED_BY_USER ->
-                        "Canal de emergência bloqueado"
-                    else -> "Permissão pendente"
+                        "Ative o canal de emergência nos ajustes"
+
+                    else -> "Permita as notificações"
                 },
                 ok = uiState.permissions.canPostEmergencyNotifications,
             )
             ReadinessCheckRow(
                 icon = Icons.Rounded.Wifi,
-                label = "Conexão com a internet",
-                status = if (uiState.connectivity.internetAvailable) "Conectado" else "Sem internet (salva localmente)",
+                label = "Internet",
+                status = if (uiState.connectivity.internetAvailable) "Conectada" else "Sem internet",
                 ok = uiState.connectivity.internetAvailable,
             )
 
@@ -341,55 +324,43 @@ fun DashboardScreen(
                     modifier = Modifier.weight(1f),
                 )
                 SecondaryActionButton(
-                    text = "Permissões",
-                    icon = Icons.Rounded.Shield,
-                    onClick = onOpenOnboarding,
+                    text = "Verificar GPS",
+                    icon = Icons.Rounded.LocationOn,
+                    onClick = onOpenEmergency,
                     modifier = Modifier.weight(1f),
                 )
             }
         }
 
-        // Card Experiência DEMO Guiada (sem hardware físico)
-        if (uiState.allowInteractiveSimulator) {
+        // Cartão de Demonstração restrito exclusivamente à variante DEMO
+        if (isDemoBuild) {
             val demoDeviceReady = isSimActive && uiState.bleStatus.connectionState == ConnectionState.CONNECTED
             val contactReady = uiState.primaryContact != null
             val sosTested = uiState.sosSnapshot.isEmergencyActive || uiState.sosSnapshot.isTerminal
 
             SectionCard(
                 title = "Demonstração sem pulseira física",
-                subtitle = "Teste o fluxo completo de emergência de forma segura e isolada",
+                subtitle = "Fluxo isolado exclusivo da versão Demo",
                 icon = Icons.Rounded.Science,
                 iconTint = SosDemo,
                 iconContainerColor = SosDemoLight,
                 badge = { StatusBadge("Modo Demo", BadgeTone.DEMO) },
             ) {
-                DemoStepRow(
-                    done = demoDeviceReady,
-                    text = "1. Conectar pulseira simulada no aplicativo",
-                )
-                DemoStepRow(
-                    done = contactReady,
-                    text = "2. Cadastrar ao menos um contato de emergência",
-                )
-                DemoStepRow(
-                    done = sosTested,
-                    text = "3. Acionar emergência simulada e localização do celular",
-                )
-                DemoStepRow(
-                    done = uiState.sosSnapshot.isTerminal,
-                    text = "4. Encerrar a sessão e conferir o histórico",
-                )
+                DemoStepRow(done = demoDeviceReady, text = "1. Conectar pulseira simulada")
+                DemoStepRow(done = contactReady, text = "2. Cadastrar contato de emergência")
+                DemoStepRow(done = sosTested, text = "3. Acionar emergência simulada")
+                DemoStepRow(done = uiState.sosSnapshot.isTerminal, text = "4. Encerrar e conferir histórico")
                 FeedbackBanner(message = uiState.demoSetupFeedback, tone = BadgeTone.DEMO)
                 if (!demoDeviceReady) {
                     PrimaryActionButton(
-                        text = "Preparar e conectar pulseira simulada",
+                        text = "Preparar pulseira simulada",
                         icon = Icons.Rounded.PlayArrow,
                         containerColor = SosDemo,
                         onClick = onActivateGuidedDemo,
                     )
                 } else {
                     PrimaryActionButton(
-                        text = "Ir para simulação SOS",
+                        text = "Abrir simulação SOS",
                         icon = Icons.Rounded.Warning,
                         onClick = onOpenEmergency,
                     )
@@ -400,34 +371,20 @@ fun DashboardScreen(
                 ) {
                     if (!contactReady) {
                         SecondaryActionButton(
-                            text = "Cadastrar contato",
+                            text = "Adicionar contato",
                             icon = Icons.Rounded.Contacts,
                             onClick = onOpenContacts,
                             modifier = Modifier.weight(1f),
                         )
                     }
                     SecondaryActionButton(
-                        text = "Ver histórico",
+                        text = "Histórico",
                         icon = Icons.Rounded.History,
                         onClick = onOpenHistory,
                         modifier = Modifier.weight(1f),
                     )
                 }
             }
-        }
-
-        ExpandableTechnicalSection(
-            title = "Detalhes técnicos do sistema",
-            subtitle = "Informações de transporte e backend para diagnóstico",
-        ) {
-            InfoRow("Estado interno SOS", uiState.sosSnapshot.state.name)
-            InfoRow("Modo de transporte", uiState.bleStatus.transportModeLabel)
-            InfoRow("Fase do enlace", uiState.bleStatus.phaseName)
-            InfoRow(
-                "Backend remoto",
-                if (uiState.runtimeConfig?.backendConfigured == true) "Configurado" else "Pendente de integração",
-            )
-            InfoRow("Versão do protocolo", "v${uiState.runtimeConfig?.protocolVersion ?: 1}")
         }
     }
 }
@@ -437,7 +394,7 @@ private data class HeroStyle(
     val description: String,
     val badgeLabel: String,
     val badgeTone: BadgeTone,
-    val icon: androidx.compose.ui.graphics.vector.ImageVector,
+    val icon: ImageVector,
     val container: Color,
     val border: Color,
     val accent: Color,
@@ -446,7 +403,7 @@ private data class HeroStyle(
 
 @Composable
 private fun ReadinessCheckRow(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    icon: ImageVector,
     label: String,
     status: String,
     ok: Boolean,

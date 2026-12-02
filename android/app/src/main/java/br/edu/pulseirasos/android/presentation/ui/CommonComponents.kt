@@ -181,22 +181,15 @@ fun PulseiraTopHeader(
                             .size(34.dp)
                             .clip(RoundedCornerShape(9.dp)),
                     )
-                    Column {
-                        Text(
-                            text = "Pulseira SOS",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = SosTextPrimary,
-                        )
-                        Text(
-                            text = "Segurança pessoal conectada",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = SosTextSecondary,
-                        )
-                    }
+                    Text(
+                        text = "Pulseira SOS",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = SosTextPrimary,
+                    )
                 }
                 when {
                     isEmergencyActive -> StatusBadge(
-                        label = if (isSimulatedSession) "SOS Demo Ativo" else "SOS Ativo",
+                        label = if (isSimulatedSession) "SOS Demo" else "SOS Ativo",
                         tone = if (isSimulatedSession) BadgeTone.DEMO else BadgeTone.DANGER,
                     )
                     showDemoStrip -> StatusBadge(
@@ -204,7 +197,7 @@ fun PulseiraTopHeader(
                         tone = BadgeTone.DEMO,
                     )
                     else -> StatusBadge(
-                        label = "Protegido",
+                        label = "Ativo",
                         tone = BadgeTone.OK,
                     )
                 }

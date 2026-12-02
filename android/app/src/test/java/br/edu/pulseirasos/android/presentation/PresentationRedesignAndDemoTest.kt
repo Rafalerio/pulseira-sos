@@ -1,28 +1,47 @@
 package br.edu.pulseirasos.android.presentation
 
+import android.bluetooth.BluetoothClass
+import br.edu.pulseirasos.android.BuildConfig
+import br.edu.pulseirasos.android.core.ble.BleConnectionPhase
 import br.edu.pulseirasos.android.core.ble.BleConnectionTarget
+import br.edu.pulseirasos.android.core.ble.BlePacketValidator
+import br.edu.pulseirasos.android.core.ble.BleSosCoordinator
 import br.edu.pulseirasos.android.core.ble.BleTransport
 import br.edu.pulseirasos.android.core.ble.BleTransportMode
 import br.edu.pulseirasos.android.core.ble.BleTransportSnapshot
-import br.edu.pulseirasos.android.core.ble.BleConnectionPhase
 import br.edu.pulseirasos.android.core.ble.DemoMockBleSimulator
 import br.edu.pulseirasos.android.core.ble.ReferenceJsonBlePacketCodec
 import br.edu.pulseirasos.android.core.ble.SelectableBleTransport
+import br.edu.pulseirasos.android.core.location.SosLocationCoordinator
+import br.edu.pulseirasos.android.core.notification.RecordingSosNotificationController
+import br.edu.pulseirasos.android.data.repository.Stage4EmergencyBackendContract
 import br.edu.pulseirasos.android.domain.model.AlertDeliveryState
 import br.edu.pulseirasos.android.domain.model.ConfirmationLevel
 import br.edu.pulseirasos.android.domain.model.ConnectionState
 import br.edu.pulseirasos.android.domain.model.EmergencyContact
+import br.edu.pulseirasos.android.domain.model.EmergencySession
+import br.edu.pulseirasos.android.domain.model.LocationRequestConfig
 import br.edu.pulseirasos.android.domain.model.PairedDevice
+import br.edu.pulseirasos.android.domain.model.PendingOperation
+import br.edu.pulseirasos.android.domain.model.PersistedLocationSample
+import br.edu.pulseirasos.android.domain.model.PhoneLocationAvailability
+import br.edu.pulseirasos.android.domain.model.PhoneLocationProvider
+import br.edu.pulseirasos.android.domain.model.PhoneLocationSample
 import br.edu.pulseirasos.android.domain.model.PhoneLocationState
 import br.edu.pulseirasos.android.domain.model.ReadinessStatus
+import br.edu.pulseirasos.android.domain.model.SosEvent
 import br.edu.pulseirasos.android.domain.model.SosState
 import br.edu.pulseirasos.android.domain.repository.BleLinkContract
 import br.edu.pulseirasos.android.domain.repository.BleLinkStatus
 import br.edu.pulseirasos.android.domain.repository.ContactRepository
 import br.edu.pulseirasos.android.domain.repository.DeviceRepository
+import br.edu.pulseirasos.android.domain.repository.SosHistoryRepository
 import br.edu.pulseirasos.android.domain.statemachine.SosStateMachine
 import br.edu.pulseirasos.android.domain.statemachine.SosStateSnapshot
 import br.edu.pulseirasos.android.platform.AppRuntimeConfig
+import br.edu.pulseirasos.android.platform.BondedBluetoothDevice
+import br.edu.pulseirasos.android.platform.BondedDeviceCategory
+import br.edu.pulseirasos.android.platform.BondedDevicesProvider
 import br.edu.pulseirasos.android.platform.ConnectivityStatusProvider
 import br.edu.pulseirasos.android.platform.PermissionStatusProvider
 import br.edu.pulseirasos.android.platform.bluetooth.ClassicSppConfig
@@ -30,6 +49,9 @@ import br.edu.pulseirasos.android.presentation.ui.SosFormatters
 import br.edu.pulseirasos.android.presentation.ui.SosVisualMode
 import br.edu.pulseirasos.android.presentation.viewmodel.ContactsViewModel
 import br.edu.pulseirasos.android.presentation.viewmodel.DashboardViewModel
+import br.edu.pulseirasos.android.presentation.viewmodel.DeviceViewModel
+import br.edu.pulseirasos.android.presentation.viewmodel.EmergencyViewModel
+import br.edu.pulseirasos.android.presentation.viewmodel.LocationCheckUiState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
@@ -37,6 +59,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -48,6 +71,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -68,6 +92,236 @@ class PresentationRedesignAndDemoTest {
     fun tearDown() {
         Dispatchers.resetMain()
     }
+
+    @Test
+    fun `AppRuntimeConfig strictly isolates interactive simulator to Demo variant`() {
+        val fromBuild = AppRuntimeConfig.fromBuildConfig()
+        assertEquals(BuildConfig.IS_DEMO_MODE, fromBuild.isDemoMode)
+        assertEquals(BuildConfig.IS_DEMO_MODE, fromBuild.allowInteractiveBleSimulator)
+
+        val debugConfig = debugRuntimeConfig()
+        assertFalse(debugConfig.isDemoMode)
+        assertFalse(debugConfig.allowInteractiveBleSimulator)
+    }
+
+    @Test
+    fun `ClassicSppConfig derives deterministic stable deviceId from MAC without inventing data`() {
+        val idA = ClassicSppConfig.deriveLogicalDeviceId("98:d3:31:f5:12:ab")
+        val idB = ClassicSppConfig.deriveLogicalDeviceId("98:D3:31:F5:12:AB")
+        assertEquals("PULSEIRA-98D331F512AB", idA)
+        assertEquals(idA, idB)
+        assertFalse(ClassicSppConfig.isValidBluetoothAddress(idA))
+        assertNull(ClassicSppConfig.deriveLogicalDeviceId("invalid-mac"))
+    }
+
+    @Test
+    fun `BondedDevicesProvider classifies paired HC-06, unknown devices, and accessories safely`() {
+        assertEquals(
+            BondedDeviceCategory.LIKELY_PULSEIRA,
+            BondedDevicesProvider.classifyBondedDevice("HC-06", BluetoothClass.Device.Major.UNCATEGORIZED),
+        )
+        assertEquals(
+            BondedDeviceCategory.LIKELY_PULSEIRA,
+            BondedDevicesProvider.classifyBondedDevice(
+                "Modulo Serial",
+                BluetoothClass.Device.Major.MISC,
+                listOf(ClassicSppConfig.STANDARD_SPP_UUID_STRING),
+            ),
+        )
+        assertEquals(
+            BondedDeviceCategory.OTHER_ACCESSORY,
+            BondedDevicesProvider.classifyBondedDevice("Fone JBL", BluetoothClass.Device.Major.AUDIO_VIDEO),
+        )
+        assertEquals(
+            BondedDeviceCategory.OTHER_ACCESSORY,
+            BondedDevicesProvider.classifyBondedDevice("Galaxy Watch", BluetoothClass.Device.Major.WEARABLE),
+        )
+        assertEquals(
+            BondedDeviceCategory.AWAITING_VALIDATION,
+            BondedDevicesProvider.classifyBondedDevice("Dispositivo Desconhecido", null),
+        )
+    }
+
+    @Test
+    fun `DeviceViewModel chooses bonded device without manual fields and blocks simulator in Debug`() =
+        runTest(testDispatcher) {
+            val deviceRepo = InMemoryDeviceRepo()
+            val contactRepo = InMemoryContactRepo()
+            val historyRepo = InMemoryHistoryRepo()
+            val physicalFake = StubPhysicalTransport()
+            val selectable = SelectableBleTransport(
+                physicalTransport = physicalFake,
+                demoSimulator = null,
+                startInSimulatorMode = false,
+            )
+            val coordinator = BleSosCoordinator(
+                transport = selectable,
+                codec = ReferenceJsonBlePacketCodec(),
+                validator = BlePacketValidator(),
+                deviceRepository = deviceRepo,
+                contactRepository = contactRepo,
+                historyRepository = historyRepo,
+                backendContract = Stage4EmergencyBackendContract(isDemoMode = false),
+                stateMachine = SosStateMachine(),
+                scope = backgroundScope,
+            )
+            val permProvider = PermissionStatusProvider(isPermissionGranted = { true }, sdkIntProvider = { 35 })
+            val connProvider = ConnectivityStatusProvider(
+                probeBluetoothAdapterPresent = { true },
+                probeBluetoothEnabled = { true },
+                probeInternetAvailable = { true },
+                probeLocationServicesEnabled = { true },
+            )
+
+            val vm = DeviceViewModel(
+                deviceRepository = deviceRepo,
+                selectableTransport = selectable,
+                coordinator = coordinator,
+                runtimeConfig = debugRuntimeConfig(),
+                permissionStatusProvider = permProvider,
+                connectivityStatusProvider = connProvider,
+            )
+            backgroundScope.launch(testDispatcher) { vm.uiState.collect {} }
+
+            assertFalse(vm.uiState.value.isSimulatorAvailable)
+            assertFalse(vm.uiState.value.isSimulatorSelected)
+
+            // Tentar ativar simulador em Debug não surte efeito
+            vm.selectSimulatorMode(true)
+            assertFalse(selectable.useSimulator.value)
+            vm.setupAndConnectSimulatedDevice()
+            assertTrue(deviceRepo.observeDevices().first().isEmpty())
+
+            // Escolha simplificada de dispositivo pareado associa e conecta sem campos manuais
+            vm.chooseBondedDevice(
+                BondedBluetoothDevice(
+                    displayName = "HC-06",
+                    address = "98:d3:31:f5:12:ab",
+                    category = BondedDeviceCategory.LIKELY_PULSEIRA,
+                ),
+            )
+            val primary = deviceRepo.observePrimaryDevice().first()
+            assertNotNull(primary)
+            assertEquals("PULSEIRA-98D331F512AB", primary!!.deviceId)
+            assertEquals("HC-06", primary.displayName)
+            assertEquals("98:D3:31:F5:12:AB", primary.bluetoothAddress)
+            assertFalse(primary.isSimulatedDemo)
+            assertEquals("PULSEIRA-98D331F512AB", physicalFake.lastTarget?.deviceId)
+            assertEquals("98:D3:31:F5:12:AB", physicalFake.lastTarget?.bluetoothAddress)
+        }
+
+    @Test
+    fun `EmergencyViewModel verifyRealPhoneLocation obtains true location without opening SOS or writing Room`() =
+        runTest(testDispatcher) {
+            val deviceRepo = InMemoryDeviceRepo()
+            val historyRepo = InMemoryHistoryRepo()
+            val stateMachine = SosStateMachine()
+            val physicalFake = StubPhysicalTransport()
+            val selectable = SelectableBleTransport(
+                physicalTransport = physicalFake,
+                demoSimulator = null,
+                startInSimulatorMode = false,
+            )
+            val locCoordinator = SosLocationCoordinator(
+                stateMachine = stateMachine,
+                realLocationProvider = object : PhoneLocationProvider {
+                    override fun currentAvailability() = PhoneLocationAvailability.AVAILABLE
+                    override fun observeLocation(config: LocationRequestConfig) = emptyFlow<PhoneLocationSample>()
+                    override suspend fun lastKnownLocation(maxAgeMs: Long) = null
+                },
+                demoLocationProvider = null,
+                deviceRepository = deviceRepo,
+                historyRepository = historyRepo,
+                backendContract = Stage4EmergencyBackendContract(isDemoMode = false),
+                notificationController = RecordingSosNotificationController(),
+                scope = backgroundScope,
+            )
+
+            var locationPermGranted = false
+            var gpsEnabled = false
+            var sampleToReturn = PhoneLocationSample(
+                latitude = -23.550520,
+                longitude = -46.633308,
+                accuracyMeters = 8.0f,
+                capturedAt = Instant.parse("2026-12-02T03:00:00Z"),
+                receivedAt = Instant.parse("2026-12-02T03:00:02Z"),
+                provider = "fused",
+                isMock = false,
+            )
+
+            val realProvider = object : PhoneLocationProvider {
+                override fun currentAvailability(): PhoneLocationAvailability = when {
+                    !locationPermGranted -> PhoneLocationAvailability.PERMISSION_DENIED
+                    !gpsEnabled -> PhoneLocationAvailability.PROVIDER_DISABLED
+                    else -> PhoneLocationAvailability.AVAILABLE
+                }
+
+                override fun observeLocation(config: LocationRequestConfig) = emptyFlow<PhoneLocationSample>()
+                override suspend fun lastKnownLocation(maxAgeMs: Long) = null
+                override suspend fun requestCurrentLocation(timeoutMs: Long): Result<PhoneLocationSample> =
+                    Result.success(sampleToReturn)
+            }
+
+            val permProvider = PermissionStatusProvider(
+                isPermissionGranted = { locationPermGranted },
+                sdkIntProvider = { 35 },
+            )
+            val connProvider = ConnectivityStatusProvider(
+                probeBluetoothAdapterPresent = { true },
+                probeBluetoothEnabled = { true },
+                probeInternetAvailable = { true },
+                probeLocationServicesEnabled = { gpsEnabled },
+            )
+
+            val vm = EmergencyViewModel(
+                stateMachine = stateMachine,
+                bleLinkContract = object : BleLinkContract {
+                    override val linkStatus = MutableStateFlow(BleLinkStatus(isContractConfigured = true)).asStateFlow()
+                    override suspend fun sendAck(eventId: String) = Result.success(Unit)
+                },
+                locationCoordinator = locCoordinator,
+                notificationController = RecordingSosNotificationController(),
+                selectableTransport = selectable,
+                simulator = null,
+                demoLocationProvider = null,
+                deviceRepository = deviceRepo,
+                permissionStatusProvider = permProvider,
+                connectivityStatusProvider = connProvider,
+                runtimeConfig = debugRuntimeConfig(),
+                realLocationProvider = realProvider,
+            )
+            backgroundScope.launch(testDispatcher) { vm.uiState.collect {} }
+
+            assertFalse(vm.uiState.value.allowSimulation)
+
+            // 1. Sem permissão -> orienta permissão
+            vm.verifyRealPhoneLocation()
+            val failedPerm = vm.uiState.value.locationCheckState as LocationCheckUiState.Failed
+            assertTrue(failedPerm.needsPermission)
+
+            // 2. Permissão concedida mas GPS desligado -> orienta ativar localização
+            locationPermGranted = true
+            vm.verifyRealPhoneLocation()
+            val failedGps = vm.uiState.value.locationCheckState as LocationCheckUiState.Failed
+            assertTrue(failedGps.needsLocationSettings)
+
+            // 3. Rejeita amostra mock fora do modo Demo
+            gpsEnabled = true
+            sampleToReturn = sampleToReturn.copy(isMock = true)
+            vm.verifyRealPhoneLocation()
+            assertTrue(vm.uiState.value.locationCheckState is LocationCheckUiState.Failed)
+
+            // 4. Localização real válida -> retorna Verified sem alterar SosStateMachine ou gravar Room
+            sampleToReturn = sampleToReturn.copy(isMock = false)
+            vm.verifyRealPhoneLocation()
+            val verified = vm.uiState.value.locationCheckState as LocationCheckUiState.Verified
+            assertEquals(-23.550520, verified.latitude, 0.00001)
+            assertEquals(-46.633308, verified.longitude, 0.00001)
+            assertTrue(verified.isPrecisePermission)
+            assertFalse(stateMachine.snapshot.value.isEmergencyActive)
+            assertTrue(historyRepo.savedSamples.isEmpty())
+            assertTrue(historyRepo.observeSessions().first().isEmpty())
+        }
 
     @Test
     fun `SosFormatters distinguishes all six visual SOS modes accurately`() {
@@ -136,18 +390,15 @@ class PresentationRedesignAndDemoTest {
         val vm = ContactsViewModel(repo, demoRuntimeConfig())
         backgroundScope.launch(testDispatcher) { vm.uiState.collect {} }
 
-        // Telefone inválido é rejeitado sem gravar
         vm.saveContact("Maria", "11999990001", optIn = true, isPrimary = true)
         assertTrue(repo.observeContacts().first().isEmpty())
         assertTrue(vm.uiState.value.feedbackMessage?.contains("+55") == true)
 
-        // Salvar contato válido
         vm.saveContact("Maria Silva", "+5511999990001", optIn = true, isPrimary = true)
         val saved = repo.observeContacts().first()
         assertEquals(1, saved.size)
         val originalId = saved.first().contactId
 
-        // Editar preservando contactId
         vm.saveContact(
             name = "Maria Oliveira",
             phoneE164 = "+5511988887777",
@@ -164,76 +415,88 @@ class PresentationRedesignAndDemoTest {
     }
 
     @Test
-    fun `DashboardViewModel guided demo prepares simulated wrist without overwriting real hardware device`() = runTest(testDispatcher) {
-        val deviceRepo = InMemoryDeviceRepo()
-        val contactRepo = InMemoryContactRepo()
-        val stateMachine = SosStateMachine()
-        val simulator = DemoMockBleSimulator(ReferenceJsonBlePacketCodec(supportedProtocolVersion = 1))
-        val physicalFake = StubPhysicalTransport()
-        val selectable = SelectableBleTransport(
-            physicalTransport = physicalFake,
-            demoSimulator = simulator,
-            startInSimulatorMode = false,
-        )
-        val linkContract = object : BleLinkContract {
-            private val flow = MutableStateFlow(BleLinkStatus(isContractConfigured = true))
-            override val linkStatus: StateFlow<BleLinkStatus> = flow.asStateFlow()
-            override suspend fun sendAck(eventId: String): Result<Unit> = Result.success(Unit)
+    fun `DashboardViewModel guided demo prepares simulated wrist without overwriting real hardware device`() =
+        runTest(testDispatcher) {
+            val deviceRepo = InMemoryDeviceRepo()
+            val contactRepo = InMemoryContactRepo()
+            val stateMachine = SosStateMachine()
+            val simulator = DemoMockBleSimulator(ReferenceJsonBlePacketCodec(supportedProtocolVersion = 1))
+            val physicalFake = StubPhysicalTransport()
+            val selectable = SelectableBleTransport(
+                physicalTransport = physicalFake,
+                demoSimulator = simulator,
+                startInSimulatorMode = false,
+            )
+            val linkContract = object : BleLinkContract {
+                private val flow = MutableStateFlow(BleLinkStatus(isContractConfigured = true))
+                override val linkStatus: StateFlow<BleLinkStatus> = flow.asStateFlow()
+                override suspend fun sendAck(eventId: String): Result<Unit> = Result.success(Unit)
+            }
+            val permProvider = PermissionStatusProvider(isPermissionGranted = { true }, sdkIntProvider = { 35 })
+            val connProvider = ConnectivityStatusProvider(
+                probeBluetoothAdapterPresent = { true },
+                probeBluetoothEnabled = { true },
+                probeInternetAvailable = { true },
+                probeLocationServicesEnabled = { true },
+            )
+
+            val vm = DashboardViewModel(
+                deviceRepository = deviceRepo,
+                contactRepository = contactRepo,
+                stateMachine = stateMachine,
+                bleLinkContract = linkContract,
+                permissionStatusProvider = permProvider,
+                connectivityStatusProvider = connProvider,
+                runtimeConfig = demoRuntimeConfig(),
+                selectableTransport = selectable,
+            )
+            backgroundScope.launch(testDispatcher) { vm.uiState.collect {} }
+
+            vm.activateGuidedDemoDevice()
+            assertTrue(selectable.useSimulator.value)
+            val demoPrimary = deviceRepo.observePrimaryDevice().first()
+            assertNotNull(demoPrimary)
+            assertTrue(demoPrimary!!.isSimulatedDemo)
+            assertEquals("DEMO-WRIST-001", demoPrimary.deviceId)
+            assertEquals(ConnectionState.CONNECTED, simulator.snapshot.value.toConnectionState())
+
+            selectable.selectSimulatorMode(false)
+            deviceRepo.saveDevice(
+                PairedDevice(
+                    deviceId = "PULSEIRA_FISICA_1",
+                    displayName = "Minha Pulseira Real",
+                    bluetoothAddress = "AA:BB:CC:DD:EE:FF",
+                    associationId = null,
+                    lastKnownBattery = 90,
+                    lastPhoneLocationState = PhoneLocationState.INACTIVE_OUTSIDE_SOS,
+                    lastPhoneLocationReceivedAt = null,
+                    lastSeenAt = Instant.now(),
+                    connectionState = ConnectionState.DISCONNECTED,
+                    firmwareVersion = "1.0",
+                    isPrimary = true,
+                    isSimulatedDemo = false,
+                ),
+            )
+            vm.activateGuidedDemoDevice()
+            assertTrue(selectable.useSimulator.value)
+            val preservedReal = deviceRepo.observePrimaryDevice().first()
+            assertEquals("PULSEIRA_FISICA_1", preservedReal?.deviceId)
+            assertFalse(preservedReal!!.isSimulatedDemo)
+            assertEquals(ReadinessStatus.NOT_READY, vm.uiState.value.readiness)
         }
-        val permProvider = PermissionStatusProvider(isPermissionGranted = { true }, sdkIntProvider = { 35 })
-        val connProvider = ConnectivityStatusProvider(
-            probeBluetoothAdapterPresent = { true },
-            probeBluetoothEnabled = { true },
-            probeInternetAvailable = { true },
-            probeLocationServicesEnabled = { true },
-        )
 
-        val vm = DashboardViewModel(
-            deviceRepository = deviceRepo,
-            contactRepository = contactRepo,
-            stateMachine = stateMachine,
-            bleLinkContract = linkContract,
-            permissionStatusProvider = permProvider,
-            connectivityStatusProvider = connProvider,
-            runtimeConfig = demoRuntimeConfig(),
-            selectableTransport = selectable,
-        )
-        backgroundScope.launch(testDispatcher) { vm.uiState.collect {} }
-
-        // Caso 1: sem pulseira salva -> cria e conecta DEMO-WRIST-001
-        vm.activateGuidedDemoDevice()
-        assertTrue(selectable.useSimulator.value)
-        val demoPrimary = deviceRepo.observePrimaryDevice().first()
-        assertNotNull(demoPrimary)
-        assertTrue(demoPrimary!!.isSimulatedDemo)
-        assertEquals("DEMO-WRIST-001", demoPrimary.deviceId)
-        assertEquals(ConnectionState.CONNECTED, simulator.snapshot.value.toConnectionState())
-
-        // Caso 2: se houver pulseira física real cadastrada, não a sobrescreve
-        selectable.selectSimulatorMode(false)
-        deviceRepo.saveDevice(
-            PairedDevice(
-                deviceId = "PULSEIRA_FISICA_1",
-                displayName = "Minha Pulseira Real",
-                bluetoothAddress = "AA:BB:CC:DD:EE:FF",
-                associationId = null,
-                lastKnownBattery = 90,
-                lastPhoneLocationState = PhoneLocationState.INACTIVE_OUTSIDE_SOS,
-                lastPhoneLocationReceivedAt = null,
-                lastSeenAt = Instant.now(),
-                connectionState = ConnectionState.DISCONNECTED,
-                firmwareVersion = "1.0",
-                isPrimary = true,
-                isSimulatedDemo = false,
-            ),
-        )
-        vm.activateGuidedDemoDevice()
-        assertTrue(selectable.useSimulator.value)
-        val preservedReal = deviceRepo.observePrimaryDevice().first()
-        assertEquals("PULSEIRA_FISICA_1", preservedReal?.deviceId)
-        assertFalse(preservedReal!!.isSimulatedDemo)
-        assertEquals(ReadinessStatus.NOT_READY, vm.uiState.value.readiness)
-    }
+    private fun debugRuntimeConfig() = AppRuntimeConfig(
+        buildModeLabel = "DEBUG",
+        isDemoMode = false,
+        allowInteractiveBleSimulator = false,
+        versionName = "0.3.0-etapa04-debug",
+        applicationId = "br.edu.pulseirasos.android.dev.debug",
+        protocolVersion = 1,
+        coordinateRetentionHours = 96,
+        classicSppConfig = ClassicSppConfig(),
+        bleContractConfigured = true,
+        backendConfigured = false,
+    )
 
     private fun demoRuntimeConfig() = AppRuntimeConfig(
         buildModeLabel = "DEMO",
@@ -294,7 +557,36 @@ class PresentationRedesignAndDemoTest {
         }
     }
 
+    private class InMemoryHistoryRepo : SosHistoryRepository {
+        val savedSamples = mutableListOf<PersistedLocationSample>()
+        private val sessions = MutableStateFlow<List<EmergencySession>>(emptyList())
+        override fun observeEvents(): Flow<List<SosEvent>> = MutableStateFlow(emptyList())
+        override fun observeSessions(): Flow<List<EmergencySession>> = sessions
+        override fun observePendingOperations(): Flow<List<PendingOperation>> = MutableStateFlow(emptyList())
+        override suspend fun getEventById(eventId: String): SosEvent? = null
+        override suspend fun getSessionById(emergencyId: String): EmergencySession? = null
+        override suspend fun getLastDeviceSequence(deviceId: String): Long? = null
+        override suspend fun saveEvent(event: SosEvent) = Unit
+        override suspend fun saveSession(session: EmergencySession) = Unit
+        override suspend fun saveLocationSample(sample: PersistedLocationSample) {
+            savedSamples += sample
+        }
+
+        override suspend fun getReadableLocationSamples(emergencyId: String, now: Instant) =
+            emptyList<PersistedLocationSample>()
+
+        override suspend fun finalizeSessionAndApplyRetention(
+            emergencyId: String,
+            closedOrExpiredAt: Instant,
+            expiredByTimeout: Boolean
+        ) = null
+
+        override suspend fun purgeExpiredCoordinates(now: Instant) = 0
+        override suspend fun enqueuePendingOperation(operation: PendingOperation) = Unit
+    }
+
     private class StubPhysicalTransport : BleTransport {
+        var lastTarget: BleConnectionTarget? = null
         private val _snapshot = MutableStateFlow(
             BleTransportSnapshot(
                 mode = BleTransportMode.PHYSICAL_SPP,
@@ -305,11 +597,19 @@ class PresentationRedesignAndDemoTest {
             ),
         )
         override val snapshot: StateFlow<BleTransportSnapshot> = _snapshot.asStateFlow()
-        override val inboundNotifications = MutableSharedFlow<br.edu.pulseirasos.android.core.ble.BleInboundNotification>()
-        override suspend fun connect(target: BleConnectionTarget): Result<Unit> = Result.success(Unit)
+        override val inboundNotifications =
+            MutableSharedFlow<br.edu.pulseirasos.android.core.ble.BleInboundNotification>()
+
+        override suspend fun connect(target: BleConnectionTarget): Result<Unit> {
+            lastTarget = target
+            return Result.success(Unit)
+        }
+
         override suspend fun disconnect() {}
         override suspend fun readDeviceStatus(): Result<ByteArray> = Result.success(ByteArray(0))
-        override suspend fun writeAppCommand(payload: ByteArray, correlatedEventId: String?): Result<Unit> = Result.success(Unit)
+        override suspend fun writeAppCommand(payload: ByteArray, correlatedEventId: String?): Result<Unit> =
+            Result.success(Unit)
+
         override fun close() {}
     }
 }
