@@ -210,7 +210,9 @@ fun ContactsScreen(
                     Surface(
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(16.dp),
-                        color = if (contact.isPrimary) SosBrandSoft.copy(alpha = 0.55f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+                        color = if (contact.isPrimary) SosBrandSoft.copy(alpha = 0.55f) else MaterialTheme.colorScheme.surfaceVariant.copy(
+                            alpha = 0.4f
+                        ),
                         border = BorderStroke(1.dp, if (contact.isPrimary) SosBrandBorder else SosBorder),
                     ) {
                         Column(
