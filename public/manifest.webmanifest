@@ -1,0 +1,16 @@
+{
+  "name": "Pulseira SOS",
+  "short_name": "Pulseira SOS",
+  "description": "Acompanhamento de emergência e segurança pessoal Pulseira SOS",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#FAF8F7",
+  "theme_color": "#F0412E",
+  "icons": [
+    {
+      "src": "/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png"
+    }
+  ]
+}

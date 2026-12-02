@@ -58,7 +58,7 @@ fun <T : ViewModel> viewModelFactory(creator: () -> T): ViewModelProvider.Factor
 
 data class DashboardUiState(
     val readiness: ReadinessStatus = ReadinessStatus.NOT_READY,
-    val readinessExplanation: String = "Associe o HC-06 pareado por Bluetooth Classic SPP e conclua o backend quando aplicável.",
+    val readinessExplanation: String = "Associe sua pulseira Bluetooth para começar o monitoramento.",
     val primaryDevice: PairedDevice? = null,
     val primaryContact: EmergencyContact? = null,
     val sosSnapshot: SosStateSnapshot = SosStateSnapshot(),
@@ -76,27 +76,39 @@ data class DashboardUiState(
         locationServicesEnabled = false,
     ),
     val runtimeConfig: AppRuntimeConfig? = null,
+    val isSimulatorSelected: Boolean = false,
+    val allowInteractiveSimulator: Boolean = false,
+    val demoSetupFeedback: String? = null,
 )
 
 class DashboardViewModel(
-    deviceRepository: DeviceRepository,
+    private val deviceRepository: DeviceRepository,
     contactRepository: ContactRepository,
     private val stateMachine: SosStateMachine,
     private val bleLinkContract: BleLinkContract,
     private val permissionStatusProvider: PermissionStatusProvider,
     private val connectivityStatusProvider: ConnectivityStatusProvider,
     private val runtimeConfig: AppRuntimeConfig,
+    private val selectableTransport: SelectableBleTransport? = null,
 ) : ViewModel() {
 
     private val _platformRefresh = MutableStateFlow(0)
+    private val _demoFeedback = MutableStateFlow<String?>(null)
+    private val simulatorSelectedFlow = selectableTransport?.useSimulator ?: flowOf(runtimeConfig.isDemoMode)
 
     val uiState: StateFlow<DashboardUiState> = combine(
-        deviceRepository.observePrimaryDevice(),
-        contactRepository.observePrimaryContact(),
-        stateMachine.snapshot,
-        bleLinkContract.linkStatus,
-        _platformRefresh,
-    ) { device, contact, sos, ble, _ ->
+        combine(
+            deviceRepository.observePrimaryDevice(),
+            contactRepository.observePrimaryContact(),
+            stateMachine.snapshot,
+        ) { device, contact, sos -> Triple(device, contact, sos) },
+        combine(
+            bleLinkContract.linkStatus,
+            _platformRefresh,
+            simulatorSelectedFlow,
+        ) { ble, refresh, simSelected -> Triple(ble, refresh, simSelected) },
+        _demoFeedback,
+    ) { (device, contact, sos), (ble, _, simSelected), feedback ->
         val perms = permissionStatusProvider.currentSnapshot()
         val conn = connectivityStatusProvider.currentSnapshot()
         val (readiness, explanation) = evaluateReadiness(device, contact, ble, perms, conn)
@@ -110,15 +122,71 @@ class DashboardViewModel(
             permissions = perms,
             connectivity = conn,
             runtimeConfig = runtimeConfig,
+            isSimulatorSelected = simSelected,
+            allowInteractiveSimulator = runtimeConfig.allowInteractiveBleSimulator,
+            demoSetupFeedback = feedback,
         )
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
-        initialValue = DashboardUiState(runtimeConfig = runtimeConfig),
+        initialValue = DashboardUiState(
+            runtimeConfig = runtimeConfig,
+            isSimulatorSelected = selectableTransport?.useSimulator?.value ?: runtimeConfig.isDemoMode,
+            allowInteractiveSimulator = runtimeConfig.allowInteractiveBleSimulator,
+        ),
     )
 
     fun refreshPlatformState() {
         _platformRefresh.value += 1
+    }
+
+    fun activateGuidedDemoDevice() {
+        val transport = selectableTransport ?: return
+        if (!runtimeConfig.allowInteractiveBleSimulator) return
+        viewModelScope.launch {
+            val switchRes = transport.selectSimulatorMode(true)
+            if (switchRes.isFailure) {
+                _demoFeedback.value = switchRes.exceptionOrNull()?.message
+                return@launch
+            }
+            val existingPrimary = deviceRepository.observePrimaryDevice().first()
+            if (existingPrimary != null && !existingPrimary.isSimulatedDemo) {
+                _demoFeedback.value =
+                    "Modo Demonstração ativado no transporte isolado. Sua pulseira física cadastrada (${existingPrimary.displayName}) foi preservada sem alterações."
+                return@launch
+            }
+            val targetDevice = if (existingPrimary != null && existingPrimary.isSimulatedDemo) {
+                existingPrimary
+            } else {
+                val created = PairedDevice(
+                    deviceId = "DEMO-WRIST-001",
+                    displayName = "Pulseira Simulada (Demo)",
+                    bluetoothAddress = null,
+                    associationId = "DEMO-ASSOC-DEMO-WRIST-001",
+                    lastKnownBattery = null,
+                    lastPhoneLocationState = PhoneLocationState.INACTIVE_OUTSIDE_SOS,
+                    lastPhoneLocationReceivedAt = null,
+                    lastSeenAt = Instant.now(),
+                    connectionState = ConnectionState.CONNECTED,
+                    firmwareVersion = "DEMO-MOCK-0.4",
+                    isPrimary = true,
+                    isSimulatedDemo = true,
+                )
+                deviceRepository.saveDevice(created)
+                created
+            }
+            val connectRes = transport.connect(
+                BleConnectionTarget(
+                    deviceId = targetDevice.deviceId,
+                    bluetoothAddress = null,
+                ),
+            )
+            _demoFeedback.value = if (connectRes.isSuccess) {
+                "Pulseira simulada pronta e conectada para demonstração (sem envio real de alertas)."
+            } else {
+                connectRes.exceptionOrNull()?.message
+            }
+        }
     }
 
     private fun evaluateReadiness(
@@ -131,55 +199,55 @@ class DashboardViewModel(
         if (ble.isSimulatedDemo) {
             if (!perms.canPostEmergencyNotifications) {
                 return ReadinessStatus.NOT_READY to
-                        "DEMO / MOCK ativo: ${perms.notificationWarningMessage ?: "notificações SOS bloqueadas nas configurações."}"
+                        "Modo Demonstração ativo: libere as notificações de emergência para exibir o aviso visual durante a simulação."
             }
             if (device == null || contact == null) {
                 return ReadinessStatus.NOT_READY to
-                        "DEMO / MOCK ativo: cadastre pulseira simulada e contato principal para ensaio local."
+                        "Modo Demonstração ativo: prepare a pulseira simulada e cadastre um contato de emergência para testar o fluxo completo."
             }
             if (ble.connectionState != ConnectionState.CONNECTED) {
                 return ReadinessStatus.DEVICE_DISCONNECTED to
-                        "DEMO / MOCK ativo: conecte o simulador local na aba Pulseira (sem rádio físico)."
+                        "Modo Demonstração ativo: conecte a pulseira simulada na aba Pulseira para iniciar o ensaio."
             }
-            return ReadinessStatus.NOT_READY to
-                    "DEMO / MOCK conectado (ensaio local; não equivale a prontidão física real)."
+            return ReadinessStatus.READY to
+                    "Tudo pronto para a demonstração local sem pulseira física e sem envio real de alertas."
         }
 
         if (!perms.allBleAndNotificationPermissionsGranted) {
             return ReadinessStatus.NOT_READY to (
                     perms.notificationWarningMessage
-                        ?: "Permissões de Bluetooth/Notificações ou canal de emergência pendentes."
+                        ?: "Faltam permissões de Bluetooth ou notificações para garantir alertas na tela."
                     )
         }
         if (!perms.anyLocationPermissionGranted) {
             return ReadinessStatus.LOCATION_UNAVAILABLE to
-                    "Permissão de localização do smartphone pendente para uso durante emergências SOS."
+                    "Autorize a localização do celular para que ela possa ser compartilhada apenas durante um SOS."
         }
         if (!conn.locationServicesEnabled) {
             return ReadinessStatus.LOCATION_UNAVAILABLE to
-                    "Serviço de localização (GPS/Rede) do smartphone está desativado."
+                    "O GPS do celular está desligado. Ative a localização para uso em caso de emergência."
         }
         if (conn.bluetoothSupported && !conn.bluetoothEnabled) {
-            return ReadinessStatus.BLUETOOTH_DISABLED to "Bluetooth do smartphone está desligado."
+            return ReadinessStatus.BLUETOOTH_DISABLED to "O Bluetooth do celular está desligado. Ligue-o para se comunicar com a pulseira."
         }
         if (device == null || contact == null) {
-            return ReadinessStatus.NOT_READY to "Cadastre uma pulseira e um contato principal."
+            return ReadinessStatus.NOT_READY to "Associe uma pulseira e cadastre ao menos um contato de emergência principal."
         }
         if (!ble.isContractConfigured) {
             return ReadinessStatus.NOT_READY to
-                    "Configuração Bluetooth Classic SPP em estado UNCONFIGURED."
+                    "A comunicação Bluetooth da pulseira ainda precisa ser concluída nas configurações técnicas."
         }
         if (!device.isSimulatedDemo && device.bluetoothAddress.isNullOrBlank()) {
             return ReadinessStatus.NOT_READY to
-                    "Associe o endereço MAC Bluetooth (HC-06 pareado) à pulseira cadastrada."
+                    "Vincule o endereço Bluetooth da pulseira pareada nas configurações do celular."
         }
         if (ble.connectionState != ConnectionState.CONNECTED && ble.connectionState != ConnectionState.BONDED) {
-            return ReadinessStatus.DEVICE_DISCONNECTED to "Pulseira desconectada (solicite conexão SPP na aba Pulseira)."
+            return ReadinessStatus.DEVICE_DISCONNECTED to "A pulseira está desconectada no momento. Abra a aba Pulseira para reconectar."
         }
         if (!conn.internetAvailable) {
-            return ReadinessStatus.NETWORK_UNAVAILABLE to "Sem conectividade com a internet."
+            return ReadinessStatus.NETWORK_UNAVAILABLE to "Sem acesso à internet. O aplicativo continua salvando eventos localmente."
         }
-        return ReadinessStatus.READY to "Monitoramento Bluetooth SPP pronto (localização do smartphone ativada somente em SOS)."
+        return ReadinessStatus.READY to "Pulseira conectada e celular pronto. Sua posição só será compartilhada se um SOS for acionado."
     }
 }
 
@@ -208,7 +276,8 @@ class DeviceViewModel(
 
     private val simulator: DemoMockBleSimulator? = selectableTransport.demoSimulator
     private val _feedback = MutableStateFlow<String?>(null)
-    private val _bondedState = MutableStateFlow<Pair<List<BondedBluetoothDevice>, String?>>(emptyList<BondedBluetoothDevice>() to null)
+    private val _bondedState =
+        MutableStateFlow<Pair<List<BondedBluetoothDevice>, String?>>(emptyList<BondedBluetoothDevice>() to null)
 
     private val simFailFlow = simulator?.failNextAckWrite ?: flowOf(false)
     private val simAckFramesFlow = simulator?.writtenAckFrames ?: flowOf(emptyList())
@@ -259,18 +328,22 @@ class DeviceViewModel(
         _bondedState.value = when (val loadRes = provider.loadBondedDevices()) {
             is BondedDevicesLoadResult.Ready -> {
                 val msg = if (loadRes.devices.isEmpty()) {
-                    "Nenhum dispositivo Bluetooth pareado encontrado. Pareie o HC-06 primeiro nas Configurações do Android."
+                    "Nenhum aparelho pareado encontrado. Primeiro pareie a pulseira (HC-06) nas Configurações Bluetooth do celular."
                 } else {
-                    "Dispositivos já pareados no Android (${loadRes.devices.size}): toque para preencher o endereço MAC."
+                    "Encontramos ${loadRes.devices.size} aparelho(s) pareado(s) no celular. Toque em um para preencher os dados."
                 }
                 loadRes.devices to msg
             }
+
             BondedDevicesLoadResult.PermissionMissing ->
-                emptyList<BondedBluetoothDevice>() to "Permissão BLUETOOTH_CONNECT ausente: conceda a permissão para listar o HC-06 pareado."
+                emptyList<BondedBluetoothDevice>() to "Permissão de Bluetooth (BLUETOOTH_CONNECT) ausente: conceda a permissão para listar os aparelhos já pareados neste celular."
+
             BondedDevicesLoadResult.BluetoothDisabled ->
-                emptyList<BondedBluetoothDevice>() to "Bluetooth do smartphone desligado. Ligue o Bluetooth para listar dispositivos pareados."
+                emptyList<BondedBluetoothDevice>() to "Bluetooth desligado. Ligue o Bluetooth do celular para listar sua pulseira pareada."
+
             BondedDevicesLoadResult.BluetoothUnsupported ->
-                emptyList<BondedBluetoothDevice>() to "Adaptador Bluetooth indisponível neste dispositivo."
+                emptyList<BondedBluetoothDevice>() to "Este dispositivo não possui adaptador Bluetooth disponível."
+
             is BondedDevicesLoadResult.Error ->
                 emptyList<BondedBluetoothDevice>() to loadRes.reason
         }
@@ -286,18 +359,20 @@ class DeviceViewModel(
         val cleanName = displayName.trim()
         val rawBtAddr = bluetoothAddress?.trim()?.takeIf { it.isNotEmpty() }
         if (cleanId.isBlank() || cleanName.isBlank()) {
-            _feedback.value = "Informe o deviceId lógico e o nome da pulseira."
+            _feedback.value = "Informe o nome da pulseira e o código identificador (ex.: PULSEIRA_001)."
             return
         }
         if (!isSimulatedDemo && ClassicSppConfig.isValidBluetoothAddress(cleanId)) {
-            _feedback.value = "Use um identificador lógico em deviceId (ex.: PULSEIRA_001), não o endereço MAC físico."
+            _feedback.value =
+                "Use um código identificador lógico (ex.: PULSEIRA_001) diferente do endereço Bluetooth físico."
             return
         }
         val normalizedBtAddr = if (isSimulatedDemo || rawBtAddr == null) {
             null
         } else {
             ClassicSppConfig.normalizeBluetoothAddressOrNull(rawBtAddr) ?: run {
-                _feedback.value = "Endereço Bluetooth inválido. Use o formato XX:XX:XX:XX:XX:XX ou selecione um HC-06 pareado."
+                _feedback.value =
+                    "Endereço Bluetooth inválido. Use o formato XX:XX:XX:XX:XX:XX ou selecione um aparelho pareado."
                 return
             }
         }
@@ -320,9 +395,52 @@ class DeviceViewModel(
                 ),
             )
             _feedback.value = if (isSimulatedDemo) {
-                "DEMO / MOCK: pulseira simulada ($cleanId) salva sem bluetoothAddress físico."
+                "Pulseira simulada salva para o Modo Demonstração."
             } else {
-                "Pulseira salva (deviceId=$cleanId, bluetoothAddress=${normalizedBtAddr ?: "UNCONFIGURED"})."
+                "Pulseira \"$cleanName\" salva e associada como principal."
+            }
+        }
+    }
+
+    fun setupAndConnectSimulatedDevice() {
+        if (!runtimeConfig.allowInteractiveBleSimulator) return
+        viewModelScope.launch {
+            val switchRes = selectableTransport.selectSimulatorMode(true)
+            if (switchRes.isFailure) {
+                _feedback.value = switchRes.exceptionOrNull()?.message
+                return@launch
+            }
+            val existingPrimary = deviceRepository.observePrimaryDevice().first()
+            val demoDevice = if (existingPrimary == null || existingPrimary.isSimulatedDemo) {
+                val created = PairedDevice(
+                    deviceId = existingPrimary?.deviceId ?: "DEMO-WRIST-001",
+                    displayName = "Pulseira Simulada (Demo)",
+                    bluetoothAddress = null,
+                    associationId = "DEMO-ASSOC-${existingPrimary?.deviceId ?: "DEMO-WRIST-001"}",
+                    lastKnownBattery = null,
+                    lastPhoneLocationState = PhoneLocationState.INACTIVE_OUTSIDE_SOS,
+                    lastPhoneLocationReceivedAt = null,
+                    lastSeenAt = Instant.now(),
+                    connectionState = ConnectionState.DISCONNECTED,
+                    firmwareVersion = "DEMO-MOCK-0.4",
+                    isPrimary = true,
+                    isSimulatedDemo = true,
+                )
+                deviceRepository.saveDevice(created)
+                created
+            } else {
+                existingPrimary
+            }
+            val connectRes = selectableTransport.connect(
+                BleConnectionTarget(
+                    deviceId = demoDevice.deviceId,
+                    bluetoothAddress = null,
+                ),
+            )
+            _feedback.value = if (connectRes.isSuccess) {
+                "Modo Demonstração ativo: pulseira simulada conectada (sem rádio físico e sem alerta real)."
+            } else {
+                connectRes.exceptionOrNull()?.message
             }
         }
     }
@@ -331,7 +449,7 @@ class DeviceViewModel(
         viewModelScope.launch {
             selectableTransport.disconnect()
             deviceRepository.removeDevice(deviceId)
-            _feedback.value = "Associação local removida."
+            _feedback.value = "Pulseira removida deste celular."
         }
     }
 
@@ -340,9 +458,9 @@ class DeviceViewModel(
             val res = selectableTransport.selectSimulatorMode(enabled)
             _feedback.value = if (res.isSuccess) {
                 if (enabled) {
-                    "Modo DEMO / MOCK ativado explicitamente (nenhum Bluetooth físico ou alerta real)."
+                    "Modo Demonstração ativado (sem Bluetooth físico e sem envio real de alertas)."
                 } else {
-                    "Modo físico Bluetooth Classic SPP (HC-06) selecionado."
+                    "Modo com pulseira física (Bluetooth Classic SPP) selecionado."
                 }
             } else {
                 res.exceptionOrNull()?.message
@@ -354,29 +472,30 @@ class DeviceViewModel(
         viewModelScope.launch {
             val primary = deviceRepository.observePrimaryDevice().first()
             if (primary == null) {
-                _feedback.value = "Cadastre primeiro uma pulseira principal no Room antes de conectar."
+                _feedback.value = "Cadastre ou selecione uma pulseira antes de conectar."
                 return@launch
             }
             val usingSimulator = selectableTransport.useSimulator.value
             if (!usingSimulator) {
                 val permSnap = permissionStatusProvider?.currentSnapshot()
                 if (permSnap != null && permSnap.bluetoothConnectRequired && !permSnap.bluetoothConnectGranted) {
-                    _feedback.value = "Permissão BLUETOOTH_CONNECT ausente. Conceda a permissão para conectar via SPP."
+                    _feedback.value = "Permissão de Bluetooth (BLUETOOTH_CONNECT) pendente. Conceda a permissão para conectar à pulseira."
                     return@launch
                 }
                 val connSnap = connectivityStatusProvider?.currentSnapshot()
                 if (connSnap != null) {
                     if (!connSnap.bluetoothSupported) {
-                        _feedback.value = "Bluetooth indisponível neste dispositivo."
+                        _feedback.value = "Este dispositivo não possui suporte a Bluetooth."
                         return@launch
                     }
                     if (!connSnap.bluetoothEnabled) {
-                        _feedback.value = "Bluetooth do smartphone desligado. Ative o Bluetooth antes de conectar ao HC-06."
+                        _feedback.value =
+                            "Bluetooth do celular está desligado. Ligue o Bluetooth antes de conectar à pulseira."
                         return@launch
                     }
                 }
                 if (primary.bluetoothAddress.isNullOrBlank()) {
-                    _feedback.value = "Associe o endereço MAC de um HC-06 previamente pareado antes de iniciar a conexão SPP."
+                    _feedback.value = "Informe ou selecione o aparelho Bluetooth pareado antes de conectar."
                     return@launch
                 }
             }
@@ -388,9 +507,9 @@ class DeviceViewModel(
             val res = selectableTransport.connect(target)
             _feedback.value = if (res.isSuccess) {
                 if (usingSimulator) {
-                    "DEMO / MOCK: conectado ao deviceId lógico ${primary.deviceId}."
+                    "Pulseira simulada conectada no Modo Demonstração."
                 } else {
-                    "Conexão Bluetooth Classic SPP ativa para ${primary.deviceId} (${primary.bluetoothAddress})."
+                    "Conexão iniciada com \"${primary.displayName}\"."
                 }
             } else {
                 res.exceptionOrNull()?.message
@@ -401,7 +520,7 @@ class DeviceViewModel(
     fun disconnectTransport() {
         viewModelScope.launch {
             selectableTransport.disconnect()
-            _feedback.value = "Transporte Bluetooth desconectado."
+            _feedback.value = "Conexão com a pulseira encerrada."
         }
     }
 
@@ -410,9 +529,9 @@ class DeviceViewModel(
         val next = !sim.failNextAckWrite.value
         sim.setFailNextAckWrite(next)
         _feedback.value = if (next) {
-            "DEMO / MOCK: próximo envio de ACK falhará propositalmente."
+            "Diagnóstico DEMO: próximo envio de ACK falhará propositalmente."
         } else {
-            "DEMO / MOCK: falha proposital de ACK desativada."
+            "Diagnóstico DEMO: falha proposital de ACK desativada."
         }
     }
 
@@ -420,7 +539,7 @@ class DeviceViewModel(
         viewModelScope.launch {
             val res = simulator?.emitValidSosEvent() ?: return@launch
             _feedback.value = res.fold(
-                onSuccess = { "DEMO / MOCK: SOS_EVENT emitido (${it.eventId}, seq=${it.sequence})." },
+                onSuccess = { "Acionamento SOS simulado emitido (sem alerta externo real)." },
                 onFailure = { it.message },
             )
         }
@@ -430,7 +549,7 @@ class DeviceViewModel(
         viewModelScope.launch {
             val res = simulator?.emitDeviceStatus() ?: return@launch
             _feedback.value = res.fold(
-                onSuccess = { "DEMO / MOCK: DEVICE_STATUS emitido (fw=${it.firmwareVersion})." },
+                onSuccess = { "Diagnóstico DEMO: DEVICE_STATUS emitido (fw=${it.firmwareVersion})." },
                 onFailure = { it.message },
             )
         }
@@ -440,7 +559,7 @@ class DeviceViewModel(
         viewModelScope.launch {
             val res = simulator?.emitDuplicateLastSosEvent() ?: return@launch
             _feedback.value = res.fold(
-                onSuccess = { "DEMO / MOCK: SOS_EVENT duplicado reenviado (${it.eventId})." },
+                onSuccess = { "Diagnóstico DEMO: evento SOS duplicado reenviado (${it.eventId})." },
                 onFailure = { it.message },
             )
         }
@@ -450,7 +569,7 @@ class DeviceViewModel(
         viewModelScope.launch {
             val res = simulator?.emitRegressiveSequenceSosEvent() ?: return@launch
             _feedback.value = res.fold(
-                onSuccess = { "DEMO / MOCK: SOS_EVENT com sequência regressiva emitido (seq=${it.sequence})." },
+                onSuccess = { "Diagnóstico DEMO: sequência regressiva emitida (seq=${it.sequence})." },
                 onFailure = { it.message },
             )
         }
@@ -460,7 +579,7 @@ class DeviceViewModel(
         viewModelScope.launch {
             val res = simulator?.emitMalformedPayload() ?: return@launch
             _feedback.value = res.fold(
-                onSuccess = { "DEMO / MOCK: payload malformado emitido para teste de rejeição segura." },
+                onSuccess = { "Diagnóstico DEMO: payload inválido emitido para teste de rejeição segura." },
                 onFailure = { it.message },
             )
         }
@@ -470,7 +589,7 @@ class DeviceViewModel(
         viewModelScope.launch {
             val res = simulator?.emitIncompatibleVersionEvent() ?: return@launch
             _feedback.value = res.fold(
-                onSuccess = { "DEMO / MOCK: pacote com protocol_version=99 emitido." },
+                onSuccess = { "Diagnóstico DEMO: pacote protocol_version=99 emitido." },
                 onFailure = { it.message },
             )
         }
@@ -480,7 +599,7 @@ class DeviceViewModel(
         viewModelScope.launch {
             val res = simulator?.emitUnassociatedDeviceEvent() ?: return@launch
             _feedback.value = res.fold(
-                onSuccess = { "DEMO / MOCK: pacote de dispositivo não associado emitido." },
+                onSuccess = { "Diagnóstico DEMO: pacote de dispositivo não associado emitido." },
                 onFailure = { it.message },
             )
         }
@@ -488,7 +607,7 @@ class DeviceViewModel(
 
     fun simConnectionLoss() {
         simulator?.simulateUnexpectedConnectionLoss()
-        _feedback.value = "DEMO / MOCK: perda inesperada de conexão BLE simulada."
+        _feedback.value = "Queda de conexão simulada aplicada para teste."
     }
 }
 
@@ -520,29 +639,43 @@ class ContactsViewModel(
         initialValue = ContactsUiState(isDemoMode = runtimeConfig.isDemoMode),
     )
 
-    fun saveContact(name: String, phoneE164: String, optIn: Boolean, isPrimary: Boolean) {
+    fun saveContact(
+        name: String,
+        phoneE164: String,
+        optIn: Boolean,
+        isPrimary: Boolean,
+        existingContactId: String? = null,
+    ) {
         val cleanName = name.trim()
         val cleanPhone = phoneE164.trim()
         if (cleanName.isBlank()) {
-            _feedback.value = "Informe o nome do contato."
+            _feedback.value = "Informe o nome da pessoa de confiança."
             return
         }
         if (!EmergencyContact.isValidE164(cleanPhone)) {
-            _feedback.value = "Telefone deve seguir formato E.164 (ex.: +5511999990001)."
+            _feedback.value = "Informe o telefone com código do país e DDD (exemplo: +5511999990001)."
             return
+        }
+        val existing = existingContactId?.let { targetId ->
+            uiState.value.contacts.firstOrNull { it.contactId == targetId }
         }
         viewModelScope.launch {
             contactRepository.saveContact(
                 EmergencyContact(
-                    contactId = "contact-${UUID.randomUUID().toString().take(8)}",
+                    contactId = existing?.contactId ?: existingContactId
+                    ?: "contact-${UUID.randomUUID().toString().take(8)}",
                     name = cleanName,
                     phoneE164 = cleanPhone,
-                    isVerified = false,
+                    isVerified = existing?.isVerified ?: false,
                     notificationOptIn = optIn,
                     isPrimary = isPrimary,
                 ),
             )
-            _feedback.value = "Contato salvo no Room (verificação pendente de backend)."
+            _feedback.value = if (existingContactId != null) {
+                "Contato \"$cleanName\" atualizado neste celular."
+            } else {
+                "Contato \"$cleanName\" salvo neste celular (confirmação externa pendente do servidor)."
+            }
         }
     }
 
@@ -562,7 +695,7 @@ class ContactsViewModel(
 
     fun testMockGateway() {
         _feedback.value =
-            "DEMO / MOCK: teste simulado de canal sem envio real de WhatsApp (gateway real não configurado)."
+            "Modo Demonstração: simulação local do canal de envio verificada (nenhuma mensagem real foi enviada)."
     }
 }
 
@@ -584,6 +717,7 @@ data class EmergencyUiState(
         locationServicesEnabled = false,
     ),
     val allowSimulation: Boolean = false,
+    val isRealBackendConfigured: Boolean = false,
     val lastActionFeedback: String? = null,
 )
 
@@ -622,12 +756,16 @@ class EmergencyViewModel(
             permissions = permissionStatusProvider.currentSnapshot(),
             connectivity = connectivityStatusProvider.currentSnapshot(),
             allowSimulation = runtimeConfig.allowInteractiveBleSimulator,
+            isRealBackendConfigured = runtimeConfig.backendConfigured,
             lastActionFeedback = feedback,
         )
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
-        initialValue = EmergencyUiState(allowSimulation = runtimeConfig.allowInteractiveBleSimulator),
+        initialValue = EmergencyUiState(
+            allowSimulation = runtimeConfig.allowInteractiveBleSimulator,
+            isRealBackendConfigured = runtimeConfig.backendConfigured,
+        ),
     )
 
     private data class EmergencyStreamTuple(
@@ -646,7 +784,7 @@ class EmergencyViewModel(
         viewModelScope.launch {
             val sim = simulator
             if (sim == null) {
-                _feedback.value = "Simulador indisponível nesta build."
+                _feedback.value = "Simulador indisponível nesta versão do aplicativo."
                 return@launch
             }
             val switchRes = selectableTransport.selectSimulatorMode(true)
@@ -660,7 +798,7 @@ class EmergencyViewModel(
                 deviceRepository.saveDevice(
                     PairedDevice(
                         deviceId = targetId,
-                        displayName = "Pulseira Demo (MOCK)",
+                        displayName = "Pulseira Simulada (Demo)",
                         bluetoothAddress = null,
                         associationId = "DEMO-ASSOC-$targetId",
                         lastKnownBattery = null,
@@ -680,7 +818,7 @@ class EmergencyViewModel(
             val res = sim.emitValidSosEvent(targetId)
             _feedback.value = res.fold(
                 onSuccess = {
-                    "DEMO / MOCK: SOS_EVENT enviado pelo simulador BLE (${it.eventId}, seq=${it.sequence}) sem alerta real."
+                    "Emergência simulada iniciada (Modo Demo — sem notificação real aos contatos)."
                 },
                 onFailure = { it.message },
             )
@@ -691,16 +829,16 @@ class EmergencyViewModel(
         viewModelScope.launch {
             val snap = stateMachine.snapshot.value
             if (!snap.isEmergencyActive || !snap.isSimulatedSession) {
-                _feedback.value = "Inicie primeiro uma sessão SOS simulada (DEMO / MOCK) para emitir posição simulada."
+                _feedback.value = "Inicie primeiro uma emergência simulada para gerar uma atualização de posição."
                 return@launch
             }
             val fake = demoLocationProvider
             if (fake == null) {
-                _feedback.value = "Provedor DEMO/MOCK indisponível nesta build."
+                _feedback.value = "Provedor de simulação indisponível nesta versão."
                 return@launch
             }
             fake.emitDemoMockStep()
-            _feedback.value = "DEMO / MOCK: amostra simulada da posição do SMARTPHONE emitida (isMock=true)."
+            _feedback.value = "Nova posição simulada do smartphone registrada para demonstração."
         }
     }
 
@@ -713,7 +851,7 @@ class EmergencyViewModel(
             }
             stateMachine.dispatch(SosAction.ResetAfterTerminalState(rearmMonitoring = true))
             _feedback.value =
-                "Sessão SOS encerrada: captura de localização interrompida, link público revogado e retenção fixa de 96h aplicada."
+                "Sessão encerrada. A captura de localização foi interrompida imediatamente."
         }
     }
 }

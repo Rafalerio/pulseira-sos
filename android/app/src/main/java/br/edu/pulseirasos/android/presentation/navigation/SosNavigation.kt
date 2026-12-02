@@ -4,21 +4,26 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Contacts
-import androidx.compose.material.icons.filled.History
-import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Warning
-import androidx.compose.material.icons.filled.Watch
+import androidx.compose.material.icons.rounded.Contacts
+import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Warning
+import androidx.compose.material.icons.rounded.Watch
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavGraph.Companion.findStartDestination
@@ -34,7 +39,12 @@ import br.edu.pulseirasos.android.presentation.screens.EmergencyScreen
 import br.edu.pulseirasos.android.presentation.screens.HistoryScreen
 import br.edu.pulseirasos.android.presentation.screens.OnboardingScreen
 import br.edu.pulseirasos.android.presentation.screens.SettingsScreen
-import br.edu.pulseirasos.android.presentation.ui.DemoModeBanner
+import br.edu.pulseirasos.android.presentation.theme.SosBorder
+import br.edu.pulseirasos.android.presentation.theme.SosBrand
+import br.edu.pulseirasos.android.presentation.theme.SosBrandDark
+import br.edu.pulseirasos.android.presentation.theme.SosBrandSoft
+import br.edu.pulseirasos.android.presentation.theme.SosTextSecondary
+import br.edu.pulseirasos.android.presentation.ui.PulseiraTopHeader
 import br.edu.pulseirasos.android.presentation.viewmodel.ContactsViewModel
 import br.edu.pulseirasos.android.presentation.viewmodel.DashboardViewModel
 import br.edu.pulseirasos.android.presentation.viewmodel.DeviceViewModel
@@ -49,12 +59,12 @@ enum class SosDestination(
     val icon: ImageVector?,
 ) {
     ONBOARDING("onboarding", "Início", null),
-    DASHBOARD("dashboard", "Painel", Icons.Default.Home),
-    DEVICE("device", "Pulseira", Icons.Default.Watch),
-    CONTACTS("contacts", "Contatos", Icons.Default.Contacts),
-    EMERGENCY("emergency", "SOS", Icons.Default.Warning),
-    HISTORY("history", "Histórico", Icons.Default.History),
-    SETTINGS("settings", "Ajustes", Icons.Default.Settings),
+    DASHBOARD("dashboard", "Início", Icons.Rounded.Home),
+    DEVICE("device", "Pulseira", Icons.Rounded.Watch),
+    CONTACTS("contacts", "Contatos", Icons.Rounded.Contacts),
+    EMERGENCY("emergency", "SOS", Icons.Rounded.Warning),
+    HISTORY("history", "Histórico", Icons.Rounded.History),
+    SETTINGS("settings", "Ajustes", Icons.Rounded.Settings),
 }
 
 private val BottomNavDestinations = listOf(
@@ -72,6 +82,11 @@ fun SosRootApp(container: AppContainer) {
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
 
+    val useSimulator by container.bleTransport.useSimulator.collectAsStateWithLifecycle()
+    val sosSnapshot by container.sosStateMachine.snapshot.collectAsStateWithLifecycle()
+    val primaryDevice by container.deviceRepository.observePrimaryDevice()
+        .collectAsStateWithLifecycle(initialValue = null)
+
     val navigateToTopLevel: (SosDestination) -> Unit = { dest ->
         navController.navigate(dest.route) {
             popUpTo(navController.graph.findStartDestination().id) {
@@ -83,24 +98,52 @@ fun SosRootApp(container: AppContainer) {
     }
 
     Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
         topBar = {
-            DemoModeBanner(
-                buildModeLabel = container.runtimeConfig.buildModeLabel,
-                isDemoMode = container.runtimeConfig.isDemoMode,
-            )
+            if (currentRoute != SosDestination.ONBOARDING.route) {
+                PulseiraTopHeader(
+                    isDemoBuild = container.runtimeConfig.isDemoMode,
+                    isSimulatorActive = useSimulator,
+                    isEmergencyActive = sosSnapshot.isEmergencyActive,
+                    isSimulatedSession = sosSnapshot.isSimulatedSession,
+                    onOpenEmergency = { navigateToTopLevel(SosDestination.EMERGENCY) },
+                )
+            }
         },
         bottomBar = {
             if (currentRoute != SosDestination.ONBOARDING.route) {
-                NavigationBar {
-                    BottomNavDestinations.forEach { dest ->
-                        NavigationBarItem(
-                            selected = currentRoute == dest.route,
-                            onClick = { navigateToTopLevel(dest) },
-                            icon = {
-                                dest.icon?.let { Icon(imageVector = it, contentDescription = dest.label) }
-                            },
-                            label = { Text(dest.label, maxLines = 1) },
-                        )
+                Column {
+                    HorizontalDivider(color = SosBorder, thickness = 1.dp)
+                    NavigationBar(
+                        containerColor = MaterialTheme.colorScheme.surface,
+                        tonalElevation = 0.dp,
+                    ) {
+                        BottomNavDestinations.forEach { dest ->
+                            val selected = currentRoute == dest.route
+                            NavigationBarItem(
+                                selected = selected,
+                                onClick = { navigateToTopLevel(dest) },
+                                icon = {
+                                    dest.icon?.let {
+                                        Icon(imageVector = it, contentDescription = dest.label)
+                                    }
+                                },
+                                label = {
+                                    Text(
+                                        text = dest.label,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                },
+                                colors = NavigationBarItemDefaults.colors(
+                                    selectedIconColor = SosBrand,
+                                    selectedTextColor = SosBrandDark,
+                                    indicatorColor = SosBrandSoft,
+                                    unselectedIconColor = SosTextSecondary,
+                                    unselectedTextColor = SosTextSecondary,
+                                ),
+                            )
+                        }
                     }
                 }
             }
@@ -128,6 +171,7 @@ fun SosRootApp(container: AppContainer) {
                     val settingsState by settingsVm.uiState.collectAsStateWithLifecycle()
                     OnboardingScreen(
                         permissions = settingsState.permissions,
+                        isDemoMode = container.runtimeConfig.isDemoMode,
                         missingBleAndNotificationPermissions = container.permissionStatusProvider.missingBleAndNotificationPermissions(),
                         missingLocationPermissions = container.permissionStatusProvider.missingLocationPermissions(),
                         onPermissionsUpdated = { settingsVm.refresh() },
@@ -150,6 +194,7 @@ fun SosRootApp(container: AppContainer) {
                                 permissionStatusProvider = container.permissionStatusProvider,
                                 connectivityStatusProvider = container.connectivityStatusProvider,
                                 runtimeConfig = container.runtimeConfig,
+                                selectableTransport = container.bleTransport,
                             )
                         },
                     )
@@ -157,9 +202,11 @@ fun SosRootApp(container: AppContainer) {
                     DashboardScreen(
                         uiState = state,
                         onRefreshStatus = { vm.refreshPlatformState() },
+                        onActivateGuidedDemo = { vm.activateGuidedDemoDevice() },
                         onOpenDevice = { navigateToTopLevel(SosDestination.DEVICE) },
                         onOpenContacts = { navigateToTopLevel(SosDestination.CONTACTS) },
                         onOpenEmergency = { navigateToTopLevel(SosDestination.EMERGENCY) },
+                        onOpenHistory = { navigateToTopLevel(SosDestination.HISTORY) },
                         onOpenOnboarding = { navController.navigate(SosDestination.ONBOARDING.route) },
                     )
                 }
@@ -182,6 +229,7 @@ fun SosRootApp(container: AppContainer) {
                     DeviceScreen(
                         uiState = state,
                         onSaveDevice = vm::saveManualDevice,
+                        onSetupAndConnectDemo = vm::setupAndConnectSimulatedDevice,
                         onRemoveDevice = vm::removeDevice,
                         onRefreshBondedDevices = vm::refreshBondedDevices,
                         onSelectSimulatorMode = vm::selectSimulatorMode,
@@ -243,6 +291,7 @@ fun SosRootApp(container: AppContainer) {
                         onTriggerSimulatedBleSos = vm::triggerSimulatedBleSos,
                         onSimulatePhoneLocationSample = vm::simulateDemoPhoneLocationSample,
                         onConfirmClose = vm::confirmAndCloseSession,
+                        onOpenPermissions = { navController.navigate(SosDestination.ONBOARDING.route) },
                     )
                 }
 
@@ -269,7 +318,11 @@ fun SosRootApp(container: AppContainer) {
                     val state by vm.uiState.collectAsStateWithLifecycle()
                     SettingsScreen(
                         uiState = state,
+                        primaryDevice = primaryDevice,
+                        isSimulatorSelected = useSimulator,
                         onRefreshDiagnostics = vm::refresh,
+                        onOpenDevice = { navigateToTopLevel(SosDestination.DEVICE) },
+                        onOpenPermissions = { navController.navigate(SosDestination.ONBOARDING.route) },
                     )
                 }
             }
