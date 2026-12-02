@@ -1,5 +1,8 @@
 package br.edu.pulseirasos.android.presentation.screens
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -14,17 +17,21 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Error
+import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.LocationOff
 import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Science
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Smartphone
 import androidx.compose.material.icons.rounded.Warning
@@ -42,7 +49,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import br.edu.pulseirasos.android.core.notification.SosNotificationMode
 import br.edu.pulseirasos.android.presentation.theme.SosAmber
 import br.edu.pulseirasos.android.presentation.theme.SosAmberBorder
@@ -91,16 +101,26 @@ fun EmergencyScreen(
     modifier: Modifier = Modifier,
     missingLocationPermissions: List<String> = emptyList(),
     onVerifyRealLocation: () -> Unit = {},
+    onTriggerRealSos: () -> Unit = {},
+    onTrackingLinkCopied: () -> Unit = {},
+    shareMessageProvider: () -> String? = { uiState.activeTrackingUrl },
     onOpenPermissions: () -> Unit = {},
 ) {
     val context = LocalContext.current
     var showCloseDialog by remember { mutableStateOf(false) }
+    var showStartRealSosDialog by remember { mutableStateOf(false) }
+
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        onRefreshDiagnostics()
+    }
 
     val locationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions(),
     ) {
         onRefreshDiagnostics()
-        onVerifyRealLocation()
+        if (!uiState.snapshot.isEmergencyActive) {
+            onVerifyRealLocation()
+        }
     }
 
     val snap = uiState.snapshot
@@ -113,13 +133,25 @@ fun EmergencyScreen(
     ConfirmActionDialog(
         visible = showCloseDialog,
         title = "Encerrar emergência SOS?",
-        message = "Ao confirmar, a captura e o compartilhamento da localização do celular param imediatamente.",
+        message = "Ao confirmar, a captura de GPS para imediatamente e o link privado de acompanhamento é revogado.",
         confirmLabel = "Encerrar SOS",
         onConfirm = {
             showCloseDialog = false
             onConfirmClose()
         },
         onDismiss = { showCloseDialog = false },
+    )
+
+    ConfirmActionDialog(
+        visible = showStartRealSosDialog,
+        title = "Iniciar emergência SOS agora?",
+        message = "A localização real deste celular passará a ser capturada continuamente e um link privado será gerado para compartilhamento.",
+        confirmLabel = "Iniciar SOS",
+        onConfirm = {
+            showStartRealSosDialog = false
+            onTriggerRealSos()
+        },
+        onDismiss = { showStartRealSosDialog = false },
     )
 
     val heroMeta = when (visualMode) {
@@ -223,12 +255,109 @@ fun EmergencyScreen(
             if (snap.isEmergencyActive) {
                 InfoRow("Início", SosFormatters.formatTimestampPtBr(snap.sessionStartedAt))
                 InfoRow("Situação", SosFormatters.sosStateLabel(snap.state))
+                uiState.pairedBraceletId?.let { braceletId ->
+                    InfoRow("Pulseira vinculada", uiState.pairedBraceletName ?: braceletId)
+                }
                 PrimaryActionButton(
                     text = "Encerrar emergência SOS",
                     icon = Icons.Rounded.Close,
                     containerColor = SosRed,
                     onClick = { showCloseDialog = true },
                 )
+            } else if (!uiState.allowSimulation) {
+                PrimaryActionButton(
+                    text = "Acionar emergência SOS",
+                    icon = Icons.Rounded.Warning,
+                    containerColor = SosBrand,
+                    onClick = { showStartRealSosDialog = true },
+                )
+            }
+        }
+
+        // Link privado vinculado à pulseira/sessão (visível enquanto SOS estiver ativo)
+        val trackingUrl = uiState.activeTrackingUrl
+        if (snap.isEmergencyActive && !trackingUrl.isNullOrBlank()) {
+            SectionCard(
+                title = "Link privado de acompanhamento",
+                subtitle = "Acesso exclusivo a esta sessão da pulseira",
+                icon = Icons.Rounded.Link,
+                badge = {
+                    val badgeLabel = when {
+                        snap.isSimulatedSession -> "Link Demo"
+                        uiState.isRealBackendConfigured && uiState.connectivity.internetAvailable -> "Ativo e restrito"
+                        else -> "Aguardando rede"
+                    }
+                    val badgeTone = when {
+                        snap.isSimulatedSession -> BadgeTone.DEMO
+                        uiState.isRealBackendConfigured && uiState.connectivity.internetAvailable -> BadgeTone.OK
+                        else -> BadgeTone.WARNING
+                    }
+                    StatusBadge(label = badgeLabel, tone = badgeTone)
+                },
+            ) {
+                InfoRow(
+                    "Pulseira / ID",
+                    uiState.pairedBraceletId ?: snap.armedDeviceId ?: "PULSEIRA-SMARTPHONE",
+                )
+                uiState.primaryContactName?.let { contactName ->
+                    InfoRow("Contato principal", contactName)
+                }
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                    color = SosNeutralLight,
+                    border = BorderStroke(1.dp, SosNeutralBorder),
+                ) {
+                    SelectionContainer {
+                        Text(
+                            text = trackingUrl,
+                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                            color = SosTextPrimary,
+                            modifier = Modifier.padding(12.dp),
+                        )
+                    }
+                }
+                Text(
+                    text = "Somente quem receber este link consegue abrir o mapa em tempo real desta sessão. Ao encerrar o SOS, o link é revogado imediatamente.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = SosTextSecondary,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    SecondaryActionButton(
+                        text = "Copiar link",
+                        icon = Icons.Rounded.ContentCopy,
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                            clipboard?.setPrimaryClip(
+                                ClipData.newPlainText("Link privado Pulseira SOS", trackingUrl),
+                            )
+                            onTrackingLinkCopied()
+                        },
+                    )
+                    PrimaryActionButton(
+                        text = "Compartilhar",
+                        icon = Icons.Rounded.Share,
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            val message = shareMessageProvider() ?: trackingUrl
+                            val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_SUBJECT, "Emergência Pulseira SOS — Link de acompanhamento")
+                                putExtra(Intent.EXTRA_TEXT, message)
+                            }
+                            runCatching {
+                                context.startActivity(
+                                    Intent.createChooser(sendIntent, "Compartilhar link de emergência")
+                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                                )
+                            }
+                        },
+                    )
+                }
             }
         }
 
@@ -441,6 +570,29 @@ fun EmergencyScreen(
             }
 
             if (locationIssuePresent && snap.isEmergencyActive) {
+                if (!uiState.permissions.anyLocationPermissionGranted && missingLocationPermissions.isNotEmpty()) {
+                    PrimaryActionButton(
+                        text = "Permitir localização agora",
+                        icon = Icons.Rounded.LocationOn,
+                        onClick = {
+                            locationPermissionLauncher.launch(missingLocationPermissions.toTypedArray())
+                        },
+                    )
+                }
+                if (!uiState.connectivity.locationServicesEnabled) {
+                    SecondaryActionButton(
+                        text = "Ativar GPS do celular",
+                        icon = Icons.Rounded.LocationOn,
+                        onClick = {
+                            runCatching {
+                                context.startActivity(
+                                    Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)
+                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                                )
+                            }
+                        },
+                    )
+                }
                 SecondaryActionButton(
                     text = "Revisar permissões",
                     icon = Icons.Rounded.LocationOn,

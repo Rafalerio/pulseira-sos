@@ -2,17 +2,22 @@ package br.edu.pulseirasos.android.platform.location
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
 import android.os.Build
+import android.os.Bundle
 import android.os.Looper
 import androidx.core.content.ContextCompat
 import androidx.core.location.LocationManagerCompat
 import br.edu.pulseirasos.android.domain.model.CoordinateRetentionPolicy
 import br.edu.pulseirasos.android.domain.model.LocationOrigin
+import br.edu.pulseirasos.android.domain.model.LocationProviderDisabledException
 import br.edu.pulseirasos.android.domain.model.LocationRequestConfig
 import br.edu.pulseirasos.android.domain.model.PhoneLocationAvailability
 import br.edu.pulseirasos.android.domain.model.PhoneLocationProvider
@@ -21,6 +26,7 @@ import com.google.android.gms.common.ConnectionResult
 import com.google.android.gms.common.GoogleApiAvailabilityLight
 import com.google.android.gms.location.CurrentLocationRequest
 import com.google.android.gms.location.FusedLocationProviderClient
+import com.google.android.gms.location.LocationAvailability
 import com.google.android.gms.location.LocationCallback
 import com.google.android.gms.location.LocationRequest
 import com.google.android.gms.location.LocationResult
@@ -151,7 +157,7 @@ class AndroidPhoneLocationProvider(
                 return@callbackFlow
             }
             PhoneLocationAvailability.PROVIDER_DISABLED -> {
-                close(IllegalStateException("Ative a localização do celular"))
+                close(LocationProviderDisabledException("Ative a localização do celular"))
                 return@callbackFlow
             }
             PhoneLocationAvailability.UNAVAILABLE -> {
@@ -164,6 +170,20 @@ class AndroidPhoneLocationProvider(
         val currentCts = CancellationTokenSource()
         var fallbackListener: LocationListener? = null
         val lm = locationManager
+
+        fun checkRuntimeAvailabilityOrClose() {
+            when (currentAvailability()) {
+                PhoneLocationAvailability.PERMISSION_DENIED ->
+                    close(SecurityException("Permissão de localização revogada durante SOS"))
+                PhoneLocationAvailability.PROVIDER_DISABLED ->
+                    close(LocationProviderDisabledException("GPS/localização do smartphone desativado durante SOS"))
+                else -> Unit
+            }
+        }
+
+        val modeReceiver = registerLocationStateReceiver {
+            checkRuntimeAvailabilityOrClose()
+        }
 
         val request = LocationRequest.Builder(preferredPriority(), config.intervalMs)
             .setMinUpdateIntervalMillis(config.minUpdateIntervalMs)
@@ -180,6 +200,15 @@ class AndroidPhoneLocationProvider(
                     }
                 }
             }
+
+            override fun onLocationAvailability(availability: LocationAvailability) {
+                if (!availability.isLocationAvailable) {
+                    // Se o GPS continuar habilitado e com permissão, trata-se apenas de perda
+                    // temporária de sinal (túnel/ambiente interno): mantém a subscrição ativa.
+                    // Se o usuário desligou o GPS ou revogou a permissão, encerra o fluxo com erro tipado.
+                    checkRuntimeAvailabilityOrClose()
+                }
+            }
         }
 
         fun activatePlatformFallback(reasonError: Throwable) {
@@ -187,13 +216,11 @@ class AndroidPhoneLocationProvider(
                 close(reasonError)
                 return
             }
-            val listener = LocationListener { location ->
-                val receivedAt = clock()
-                val sample = location.toDomainSample(receivedAt)
-                if (!sample.isStale(maxAgeMs = config.maxInitialAgeMs, referenceTime = receivedAt)) {
-                    trySend(sample)
-                }
-            }
+            val listener = createPlatformLocationListener(
+                maxInitialAgeMs = config.maxInitialAgeMs,
+                onSample = { trySend(it) },
+                onCheckAvailability = ::checkRuntimeAvailabilityOrClose,
+            )
             val registered = registerPlatformListener(lm, config.intervalMs, listener)
             if (registered) {
                 fallbackListener = listener
@@ -224,11 +251,13 @@ class AndroidPhoneLocationProvider(
                     activatePlatformFallback(err)
                 }
         } catch (se: SecurityException) {
+            unregisterLocationStateReceiver(modeReceiver)
             close(se)
             return@callbackFlow
         }
 
         awaitClose {
+            unregisterLocationStateReceiver(modeReceiver)
             currentCts.cancel()
             runCatching { fusedClient.removeLocationUpdates(callback) }
             fallbackListener?.let { listener ->
@@ -240,26 +269,55 @@ class AndroidPhoneLocationProvider(
     @SuppressLint("MissingPermission")
     private fun observeWithPlatformLocationManager(config: LocationRequestConfig): Flow<PhoneLocationSample> = callbackFlow {
         val lm = locationManager
-        if (lm == null || currentAvailability() != PhoneLocationAvailability.AVAILABLE) {
-            close(IllegalStateException("Serviço de localização indisponível ou sem permissão"))
+        when (currentAvailability()) {
+            PhoneLocationAvailability.PERMISSION_DENIED -> {
+                close(SecurityException("Permissão de localização ausente"))
+                return@callbackFlow
+            }
+            PhoneLocationAvailability.PROVIDER_DISABLED -> {
+                close(LocationProviderDisabledException("Ative a localização do celular"))
+                return@callbackFlow
+            }
+            PhoneLocationAvailability.UNAVAILABLE -> {
+                close(IllegalStateException("Serviço de localização indisponível"))
+                return@callbackFlow
+            }
+            PhoneLocationAvailability.AVAILABLE -> Unit
+        }
+        if (lm == null) {
+            close(IllegalStateException("Serviço de localização indisponível"))
             return@callbackFlow
         }
 
-        val listener = LocationListener { location ->
-            val receivedAt = clock()
-            val sample = location.toDomainSample(receivedAt)
-            if (!sample.isStale(maxAgeMs = config.maxInitialAgeMs, referenceTime = receivedAt)) {
-                trySend(sample)
+        fun checkRuntimeAvailabilityOrClose() {
+            when (currentAvailability()) {
+                PhoneLocationAvailability.PERMISSION_DENIED ->
+                    close(SecurityException("Permissão de localização revogada durante SOS"))
+                PhoneLocationAvailability.PROVIDER_DISABLED ->
+                    close(LocationProviderDisabledException("GPS/localização do smartphone desativado durante SOS"))
+                else -> Unit
             }
         }
 
+        val modeReceiver = registerLocationStateReceiver {
+            checkRuntimeAvailabilityOrClose()
+        }
+
+        val listener = createPlatformLocationListener(
+            maxInitialAgeMs = config.maxInitialAgeMs,
+            onSample = { trySend(it) },
+            onCheckAvailability = ::checkRuntimeAvailabilityOrClose,
+        )
+
         val registered = registerPlatformListener(lm, config.intervalMs, listener)
         if (!registered) {
-            close(IllegalStateException("Nenhum provedor de localização ativado no aparelho"))
+            unregisterLocationStateReceiver(modeReceiver)
+            close(LocationProviderDisabledException("Nenhum provedor de localização ativado no aparelho"))
             return@callbackFlow
         }
 
         awaitClose {
+            unregisterLocationStateReceiver(modeReceiver)
             runCatching { lm.removeUpdates(listener) }
         }
     }
@@ -401,6 +459,55 @@ class AndroidPhoneLocationProvider(
             isMock = mocked,
             origin = LocationOrigin.PHONE,
         )
+    }
+
+    private fun createPlatformLocationListener(
+        maxInitialAgeMs: Long,
+        onSample: (PhoneLocationSample) -> Unit,
+        onCheckAvailability: () -> Unit,
+    ): LocationListener = object : LocationListener {
+        override fun onLocationChanged(location: Location) {
+            val receivedAt = clock()
+            val sample = location.toDomainSample(receivedAt)
+            if (!sample.isStale(maxAgeMs = maxInitialAgeMs, referenceTime = receivedAt)) {
+                onSample(sample)
+            }
+        }
+
+        override fun onProviderDisabled(provider: String) {
+            onCheckAvailability()
+        }
+
+        override fun onProviderEnabled(provider: String) = Unit
+
+        @Deprecated("Mantido por compatibilidade com versões anteriores do LocationListener")
+        override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) = Unit
+    }
+
+    private fun registerLocationStateReceiver(onChanged: () -> Unit): BroadcastReceiver? {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                onChanged()
+            }
+        }
+        val filter = IntentFilter().apply {
+            addAction(LocationManager.MODE_CHANGED_ACTION)
+            addAction(LocationManager.PROVIDERS_CHANGED_ACTION)
+        }
+        return runCatching {
+            ContextCompat.registerReceiver(
+                appContext,
+                receiver,
+                filter,
+                ContextCompat.RECEIVER_NOT_EXPORTED,
+            )
+            receiver
+        }.getOrNull()
+    }
+
+    private fun unregisterLocationStateReceiver(receiver: BroadcastReceiver?) {
+        if (receiver == null) return
+        runCatching { appContext.unregisterReceiver(receiver) }
     }
 
     private fun isPlayServicesAvailable(): Boolean = runCatching {

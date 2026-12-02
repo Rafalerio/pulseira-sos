@@ -37,6 +37,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import br.edu.pulseirasos.android.domain.model.ConnectionState
 import br.edu.pulseirasos.android.domain.model.ReadinessStatus
 import br.edu.pulseirasos.android.platform.EmergencyChannelState
@@ -82,6 +84,10 @@ fun DashboardScreen(
     val isSimActive = isDemoBuild && (uiState.bleStatus.isSimulatedDemo || uiState.isSimulatorSelected)
     val isReady = uiState.readiness == ReadinessStatus.READY
     val hasPendingPermissions = !uiState.permissions.allEssentialPermissionsGranted
+
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        onRefreshStatus()
+    }
 
     val heroConfig = when {
         isEmergencyActive -> HeroStyle(
@@ -287,12 +293,13 @@ fun DashboardScreen(
                 label = "Localização",
                 status = when {
                     !uiState.permissions.anyLocationPermissionGranted -> "Permita o acesso à localização"
+                    !uiState.permissions.canRunForegroundLocationCapture -> "Serviço de localização restrito"
                     !uiState.connectivity.locationServicesEnabled -> "Ative a localização do celular"
                     uiState.sosSnapshot.isEmergencyActive -> "Em uso no SOS ativo"
                     !uiState.permissions.fineLocationGranted -> "Aproximada (recomendado ativar precisa)"
                     else -> "Precisa (ativa apenas em SOS)"
                 },
-                ok = uiState.permissions.anyLocationPermissionGranted && uiState.connectivity.locationServicesEnabled,
+                ok = uiState.permissions.canRunForegroundLocationCapture && uiState.connectivity.locationServicesEnabled,
             )
             ReadinessCheckRow(
                 icon = Icons.Rounded.Notifications,

@@ -230,6 +230,13 @@ describe('Cloud Firestore Security Rules — Pulseira SOS (Etapa 05.1 — Contra
       await assertFails(getDoc(doc(unauthDb, 'emergencySessions', 'em-a1')));
       await assertFails(getDoc(doc(unauthDb, 'trackingTokens', 'a'.repeat(64))));
 
+      // Bloqueia listagem pública de qualquer coleção raiz
+      await assertFails(getDocs(collection(unauthDb, 'users')));
+      await assertFails(getDocs(collection(unauthDb, 'devices')));
+      await assertFails(getDocs(collection(unauthDb, 'sosEvents')));
+      await assertFails(getDocs(collection(unauthDb, 'emergencySessions')));
+      await assertFails(getDocs(collection(unauthDb, 'trackingTokens')));
+
       await assertFails(setDoc(doc(unauthDb, 'users', 'anon-1'), makeUserDoc('anon-1', 'anon@example.test')));
       await assertFails(setDoc(doc(unauthDb, 'devices', 'WRIST-ANON'), makeDeviceDoc('anon-1', 'WRIST-ANON')));
       await assertFails(getDoc(doc(unauthDb, 'unknownCollection', 'doc1')));

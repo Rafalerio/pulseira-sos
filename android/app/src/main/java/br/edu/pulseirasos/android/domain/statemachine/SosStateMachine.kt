@@ -18,6 +18,7 @@ data class SosStateSnapshot(
     val armedDeviceId: String? = null,
     val activeEventId: String? = null,
     val activeEmergencyId: String? = null,
+    val activeTrackingUrl: String? = null,
     val alertDeliveryState: AlertDeliveryState = AlertDeliveryState.NOT_REQUESTED,
     val confirmationLevel: ConfirmationLevel? = null,
     val phoneLocationState: PhoneLocationState = PhoneLocationState.INACTIVE_OUTSIDE_SOS,
@@ -86,6 +87,7 @@ sealed interface SosAction {
         val lastLocationSequence: Long?,
         val reasonNote: String?,
         val isSimulatedSession: Boolean,
+        val trackingUrl: String? = null,
     ) : SosAction
 
     data class ArmMonitoring(val deviceId: String) : SosAction
@@ -96,6 +98,7 @@ sealed interface SosAction {
     data class ConfirmSessionCreated(
         val emergencyId: String,
         val hasPhoneLocation: Boolean = false,
+        val trackingUrl: String? = null,
     ) : SosAction
 
     data class UpdateAlertState(val alertState: AlertDeliveryState) : SosAction
@@ -114,6 +117,7 @@ sealed interface SosAction {
     data class MarkRetryPending(
         val reason: String,
         val emergencyId: String? = null,
+        val trackingUrl: String? = null,
     ) : SosAction
 
     data class MarkFailed(val reason: String) : SosAction
@@ -249,6 +253,7 @@ class SosStateMachine(
                 armedDeviceId = current.armedDeviceId ?: event.deviceId,
                 activeEventId = event.eventId,
                 activeEmergencyId = null,
+                activeTrackingUrl = null,
                 alertDeliveryState = AlertDeliveryState.NOT_REQUESTED,
                 confirmationLevel = ConfirmationLevel.BLE_RECEIVED,
                 phoneLocationState = PhoneLocationState.WAITING_PROVIDER,
@@ -318,6 +323,7 @@ class SosStateMachine(
             current.copy(
                 state = nextState,
                 activeEmergencyId = action.emergencyId,
+                activeTrackingUrl = action.trackingUrl ?: current.activeTrackingUrl,
                 alertDeliveryState = AlertDeliveryState.ALERT_PENDING,
                 confirmationLevel = ConfirmationLevel.BACKEND_REGISTERED,
                 phoneLocationState = locState,
@@ -459,6 +465,7 @@ class SosStateMachine(
             current.copy(
                 state = SosState.RETRY_PENDING,
                 activeEmergencyId = action.emergencyId ?: current.activeEmergencyId,
+                activeTrackingUrl = action.trackingUrl ?: current.activeTrackingUrl,
                 lastTransitionAt = now,
                 lastErrorReason = action.reason,
             ),
@@ -476,6 +483,7 @@ class SosStateMachine(
         return SosTransitionResult.Applied(
             current.copy(
                 state = SosState.FAILED,
+                activeTrackingUrl = null,
                 phoneLocationState = PhoneLocationState.INACTIVE_OUTSIDE_SOS,
                 lastTransitionAt = now,
                 lastErrorReason = action.reason,
@@ -493,6 +501,7 @@ class SosStateMachine(
         return SosTransitionResult.Applied(
             current.copy(
                 state = SosState.CLOSING,
+                activeTrackingUrl = null,
                 phoneLocationState = PhoneLocationState.INACTIVE_OUTSIDE_SOS,
                 lastTransitionAt = now,
             ),
@@ -506,6 +515,7 @@ class SosStateMachine(
         return SosTransitionResult.Applied(
             current.copy(
                 state = SosState.CLOSED,
+                activeTrackingUrl = null,
                 phoneLocationState = PhoneLocationState.INACTIVE_OUTSIDE_SOS,
                 lastTransitionAt = now,
             ),
@@ -519,6 +529,7 @@ class SosStateMachine(
         return SosTransitionResult.Applied(
             current.copy(
                 state = SosState.EXPIRED,
+                activeTrackingUrl = null,
                 phoneLocationState = PhoneLocationState.INACTIVE_OUTSIDE_SOS,
                 lastTransitionAt = now,
             ),
@@ -577,6 +588,7 @@ class SosStateMachine(
                 armedDeviceId = action.deviceId ?: current.armedDeviceId,
                 activeEventId = action.eventId,
                 activeEmergencyId = action.emergencyId,
+                activeTrackingUrl = action.trackingUrl,
                 alertDeliveryState = action.alertState,
                 confirmationLevel = action.confirmationLevel,
                 phoneLocationState = action.phoneLocationState,

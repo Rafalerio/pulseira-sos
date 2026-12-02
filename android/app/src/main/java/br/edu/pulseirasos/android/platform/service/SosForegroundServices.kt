@@ -87,6 +87,17 @@ class AndroidSosServiceController(
             )
         }
 
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+            ContextCompat.checkSelfPermission(
+                appContext,
+                Manifest.permission.FOREGROUND_SERVICE_LOCATION,
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            return ServiceStartOutcome.RestrictedByPlatform(
+                "Permissão FOREGROUND_SERVICE_LOCATION ausente no sistema para iniciar captura SOS.",
+            )
+        }
+
         val lm = appContext.getSystemService(LocationManager::class.java)
         if (lm == null || !LocationManagerCompat.isLocationEnabled(lm)) {
             return ServiceStartOutcome.RestrictedByPlatform(
@@ -275,15 +286,24 @@ class SosLocationForegroundService : Service() {
                         Manifest.permission.ACCESS_COARSE_LOCATION
                     ) == PackageManager.PERMISSION_GRANTED
 
+        val hasFgsLocationPerm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.FOREGROUND_SERVICE_LOCATION,
+            ) == PackageManager.PERMISSION_GRANTED
+        } else {
+            true
+        }
+
         val lm = getSystemService(LocationManager::class.java)
         val locationEnabled = lm != null && LocationManagerCompat.isLocationEnabled(lm)
 
-        if (!hasLocationPerm || !locationEnabled) {
+        if (!hasLocationPerm || !hasFgsLocationPerm || !locationEnabled) {
             container?.sosLocationCoordinator?.onLocationServiceStartFailed(
-                if (!hasLocationPerm) {
-                    "Permissão de localização ausente ao iniciar serviço SOS (location)."
-                } else {
-                    "Provedor de localização desativado ao iniciar serviço SOS (location)."
+                when {
+                    !hasLocationPerm -> "Permissão de localização ausente ao iniciar serviço SOS (location)."
+                    !hasFgsLocationPerm -> "Permissão FOREGROUND_SERVICE_LOCATION ausente ao iniciar serviço SOS."
+                    else -> "Provedor de localização desativado ao iniciar serviço SOS (location)."
                 },
             )
             stopSelfSafely()

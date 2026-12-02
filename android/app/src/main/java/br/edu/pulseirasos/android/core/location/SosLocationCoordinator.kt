@@ -5,6 +5,7 @@ import br.edu.pulseirasos.android.core.notification.SosNotificationController
 import br.edu.pulseirasos.android.core.notification.SosNotificationMode
 import br.edu.pulseirasos.android.domain.model.LocationCaptureState
 import br.edu.pulseirasos.android.domain.model.LocationOrigin
+import br.edu.pulseirasos.android.domain.model.LocationProviderDisabledException
 import br.edu.pulseirasos.android.domain.model.LocationRequestConfig
 import br.edu.pulseirasos.android.domain.model.LocationSyncStatus
 import br.edu.pulseirasos.android.domain.model.LocationValidationResult
@@ -121,6 +122,22 @@ class SosLocationCoordinator(
                 val recoveryResult = recoveryManager.recoverAndReconcile()
                 val restoredSnap = stateMachine.snapshot.value
                 if (recoveryResult.restoredEmergencyId != null && restoredSnap.activeEventId != null) {
+                    val restoredSession = runCatching {
+                        historyRepository.getSessionById(recoveryResult.restoredEmergencyId)
+                    }.getOrNull()
+                    val primaryDevice = runCatching {
+                        deviceRepository.observePrimaryDevice().first()
+                    }.getOrNull()
+                    if (restoredSession != null) {
+                        backendContract.restoreActiveSessionContext(
+                            session = restoredSession,
+                            deviceId = restoredSnap.armedDeviceId
+                                ?: primaryDevice?.deviceId
+                                ?: "PULSEIRA-ASSOCIADA",
+                            deviceName = primaryDevice?.displayName,
+                            batteryPercentage = primaryDevice?.lastKnownBattery,
+                        )
+                    }
                     val isDegradedOrBg = restoredSnap.state == SosState.DEGRADED ||
                             (!restoredSnap.isSimulatedSession && !foregroundStateProvider.isAppInForeground())
                     if (isDegradedOrBg) {
@@ -369,6 +386,7 @@ class SosLocationCoordinator(
 
         val now = clock()
         if (emergencyId != null) {
+            backendContract.notifySessionExpired(emergencyId)
             historyRepository.finalizeSessionAndApplyRetention(
                 emergencyId = emergencyId,
                 closedOrExpiredAt = now,
@@ -556,17 +574,29 @@ class SosLocationCoordinator(
 
                 selectedProvider.observeLocation(requestConfig)
                     .catch { err ->
-                        val isPerm = err is SecurityException
+                        val currentAvail = selectedProvider.currentAvailability()
+                        val isPerm = err is SecurityException ||
+                            currentAvail == PhoneLocationAvailability.PERMISSION_DENIED
+                        val isDisabled = err is LocationProviderDisabledException ||
+                            currentAvail == PhoneLocationAvailability.PROVIDER_DISABLED
                         handleProviderUnavailable(
-                            locationState = if (isPerm) PhoneLocationState.PERMISSION_DENIED else PhoneLocationState.PROVIDER_DISABLED,
-                            captureState = if (isPerm) LocationCaptureState.DEGRADED_NO_PERMISSION else LocationCaptureState.DEGRADED_PROVIDER_DISABLED,
-                            reason = if (isPerm) {
-                                "Permissão de localização revogada durante SOS; captura interrompida e sessão preservada."
-                            } else {
-                                "Provedor de localização interrompido durante SOS; sessão preservada."
+                            locationState = when {
+                                isPerm -> PhoneLocationState.PERMISSION_DENIED
+                                isDisabled -> PhoneLocationState.PROVIDER_DISABLED
+                                else -> PhoneLocationState.UNAVAILABLE
+                            },
+                            captureState = when {
+                                isPerm -> LocationCaptureState.DEGRADED_NO_PERMISSION
+                                isDisabled -> LocationCaptureState.DEGRADED_PROVIDER_DISABLED
+                                else -> LocationCaptureState.DEGRADED_UNAVAILABLE
+                            },
+                            reason = when {
+                                isPerm -> "Permissão de localização revogada durante SOS; captura interrompida e sessão preservada."
+                                isDisabled -> "GPS/localização do smartphone desligado durante SOS; sessão preservada."
+                                else -> "Provedor de localização interrompido durante SOS; sessão preservada."
                             },
                             isDemo = isDemo,
-                            availability = selectedProvider.currentAvailability(),
+                            availability = currentAvail,
                         )
                     }
                     .collect { rawSample ->
@@ -614,6 +644,9 @@ class SosLocationCoordinator(
                     reason = "Amostra de localização descartada por idade excessiva (stale)",
                 ),
             )
+            if (!allowDemoMock) {
+                backendContract.syncSessionLocationState(emergencyId, PhoneLocationState.STALE)
+            }
             _captureSnapshot.value = _captureSnapshot.value.copy(
                 statusNote = "Posição antiga descartada (não exibida como atual).",
             )
@@ -767,6 +800,11 @@ class SosLocationCoordinator(
         )
         if (snap.activeEmergencyId != null) {
             persistDegradedSessionState(snap.activeEmergencyId, locationState)
+            if (!isDemo) {
+                scope.launch {
+                    backendContract.syncSessionLocationState(snap.activeEmergencyId, locationState)
+                }
+            }
         }
     }
 
