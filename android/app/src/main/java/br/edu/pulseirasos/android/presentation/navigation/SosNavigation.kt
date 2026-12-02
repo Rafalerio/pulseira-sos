@@ -97,15 +97,18 @@ fun SosRootApp(container: AppContainer) {
         }
     }
 
+    val isDemoBuild = container.runtimeConfig.isDemoMode
+    val simulatorActiveForUi = isDemoBuild && useSimulator
+
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
             if (currentRoute != SosDestination.ONBOARDING.route) {
                 PulseiraTopHeader(
-                    isDemoBuild = container.runtimeConfig.isDemoMode,
-                    isSimulatorActive = useSimulator,
+                    isDemoBuild = isDemoBuild,
+                    isSimulatorActive = simulatorActiveForUi,
                     isEmergencyActive = sosSnapshot.isEmergencyActive,
-                    isSimulatedSession = sosSnapshot.isSimulatedSession,
+                    isSimulatedSession = isDemoBuild && sosSnapshot.isSimulatedSession,
                     onOpenEmergency = { navigateToTopLevel(SosDestination.EMERGENCY) },
                 )
             }
@@ -171,7 +174,7 @@ fun SosRootApp(container: AppContainer) {
                     val settingsState by settingsVm.uiState.collectAsStateWithLifecycle()
                     OnboardingScreen(
                         permissions = settingsState.permissions,
-                        isDemoMode = container.runtimeConfig.isDemoMode,
+                        isDemoMode = isDemoBuild,
                         missingBleAndNotificationPermissions = container.permissionStatusProvider.missingBleAndNotificationPermissions(),
                         missingLocationPermissions = container.permissionStatusProvider.missingLocationPermissions(),
                         onPermissionsUpdated = { settingsVm.refresh() },
@@ -228,7 +231,8 @@ fun SosRootApp(container: AppContainer) {
                     val state by vm.uiState.collectAsStateWithLifecycle()
                     DeviceScreen(
                         uiState = state,
-                        onSaveDevice = vm::saveManualDevice,
+                        missingBluetoothPermissions = container.permissionStatusProvider.missingBleAndNotificationPermissions(),
+                        onChooseBondedDevice = vm::chooseBondedDevice,
                         onSetupAndConnectDemo = vm::setupAndConnectSimulatedDevice,
                         onRemoveDevice = vm::removeDevice,
                         onRefreshBondedDevices = vm::refreshBondedDevices,
@@ -281,12 +285,15 @@ fun SosRootApp(container: AppContainer) {
                                 permissionStatusProvider = container.permissionStatusProvider,
                                 connectivityStatusProvider = container.connectivityStatusProvider,
                                 runtimeConfig = container.runtimeConfig,
+                                realLocationProvider = container.phoneLocationProvider,
                             )
                         },
                     )
                     val state by vm.uiState.collectAsStateWithLifecycle()
                     EmergencyScreen(
                         uiState = state,
+                        missingLocationPermissions = container.permissionStatusProvider.missingLocationPermissions(),
+                        onVerifyRealLocation = vm::verifyRealPhoneLocation,
                         onRefreshDiagnostics = vm::refreshDiagnostics,
                         onTriggerSimulatedBleSos = vm::triggerSimulatedBleSos,
                         onSimulatePhoneLocationSample = vm::simulateDemoPhoneLocationSample,
@@ -302,7 +309,10 @@ fun SosRootApp(container: AppContainer) {
                         },
                     )
                     val state by vm.uiState.collectAsStateWithLifecycle()
-                    HistoryScreen(uiState = state)
+                    HistoryScreen(
+                        uiState = state,
+                        isDemoBuild = isDemoBuild,
+                    )
                 }
 
                 composable(SosDestination.SETTINGS.route) {
@@ -319,10 +329,11 @@ fun SosRootApp(container: AppContainer) {
                     SettingsScreen(
                         uiState = state,
                         primaryDevice = primaryDevice,
-                        isSimulatorSelected = useSimulator,
+                        isSimulatorSelected = simulatorActiveForUi,
                         onRefreshDiagnostics = vm::refresh,
                         onOpenDevice = { navigateToTopLevel(SosDestination.DEVICE) },
                         onOpenPermissions = { navController.navigate(SosDestination.ONBOARDING.route) },
+                        onOpenLocationVerification = { navigateToTopLevel(SosDestination.EMERGENCY) },
                     )
                 }
             }

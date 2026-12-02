@@ -11,6 +11,8 @@ import br.edu.pulseirasos.android.domain.model.ReadinessStatus
 import br.edu.pulseirasos.android.domain.model.SosEventProcessingState
 import br.edu.pulseirasos.android.domain.model.SosState
 import br.edu.pulseirasos.android.domain.statemachine.SosStateSnapshot
+import br.edu.pulseirasos.android.platform.EmergencyChannelState
+import br.edu.pulseirasos.android.platform.PermissionSnapshot
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -89,57 +91,73 @@ object SosFormatters {
     ): String {
         if (isEmergencyActive) {
             return if (isSimulation) {
-                "Emergência simulada em andamento"
+                "Emergência simulada ativa"
             } else {
-                "Emergência SOS em andamento"
+                "Emergência SOS ativa"
             }
         }
         if (isSimulation) {
             return when (status) {
-                ReadinessStatus.READY -> "Pronto para demonstração"
+                ReadinessStatus.READY -> "Demonstração pronta"
                 ReadinessStatus.DEVICE_DISCONNECTED -> "Pulseira simulada desconectada"
-                else -> "Modo demonstração ativo"
+                else -> "Modo Demonstração"
             }
         }
         return when (status) {
-            ReadinessStatus.READY -> "Proteção pronta para uso"
+            ReadinessStatus.READY -> "Tudo pronto"
             ReadinessStatus.NOT_READY -> "Configuração pendente"
             ReadinessStatus.BLUETOOTH_DISABLED -> "Bluetooth desligado"
             ReadinessStatus.DEVICE_DISCONNECTED -> "Pulseira desconectada"
             ReadinessStatus.LOCATION_UNAVAILABLE -> "Localização indisponível"
             ReadinessStatus.LOCATION_STALE -> "Localização desatualizada"
-            ReadinessStatus.NETWORK_UNAVAILABLE -> "Sem conexão com a internet"
+            ReadinessStatus.NETWORK_UNAVAILABLE -> "Sem internet"
             ReadinessStatus.MONITORING_INTERRUPTED -> "Monitoramento interrompido"
         }
     }
 
     fun connectionStateLabel(state: ConnectionState, isSimulation: Boolean): String {
         if (isSimulation && state == ConnectionState.CONNECTED) {
-            return "Conectada (Modo Demo)"
+            return "Conectada (Demo)"
         }
         return when (state) {
-            ConnectionState.DISCONNECTED -> "Desconectada"
+            ConnectionState.DISCONNECTED -> "Pulseira desconectada"
             ConnectionState.CONNECTING -> "Conectando..."
             ConnectionState.CONNECTED -> "Conectada"
             ConnectionState.BONDED -> "Pareada no celular"
         }
     }
 
+    fun notificationWarningUserFriendly(perms: PermissionSnapshot): String? = when {
+        perms.postNotificationsRequired && !perms.postNotificationsGranted ->
+            "Permita as notificações do aplicativo para ver avisos urgentes."
+
+        !perms.appNotificationsEnabled ->
+            "As notificações deste aplicativo estão bloqueadas nos ajustes do celular."
+
+        perms.emergencyChannelState == EmergencyChannelState.DISABLED_BY_USER ->
+            "O alerta sonoro de emergência foi desativado nos ajustes do celular."
+
+        perms.emergencyChannelState == EmergencyChannelState.ENABLED_DOWNGRADED ->
+            "Os avisos de emergência estão com prioridade reduzida nos ajustes do celular."
+
+        else -> null
+    }
+
     fun sosStateLabel(state: SosState): String = when (state) {
-        SosState.IDLE -> "Aguardando ativação"
+        SosState.IDLE -> "Monitoramento desligado"
         SosState.MONITORING -> "Monitoramento normal"
-        SosState.TRIGGER_RECEIVED -> "Acionamento recebido da pulseira"
-        SosState.LOCAL_EVENT_SAVED -> "Registro salvo no celular"
+        SosState.TRIGGER_RECEIVED -> "Pedido de ajuda recebido"
+        SosState.LOCAL_EVENT_SAVED -> "Pedido salvo no celular"
         SosState.SESSION_CREATING -> "Preparando atendimento"
         SosState.SESSION_CREATED -> "Atendimento iniciado"
         SosState.WAITING_LOCATION -> "Obtendo posição do celular"
-        SosState.ALERT_PENDING -> "Aguardando processamento de envio"
-        SosState.ALERT_ACCEPTED -> "Solicitação aceita pelo servidor"
+        SosState.ALERT_PENDING -> "Aguardando envio"
+        SosState.ALERT_ACCEPTED -> "Aceito para envio"
         SosState.ALERT_SENT -> "Notificação enviada ao contato"
         SosState.ALERT_DELIVERED -> "Notificação entregue ao contato"
         SosState.TRACKING -> "Acompanhamento ativo"
-        SosState.DEGRADED -> "Ativo sem localização disponível"
-        SosState.RETRY_PENDING -> "Falha temporária de comunicação"
+        SosState.DEGRADED -> "Ativo sem localização"
+        SosState.RETRY_PENDING -> "Aguardando conexão"
         SosState.CLOSING -> "Encerrando atendimento"
         SosState.CLOSED -> "Sessão encerrada"
         SosState.EXPIRED -> "Sessão expirada"
@@ -157,7 +175,7 @@ object SosFormatters {
         isRealBackendConfigured: Boolean = false,
     ): String {
         if (isSimulatedSession) {
-            return "Simulação local (DEMO): nenhuma mensagem real foi enviada aos contatos"
+            return "Simulação local: nenhuma mensagem real foi enviada aos contatos"
         }
         if (!isRealBackendConfigured) {
             return "Salvo somente no celular — envio externo aos contatos aguardando integração do servidor"
@@ -173,6 +191,7 @@ object SosFormatters {
                     "Envio não solicitado"
                 }
             }
+
             AlertDeliveryState.ALERT_PENDING -> "Registrado para envio ao contato pelo servidor"
             AlertDeliveryState.ALERT_ACCEPTED -> "Aceito pelo serviço de mensagens"
             AlertDeliveryState.ALERT_SENT -> "Mensagem encaminhada ao contato"
@@ -190,27 +209,27 @@ object SosFormatters {
             PhoneLocationState.VALID -> "Localização do celular disponível"
             PhoneLocationState.STALE -> "Última posição antiga"
             PhoneLocationState.UNAVAILABLE -> "Indisponível no momento"
-            PhoneLocationState.PERMISSION_DENIED -> "Permissão de localização pendente"
-            PhoneLocationState.PROVIDER_DISABLED -> "GPS do celular desligado"
+            PhoneLocationState.PERMISSION_DENIED -> "Permita o acesso à localização"
+            PhoneLocationState.PROVIDER_DISABLED -> "Ative a localização do celular"
         }
     }
 
     fun locationCaptureStateLabel(state: LocationCaptureState): String = when (state) {
         LocationCaptureState.INACTIVE -> "Inativa fora de emergência"
-        LocationCaptureState.STARTING -> "Iniciando captura no celular..."
+        LocationCaptureState.STARTING -> "Iniciando captura..."
         LocationCaptureState.CAPTURING -> "Capturando posição do celular"
-        LocationCaptureState.DEGRADED_NO_PERMISSION -> "Sem permissão de localização"
-        LocationCaptureState.DEGRADED_PROVIDER_DISABLED -> "GPS do celular desativado"
+        LocationCaptureState.DEGRADED_NO_PERMISSION -> "Permita o acesso à localização"
+        LocationCaptureState.DEGRADED_PROVIDER_DISABLED -> "Ative a localização do celular"
         LocationCaptureState.DEGRADED_UNAVAILABLE -> "Posição indisponível no momento"
         LocationCaptureState.DEGRADED_SERVICE_RESTRICTED -> "Captura limitada em segundo plano"
         LocationCaptureState.STOPPED -> "Captura encerrada"
     }
 
     fun eventProcessingLabel(state: SosEventProcessingState): String = when (state) {
-        SosEventProcessingState.TRIGGER_RECEIVED -> "Acionamento recebido"
-        SosEventProcessingState.LOCAL_EVENT_SAVED -> "Salvo neste celular"
+        SosEventProcessingState.TRIGGER_RECEIVED -> "Pedido recebido"
+        SosEventProcessingState.LOCAL_EVENT_SAVED -> "Salvo no celular"
         SosEventProcessingState.SESSION_CREATING -> "Iniciando sessão"
-        SosEventProcessingState.SESSION_CREATED -> "Sessão registrada"
+        SosEventProcessingState.SESSION_CREATED -> "Atendimento registrado"
         SosEventProcessingState.FAILED -> "Requer atenção"
     }
 
@@ -219,7 +238,7 @@ object SosFormatters {
         PendingOperationType.PUBLISH_PHONE_LOCATION -> "Enviar posição do celular"
         PendingOperationType.SEND_BLE_ACK -> "Confirmar recebimento à pulseira"
         PendingOperationType.CLOSE_SESSION -> "Registrar encerramento da sessão"
-        PendingOperationType.PURGE_EXPIRED_COORDINATES -> "Limpar coordenadas expiradas"
+        PendingOperationType.PURGE_EXPIRED_COORDINATES -> "Limpar dados expirados"
     }
 
     fun pendingStatusLabel(status: PendingOperationStatus): String = when (status) {

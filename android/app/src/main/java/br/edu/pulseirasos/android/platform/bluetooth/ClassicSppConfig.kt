@@ -85,5 +85,18 @@ data class ClassicSppConfig(
 
         fun isValidBluetoothAddress(raw: String?): Boolean =
             normalizeBluetoothAddressOrNull(raw) != null
+
+        /**
+         * Deriva de forma determinística e estável entre reinicializações o `deviceId` lógico usado no Room
+         * a partir do endereço Bluetooth selecionado pelo usuário (sem digitação manual).
+         *
+         * Dependência de protocolo: o `BlePacketValidator` exige que o campo `device_id` enviado pelo
+         * firmware da pulseira coincida com o `deviceId` associado no aplicativo. Quando o firmware real
+         * do Arduino UNO R3 + HC-06 for validado em bancada, ambos devem usar o mesmo identificador.
+         */
+        fun deriveLogicalDeviceId(bluetoothAddress: String): String? {
+            val normalized = normalizeBluetoothAddressOrNull(bluetoothAddress) ?: return null
+            return "PULSEIRA-${normalized.replace(":", "")}"
+        }
     }
 }

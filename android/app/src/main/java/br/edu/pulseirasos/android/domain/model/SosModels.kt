@@ -228,6 +228,25 @@ interface PhoneLocationProvider {
     fun currentAvailability(): PhoneLocationAvailability
     fun observeLocation(config: LocationRequestConfig = LocationRequestConfig()): Flow<PhoneLocationSample>
     suspend fun lastKnownLocation(maxAgeMs: Long = CoordinateRetentionPolicy.MAX_FRESH_SAMPLE_AGE_MS): PhoneLocationSample?
+
+    /**
+     * Verificação pontual da localização atual do smartphone sem iniciar captura contínua.
+     */
+    suspend fun requestCurrentLocation(timeoutMs: Long = 12_000L): Result<PhoneLocationSample> {
+        val availability = currentAvailability()
+        if (availability == PhoneLocationAvailability.PERMISSION_DENIED) {
+            return Result.failure(SecurityException("Permita o acesso à localização"))
+        }
+        if (availability != PhoneLocationAvailability.AVAILABLE) {
+            return Result.failure(IllegalStateException("Ative a localização do celular"))
+        }
+        val cached = lastKnownLocation()
+        return if (cached != null) {
+            Result.success(cached)
+        } else {
+            Result.failure(IllegalStateException("Localização ainda indisponível no momento"))
+        }
+    }
 }
 
 /**

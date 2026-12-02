@@ -38,6 +38,8 @@ import br.edu.pulseirasos.android.platform.service.AndroidSosServiceController
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 
 class AppContainer(
     context: Context,
@@ -153,4 +155,32 @@ class AppContainer(
         recoveryManager = sessionRecoveryManager,
         scope = appScope,
     ).also { it.start() }
+
+    init {
+        appScope.launch {
+            purgeLegacySimulatedDevicesIfDisallowed(
+                deviceRepository = deviceRepository,
+                allowInteractiveSimulator = runtimeConfig.allowInteractiveBleSimulator,
+            )
+        }
+    }
+
+    companion object {
+        suspend fun purgeLegacySimulatedDevicesIfDisallowed(
+            deviceRepository: DeviceRepository,
+            allowInteractiveSimulator: Boolean,
+        ) {
+            if (allowInteractiveSimulator) return
+            val existing = deviceRepository.observeDevices().first()
+            val demoDevices = existing.filter { it.isSimulatedDemo }
+            if (demoDevices.isEmpty()) return
+            demoDevices.forEach { dev ->
+                deviceRepository.removeDevice(dev.deviceId)
+            }
+            val remaining = deviceRepository.observeDevices().first()
+            if (remaining.isNotEmpty() && remaining.none { it.isPrimary }) {
+                deviceRepository.saveDevice(remaining.first().copy(isPrimary = true))
+            }
+        }
+    }
 }

@@ -313,9 +313,10 @@ class SppAppIntegrationTest {
             vm.uiState.collect {}
         }
 
-        // Sem permissão BLUETOOTH_CONNECT: informa claramente sem usar discovery/scan
+        // Sem permissão Bluetooth: informa em linguagem acessível sem usar discovery/scan
         assertTrue(vm.uiState.value.bondedDevices.isEmpty())
-        assertTrue(vm.uiState.value.bondedDevicesStatusMessage.orEmpty().contains("BLUETOOTH_CONNECT"))
+        assertTrue(vm.uiState.value.isBluetoothPermissionMissing)
+        assertTrue(vm.uiState.value.bondedDevicesStatusMessage.orEmpty().contains("Bluetooth", ignoreCase = true))
 
         // Impede confundir deviceId lógico com endereço MAC físico
         vm.saveManualDevice("98:D3:31:F5:12:AB", "Pulseira", "98:D3:31:F5:12:AB", isSimulatedDemo = false)
@@ -329,21 +330,23 @@ class SppAppIntegrationTest {
 
         // Conexão sem permissão -> feedback explícito
         vm.connectTransport()
-        assertTrue(vm.uiState.value.feedbackMessage.orEmpty().contains("BLUETOOTH_CONNECT"))
+        assertTrue(vm.uiState.value.feedbackMessage.orEmpty().contains("Bluetooth", ignoreCase = true))
 
         // Permissão concedida mas Bluetooth desligado -> feedback explícito
         btPermGranted = true
         vm.refreshBondedDevices()
+        assertTrue(vm.uiState.value.isBluetoothDisabled)
         assertTrue(vm.uiState.value.bondedDevicesStatusMessage.orEmpty().contains("desligado"))
         vm.connectTransport()
         assertTrue(vm.uiState.value.feedbackMessage.orEmpty().contains("desligado"))
 
-        // Bluetooth ligado -> lista dispositivo pareado HC-06 e repassa erro claro caso não pareado no transporte
+        // Bluetooth ligado -> lista dispositivo pareado HC-06 e associa automaticamente com Escolher dispositivo
         btEnabled = true
         vm.refreshBondedDevices()
         assertEquals(1, vm.uiState.value.bondedDevices.size)
         assertEquals("98:D3:31:F5:12:AB", vm.uiState.value.bondedDevices.single().address)
-        vm.connectTransport()
-        assertTrue(vm.uiState.value.feedbackMessage.orEmpty().contains("não está pareado"))
+        vm.chooseBondedDevice(vm.uiState.value.bondedDevices.single())
+        assertEquals("PULSEIRA-98D331F512AB", devicesFlow.value.last().deviceId)
+        assertFalse(vm.uiState.value.feedbackMessage.isNullOrBlank())
     }
 }

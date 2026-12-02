@@ -9,6 +9,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Bluetooth
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Shield
@@ -23,7 +24,6 @@ import br.edu.pulseirasos.android.platform.EmergencyChannelState
 import br.edu.pulseirasos.android.presentation.theme.SosTextPrimary
 import br.edu.pulseirasos.android.presentation.theme.SosTextSecondary
 import br.edu.pulseirasos.android.presentation.ui.BadgeTone
-import br.edu.pulseirasos.android.presentation.ui.ExpandableTechnicalSection
 import br.edu.pulseirasos.android.presentation.ui.FeedbackBanner
 import br.edu.pulseirasos.android.presentation.ui.InfoRow
 import br.edu.pulseirasos.android.presentation.ui.SecondaryActionButton
@@ -41,6 +41,7 @@ fun SettingsScreen(
     isSimulatorSelected: Boolean = false,
     onOpenDevice: () -> Unit = {},
     onOpenPermissions: () -> Unit = {},
+    onOpenLocationVerification: () -> Unit = {},
 ) {
     val cfg = uiState.runtimeConfig
 
@@ -52,25 +53,19 @@ fun SettingsScreen(
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         Text("Ajustes", style = MaterialTheme.typography.titleLarge, color = SosTextPrimary)
-        Text(
-            text = "Gerencie permissões, notificações e confira o estado do seu aplicativo.",
-            style = MaterialTheme.typography.bodyMedium,
-            color = SosTextSecondary,
-        )
 
-        // Grupo 1: Dispositivo associado
         SectionCard(
-            title = "Pulseira associada",
+            title = "Pulseira",
             icon = Icons.Rounded.Watch,
             badge = {
                 StatusBadge(
                     label = when {
-                        isSimulatorSelected -> "Modo Demo"
+                        isSimulatorSelected && cfg.isDemoMode -> "Modo Demo"
                         primaryDevice != null -> "Configurada"
-                        else -> "Nenhuma"
+                        else -> "Não configurada"
                     },
                     tone = when {
-                        isSimulatorSelected -> BadgeTone.DEMO
+                        isSimulatorSelected && cfg.isDemoMode -> BadgeTone.DEMO
                         primaryDevice != null -> BadgeTone.OK
                         else -> BadgeTone.WARNING
                     },
@@ -78,25 +73,17 @@ fun SettingsScreen(
             },
         ) {
             if (primaryDevice != null) {
-                InfoRow("Dispositivo principal", primaryDevice.displayName)
+                InfoRow("Dispositivo", primaryDevice.displayName)
                 InfoRow(
-                    "Modo de conexão",
-                    if (isSimulatorSelected || primaryDevice.isSimulatedDemo) {
-                        "Simulação local (sem hardware)"
-                    } else {
-                        "Bluetooth Classic (HC-06)"
-                    },
-                )
-                InfoRow(
-                    "Situação",
+                    "Conexão",
                     SosFormatters.connectionStateLabel(
                         state = primaryDevice.connectionState,
-                        isSimulation = isSimulatorSelected || primaryDevice.isSimulatedDemo,
+                        isSimulation = cfg.isDemoMode && (isSimulatorSelected || primaryDevice.isSimulatedDemo),
                     ),
                 )
             } else {
                 Text(
-                    text = "Nenhuma pulseira associada neste celular ainda.",
+                    text = "Nenhuma pulseira selecionada ainda.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = SosTextSecondary,
                 )
@@ -108,32 +95,31 @@ fun SettingsScreen(
             )
         }
 
-        // Grupo 2: Permissões
         SectionCard(
-            title = "Permissões do aplicativo",
+            title = "Permissões",
             icon = Icons.Rounded.Shield,
             badge = {
                 StatusBadge(
-                    label = if (uiState.permissions.allEssentialPermissionsGranted) "Tudo liberado" else "Pendências",
+                    label = if (uiState.permissions.allEssentialPermissionsGranted) "Liberadas" else "Pendentes",
                     tone = if (uiState.permissions.allEssentialPermissionsGranted) BadgeTone.OK else BadgeTone.WARNING,
                 )
             },
         ) {
             InfoRow(
-                "Bluetooth (falar com a pulseira)",
-                if (uiState.permissions.bluetoothConnectGranted) "Autorizada" else "Pendente",
+                "Bluetooth",
+                if (uiState.permissions.bluetoothConnectGranted) "Permitido" else "Permita o acesso",
             )
             InfoRow(
-                "Localização (somente em SOS)",
+                "Localização em SOS",
                 when {
-                    uiState.permissions.fineLocationGranted -> "Precisa autorizada"
-                    uiState.permissions.coarseLocationGranted -> "Aproximada autorizada"
-                    else -> "Pendente"
+                    uiState.permissions.fineLocationGranted -> "Precisa"
+                    uiState.permissions.coarseLocationGranted -> "Aproximada"
+                    else -> "Permita o acesso"
                 },
             )
             InfoRow(
-                "Notificações na tela",
-                if (uiState.permissions.postNotificationsGranted) "Autorizadas" else "Pendente",
+                "Notificações",
+                if (uiState.permissions.postNotificationsGranted) "Permitidas" else "Permita o acesso",
             )
             SecondaryActionButton(
                 text = "Revisar permissões",
@@ -142,9 +128,8 @@ fun SettingsScreen(
             )
         }
 
-        // Grupo 3: Notificações
         SectionCard(
-            title = "Notificações de emergência",
+            title = "Notificações",
             icon = Icons.Rounded.Notifications,
             badge = {
                 StatusBadge(
@@ -155,29 +140,28 @@ fun SettingsScreen(
         ) {
             InfoRow(
                 "Notificações do app",
-                if (uiState.permissions.appNotificationsEnabled) "Habilitadas" else "Bloqueadas nas configurações",
+                if (uiState.permissions.appNotificationsEnabled) "Ativadas" else "Bloqueadas nos ajustes",
             )
             InfoRow(
-                "Canal 'Emergência SOS Ativa'",
+                "Canal de emergência",
                 when (uiState.permissions.emergencyChannelState) {
-                    EmergencyChannelState.ENABLED_HIGH -> "Prioridade alta"
-                    EmergencyChannelState.ENABLED_DOWNGRADED -> "Prioridade reduzida pelo usuário"
-                    EmergencyChannelState.DISABLED_BY_USER -> "Desativado nas configurações do Android"
-                    EmergencyChannelState.NOT_CREATED -> "Ainda não criado"
+                    EmergencyChannelState.ENABLED_HIGH -> "Ativo"
+                    EmergencyChannelState.ENABLED_DOWNGRADED -> "Prioridade reduzida"
+                    EmergencyChannelState.DISABLED_BY_USER -> "Desativado"
+                    EmergencyChannelState.NOT_CREATED -> "Aguardando ativação"
                 },
             )
-            uiState.permissions.notificationWarningMessage?.let { warning ->
+            SosFormatters.notificationWarningUserFriendly(uiState.permissions)?.let { warning ->
                 FeedbackBanner(message = warning, tone = BadgeTone.WARNING)
             }
         }
 
-        // Grupo 4: Rádios e Conectividade do Celular
         SectionCard(
-            title = "Conectividade do celular",
+            title = "Localização e conexões",
             icon = Icons.Rounded.Bluetooth,
         ) {
             InfoRow(
-                "Bluetooth do aparelho",
+                "Bluetooth do celular",
                 when {
                     !uiState.connectivity.bluetoothSupported -> "Não disponível"
                     uiState.connectivity.bluetoothEnabled -> "Ligado"
@@ -185,61 +169,38 @@ fun SettingsScreen(
                 },
             )
             InfoRow(
-                "GPS / Serviço de localização",
-                if (uiState.connectivity.locationServicesEnabled) "Ativo" else "Desativado",
+                "Localização do celular",
+                if (uiState.connectivity.locationServicesEnabled) "Ativada" else "Desativada",
             )
             InfoRow(
-                "Acesso à internet",
-                if (uiState.connectivity.internetAvailable) "Disponível" else "Sem conexão no momento",
+                "Internet",
+                if (uiState.connectivity.internetAvailable) "Conectada" else "Sem internet",
             )
             SecondaryActionButton(
-                text = "Atualizar verificação",
+                text = "Verificar localização do celular",
+                icon = Icons.Rounded.LocationOn,
+                onClick = onOpenLocationVerification,
+            )
+            SecondaryActionButton(
+                text = "Atualizar status",
                 icon = Icons.Rounded.Refresh,
                 onClick = onRefreshDiagnostics,
             )
         }
 
-        // Grupo 5: Sobre o aplicativo
         SectionCard(
-            title = "Sobre o aplicativo e privacidade",
+            title = "Sobre o aplicativo",
             icon = Icons.Rounded.Info,
             badge = {
-                StatusBadge(
-                    label = if (cfg.isDemoMode) "Demo" else "Operacional",
-                    tone = if (cfg.isDemoMode) BadgeTone.DEMO else BadgeTone.INFO,
-                )
+                if (cfg.isDemoMode) {
+                    StatusBadge(label = "Demo", tone = BadgeTone.DEMO)
+                }
             },
         ) {
             InfoRow("Aplicativo", "Pulseira SOS")
             InfoRow("Versão", cfg.versionName)
-            InfoRow("Coleta de localização", "Somente durante sessão SOS ativa")
+            InfoRow("Privacidade", "Localização lida somente durante emergência ativa")
             InfoRow("Retenção de histórico", "${cfg.coordinateRetentionHours} horas após o encerramento")
-        }
-
-        // Grupo 6: Diagnóstico Técnico (recolhido)
-        ExpandableTechnicalSection(
-            title = "Diagnóstico técnico e integrações",
-            subtitle = "Parâmetros de build, protocolo serial SPP e pendências externas",
-        ) {
-            InfoRow("Variante da build", cfg.buildModeLabel)
-            InfoRow("Application ID", cfg.applicationId)
-            InfoRow("Versão do protocolo", "v${cfg.protocolVersion}")
-            InfoRow(
-                "Transporte Bluetooth",
-                "Classic SPP / RFCOMM (${if (cfg.bleContractConfigured) "Configurado" else "Pendente"})",
-            )
-            InfoRow("UUID RFCOMM SPP", cfg.classicSppConfig.rfcommUuid?.toString() ?: "Não configurado")
-            InfoRow(
-                "Backend remoto",
-                if (cfg.backendConfigured) "Configurado" else "Pendente de integração",
-            )
-            Text(
-                text = "Pendências externas do projeto:\n" +
-                    "• Validação física com pulseira Arduino Uno R3 + módulo HC-06 (Bluetooth Classic SPP/RFCOMM).\n" +
-                    "• Integração completa com backend remoto para notificações reais aos contatos.",
-                style = MaterialTheme.typography.bodySmall,
-                color = SosTextSecondary,
-            )
         }
     }
 }

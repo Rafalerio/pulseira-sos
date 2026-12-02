@@ -55,6 +55,7 @@ private enum class HistoryTab {
 fun HistoryScreen(
     uiState: HistoryUiState,
     modifier: Modifier = Modifier,
+    isDemoBuild: Boolean = false,
 ) {
     var selectedTab by remember { mutableStateOf(HistoryTab.SESSIONS) }
 
@@ -66,11 +67,6 @@ fun HistoryScreen(
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         Text("Histórico", style = MaterialTheme.typography.titleLarge, color = SosTextPrimary)
-        Text(
-            text = "Acompanhe os acionamentos recebidos da pulseira e as sessões de emergência salvas neste celular.",
-            style = MaterialTheme.typography.bodyMedium,
-            color = SosTextSecondary,
-        )
 
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -95,7 +91,7 @@ fun HistoryScreen(
                 EmptyStateCard(
                     icon = Icons.Rounded.History,
                     title = "Nenhuma emergência registrada",
-                    description = "Quando uma sessão SOS real ou de demonstração for iniciada, o resumo com data, horário e status aparecerá aqui.",
+                    description = "Quando uma sessão SOS acontecer, ela aparecerá aqui com data e horário.",
                 )
             } else {
                 uiState.sessions.forEach { session ->
@@ -106,18 +102,15 @@ fun HistoryScreen(
                         icon = if (isClosed) Icons.Rounded.CheckCircle else Icons.Rounded.Warning,
                         badge = {
                             if (session.isSimulatedDemo) {
-                                StatusBadge("Simulação Demo", BadgeTone.DEMO, icon = Icons.Rounded.Science)
+                                StatusBadge("Demo", BadgeTone.DEMO, icon = Icons.Rounded.Science)
                             } else if (isClosed) {
                                 StatusBadge("Encerrada", BadgeTone.NEUTRAL)
                             } else {
-                                StatusBadge("Em andamento", BadgeTone.DANGER)
+                                StatusBadge("Ativa", BadgeTone.DANGER)
                             }
                         },
                     ) {
-                        InfoRow(
-                            "Início",
-                            SosFormatters.formatTimestampPtBr(session.startedAt),
-                        )
+                        InfoRow("Início", SosFormatters.formatTimestampPtBr(session.startedAt))
                         session.endedAt?.let { ended ->
                             InfoRow("Encerramento", SosFormatters.formatTimestampPtBr(ended))
                         }
@@ -129,7 +122,7 @@ fun HistoryScreen(
                             ),
                         )
                         InfoRow(
-                            "Envio aos contatos",
+                            "Notificação",
                             SosFormatters.alertStateHonestSummary(
                                 alertState = session.alertState,
                                 confirmationLevel = null,
@@ -137,20 +130,6 @@ fun HistoryScreen(
                                 isRealBackendConfigured = false,
                             ),
                         )
-                        ExpandableTechnicalSection(
-                            title = "Detalhes técnicos do registro",
-                        ) {
-                            InfoRow("Sessão (emergencyId)", session.emergencyId)
-                            InfoRow("Evento (eventId)", session.eventId)
-                            InfoRow("Estado interno", session.sessionState.name)
-                            InfoRow("Estado do alerta", session.alertState.name)
-                            InfoRow("Link público", session.trackingUrl ?: "Revogado / Inativo")
-                            InfoRow(
-                                "Retenção até",
-                                session.coordinateRetentionUntil?.let { SosFormatters.formatTimestampPtBr(it) }
-                                    ?: "Sessão em andamento",
-                            )
-                        }
                     }
                 }
             }
@@ -159,7 +138,7 @@ fun HistoryScreen(
                 EmptyStateCard(
                     icon = Icons.Rounded.Schedule,
                     title = "Nenhum acionamento recebido",
-                    description = "Os sinais enviados pela pulseira (reais ou simulados) ficam registrados aqui com horário exato.",
+                    description = "Os acionamentos enviados pela pulseira aparecem aqui.",
                 )
             } else {
                 uiState.events.forEach { evt ->
@@ -169,7 +148,7 @@ fun HistoryScreen(
                         icon = Icons.Rounded.Warning,
                         badge = {
                             if (evt.isSimulatedDemo) {
-                                StatusBadge("Simulação Demo", BadgeTone.DEMO, icon = Icons.Rounded.Science)
+                                StatusBadge("Demo", BadgeTone.DEMO, icon = Icons.Rounded.Science)
                             } else {
                                 StatusBadge(
                                     label = SosFormatters.eventProcessingLabel(evt.processingState),
@@ -178,64 +157,56 @@ fun HistoryScreen(
                             }
                         },
                     ) {
-                        InfoRow("Pulseira", evt.deviceId)
                         InfoRow("Situação", SosFormatters.eventProcessingLabel(evt.processingState))
                         evt.lastError?.let { err ->
-                            InfoRow("Observação", err)
-                        }
-                        ExpandableTechnicalSection(title = "Detalhes técnicos do acionamento") {
-                            InfoRow("eventId", evt.eventId)
-                            InfoRow("Sequência serial", evt.deviceSequence.toString())
-                            InfoRow("Protocolo", "v${evt.protocolVersion}")
-                            InfoRow("Processamento", evt.processingState.name)
-                            evt.emergencyId?.let { InfoRow("emergencyId", it) }
+                            InfoRow("Aviso", err)
                         }
                     }
                 }
             }
         }
 
-        ExpandableTechnicalSection(
-            title = "Fila de sincronização e diagnóstico (${uiState.pendingOperations.size})",
-            subtitle = "Operações locais aguardando confirmação do servidor ou da pulseira",
-        ) {
-            if (uiState.pendingOperations.isEmpty()) {
-                Text(
-                    text = "Nenhuma operação pendente na fila.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = SosTextSecondary,
-                )
-            } else {
-                uiState.pendingOperations.forEach { op ->
-                    Surface(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                        border = BorderStroke(1.dp, SosBorder),
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
+        if (isDemoBuild) {
+            ExpandableTechnicalSection(
+                title = "Fila de sincronização (Modo Demo)",
+                subtitle = "${uiState.pendingOperations.size} item(ns) na fila local",
+            ) {
+                if (uiState.pendingOperations.isEmpty()) {
+                    Text(
+                        text = "Nenhuma operação pendente.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = SosTextSecondary,
+                    )
+                } else {
+                    uiState.pendingOperations.forEach { op ->
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                            border = BorderStroke(1.dp, SosBorder),
                         ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
-                                Text(
-                                    text = SosFormatters.pendingOperationLabel(op.operationType),
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = SosTextPrimary,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                StatusBadge(
-                                    label = SosFormatters.pendingStatusLabel(op.status),
-                                    tone = BadgeTone.WARNING,
-                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = SosFormatters.pendingOperationLabel(op.operationType),
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = SosTextPrimary,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    StatusBadge(
+                                        label = SosFormatters.pendingStatusLabel(op.status),
+                                        tone = BadgeTone.WARNING,
+                                    )
+                                }
+                                InfoRow("Tentativas", op.attemptCount.toString())
                             }
-                            InfoRow("Chave idempotente", op.idempotencyKey)
-                            InfoRow("Tentativas", op.attemptCount.toString())
-                            InfoRow("Referência", op.payloadReference)
                         }
                     }
                 }

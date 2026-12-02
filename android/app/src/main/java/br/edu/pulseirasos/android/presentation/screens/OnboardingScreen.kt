@@ -42,7 +42,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import br.edu.pulseirasos.android.R
 import br.edu.pulseirasos.android.platform.EmergencyChannelState
@@ -52,16 +51,15 @@ import br.edu.pulseirasos.android.presentation.theme.SosBrandSoft
 import br.edu.pulseirasos.android.presentation.theme.SosDemo
 import br.edu.pulseirasos.android.presentation.theme.SosDemoBorder
 import br.edu.pulseirasos.android.presentation.theme.SosDemoLight
-import br.edu.pulseirasos.android.presentation.theme.SosRed
 import br.edu.pulseirasos.android.presentation.theme.SosTextPrimary
 import br.edu.pulseirasos.android.presentation.theme.SosTextSecondary
 import br.edu.pulseirasos.android.presentation.ui.BadgeTone
-import br.edu.pulseirasos.android.presentation.ui.ExpandableTechnicalSection
 import br.edu.pulseirasos.android.presentation.ui.FeedbackBanner
 import br.edu.pulseirasos.android.presentation.ui.InfoRow
 import br.edu.pulseirasos.android.presentation.ui.PrimaryActionButton
 import br.edu.pulseirasos.android.presentation.ui.SecondaryActionButton
 import br.edu.pulseirasos.android.presentation.ui.SectionCard
+import br.edu.pulseirasos.android.presentation.ui.SosFormatters
 import br.edu.pulseirasos.android.presentation.ui.StatusBadge
 
 @Composable
@@ -80,8 +78,7 @@ fun OnboardingScreen(
         contract = ActivityResultContracts.RequestMultiplePermissions(),
     ) {
         onPermissionsUpdated()
-        requestNote =
-            "Permissões atualizadas. A localização do celular continua desligada fora de emergências."
+        requestNote = "Permissões atualizadas."
     }
 
     Column(
@@ -94,10 +91,9 @@ fun OnboardingScreen(
             .padding(20.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        // Brand Hero
         Column(
             modifier = Modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -105,7 +101,7 @@ fun OnboardingScreen(
             ) {
                 Image(
                     painter = painterResource(id = R.drawable.ic_pulseira_brand),
-                    contentDescription = "Ícone Pulseira SOS",
+                    contentDescription = "Pulseira SOS",
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
                         .size(56.dp)
@@ -118,13 +114,10 @@ fun OnboardingScreen(
                         color = SosTextPrimary,
                     )
                     if (isDemoMode) {
-                        StatusBadge(
-                            label = "Versão Demonstração",
-                            tone = BadgeTone.DEMO,
-                        )
+                        StatusBadge(label = "Versão Demonstração", tone = BadgeTone.DEMO)
                     } else {
                         StatusBadge(
-                            label = "Proteção pessoal",
+                            label = "Segurança pessoal",
                             tone = BadgeTone.INFO,
                             icon = Icons.Rounded.Shield,
                         )
@@ -132,7 +125,7 @@ fun OnboardingScreen(
                 }
             }
             Text(
-                text = "Assistência rápida quando você mais precisa, conectada ao seu celular.",
+                text = "Assistência conectada ao seu celular quando você precisar.",
                 style = MaterialTheme.typography.bodyLarge,
                 color = SosTextSecondary,
             )
@@ -146,7 +139,7 @@ fun OnboardingScreen(
                 border = BorderStroke(1.dp, SosDemoBorder),
             ) {
                 Text(
-                    text = "Esta versão inclui o Modo Demonstração para testar todo o aplicativo sem a pulseira física e sem enviar alertas reais.",
+                    text = "Ambiente de demonstração sem pulseira física e sem envio real de alertas.",
                     style = MaterialTheme.typography.bodySmall,
                     color = SosDemo,
                     modifier = Modifier.padding(14.dp),
@@ -155,29 +148,28 @@ fun OnboardingScreen(
         }
 
         SectionCard(
-            title = "Como o Pulseira SOS protege você",
+            title = "Como funciona",
             icon = Icons.Rounded.Shield,
         ) {
             OnboardingStepItem(
                 icon = Icons.Rounded.Bluetooth,
                 title = "1. Acionamento pela pulseira",
-                description = "Ao pressionar o botão da pulseira pareada via Bluetooth, o pedido de ajuda chega ao celular.",
+                description = "Ao apertar o botão da pulseira, o pedido chega ao aplicativo via Bluetooth.",
             )
             OnboardingStepItem(
                 icon = Icons.Rounded.LocationOn,
                 title = "2. Localização exclusiva do celular",
-                description = "A pulseira não possui GPS. Somente quando uma emergência está ativa o aplicativo lê a posição deste smartphone.",
+                description = "Sua localização é lida pelo celular apenas enquanto uma emergência estiver ativa.",
             )
             OnboardingStepItem(
                 icon = Icons.Rounded.CheckCircle,
-                title = "3. Privacidade fora de emergências",
-                description = "Antes de um SOS e logo após encerrar a sessão, nenhuma localização é coletada ou compartilhada.",
+                title = "3. Privacidade garantida",
+                description = "Fora de emergências, nenhuma localização é coletada ou enviada.",
             )
         }
 
         SectionCard(
-            title = "Conexão e alertas na tela",
-            subtitle = "Necessário para falar com a pulseira e mostrar avisos urgentes",
+            title = "Bluetooth e notificações",
             icon = Icons.Rounded.Notifications,
             badge = {
                 StatusBadge(
@@ -187,28 +179,28 @@ fun OnboardingScreen(
             },
         ) {
             InfoRow(
-                label = "Bluetooth para pulseira",
+                label = "Acesso ao Bluetooth",
                 value = if (permissions.bluetoothConnectGranted) "Liberado" else "Pendente",
             )
             InfoRow(
-                label = "Avisos e notificações",
-                value = if (permissions.canPostEmergencyNotifications) "Liberados" else "Pendente",
+                label = "Alertas na tela",
+                value = if (permissions.canPostEmergencyNotifications) "Liberados" else "Pendentes",
             )
             InfoRow(
                 label = "Canal de emergência",
                 value = when (permissions.emergencyChannelState) {
-                    EmergencyChannelState.ENABLED_HIGH -> "Ativo (Prioridade alta)"
-                    EmergencyChannelState.ENABLED_DOWNGRADED -> "Ativo (Silencioso/reduzido)"
+                    EmergencyChannelState.ENABLED_HIGH -> "Ativo"
+                    EmergencyChannelState.ENABLED_DOWNGRADED -> "Prioridade reduzida"
                     EmergencyChannelState.DISABLED_BY_USER -> "Desativado nos ajustes"
-                    EmergencyChannelState.NOT_CREATED -> "Será criado ao ativar"
+                    EmergencyChannelState.NOT_CREATED -> "Será ativado automaticamente"
                 },
             )
-            permissions.notificationWarningMessage?.let { warning ->
+            SosFormatters.notificationWarningUserFriendly(permissions)?.let { warning ->
                 FeedbackBanner(message = warning, tone = BadgeTone.WARNING)
             }
             if (missingBleAndNotificationPermissions.isNotEmpty()) {
                 SecondaryActionButton(
-                    text = "Liberar Bluetooth e notificações",
+                    text = "Permitir Bluetooth e notificações",
                     icon = Icons.Rounded.Bluetooth,
                     onClick = { launcher.launch(missingBleAndNotificationPermissions.toTypedArray()) },
                 )
@@ -216,32 +208,43 @@ fun OnboardingScreen(
         }
 
         SectionCard(
-            title = "Localização para emergências",
-            subtitle = "Usada somente durante um pedido de ajuda ativo",
+            title = "Localização em emergências",
             icon = Icons.Rounded.LocationOn,
             badge = {
                 StatusBadge(
-                    label = if (permissions.anyLocationPermissionGranted) "Autorizada" else "Pendente",
-                    tone = if (permissions.anyLocationPermissionGranted) BadgeTone.OK else BadgeTone.WARNING,
+                    label = when {
+                        permissions.fineLocationGranted -> "Precisa"
+                        permissions.coarseLocationGranted -> "Aproximada"
+                        else -> "Pendente"
+                    },
+                    tone = when {
+                        permissions.fineLocationGranted -> BadgeTone.OK
+                        permissions.coarseLocationGranted -> BadgeTone.INFO
+                        else -> BadgeTone.WARNING
+                    },
                 )
             },
         ) {
             Text(
-                text = "Se você acionar o SOS, seu contato principal precisa saber onde o seu celular está. Fora de uma emergência, esta permissão não é utilizada.",
+                text = "Necessária somente quando um SOS estiver ativo para informar onde este celular está.",
                 style = MaterialTheme.typography.bodySmall,
                 color = SosTextSecondary,
             )
             InfoRow(
-                label = "Localização do celular",
+                label = "Permissão atual",
                 value = when {
-                    permissions.fineLocationGranted -> "Precisa (recomendada)"
-                    permissions.coarseLocationGranted -> "Aproximada"
-                    else -> "Ainda não autorizada"
+                    permissions.fineLocationGranted -> "Localização precisa"
+                    permissions.coarseLocationGranted -> "Localização aproximada"
+                    else -> "Não autorizada"
                 },
             )
             if (missingLocationPermissions.isNotEmpty()) {
                 SecondaryActionButton(
-                    text = "Autorizar localização para SOS",
+                    text = if (permissions.coarseLocationGranted) {
+                        "Permitir localização precisa"
+                    } else {
+                        "Permitir acesso à localização"
+                    },
                     icon = Icons.Rounded.LocationOn,
                     onClick = { launcher.launch(missingLocationPermissions.toTypedArray()) },
                 )
@@ -249,22 +252,10 @@ fun OnboardingScreen(
             FeedbackBanner(message = requestNote, tone = BadgeTone.OK)
         }
 
-        ExpandableTechnicalSection(
-            title = "Informações de funcionamento em segundo plano",
-            subtitle = "Limitações naturais do sistema Android",
-        ) {
-            Text(
-                text = "• A comunicação física utiliza Bluetooth Classic SPP com módulo HC-06 previamente pareado nas configurações do Android.\n" +
-                    "• Se você desligar o Bluetooth, revogar permissões ou encerrar o aplicativo à força nas configurações do sistema, o monitoramento será interrompido até reabri-lo.",
-                style = MaterialTheme.typography.bodySmall,
-                color = SosTextSecondary,
-            )
-        }
-
         Spacer(modifier = Modifier.height(4.dp))
 
         PrimaryActionButton(
-            text = "Entrar no Pulseira SOS",
+            text = "Continuar",
             onClick = onContinueToDashboard,
         )
     }

@@ -7,6 +7,7 @@ import android.app.Application
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.bluetooth.BluetoothClass
 import android.bluetooth.BluetoothManager
 import android.content.Context
 import android.content.pm.PackageManager
@@ -43,7 +44,7 @@ data class AppRuntimeConfig(
             return AppRuntimeConfig(
                 buildModeLabel = BuildConfig.BUILD_MODE_LABEL,
                 isDemoMode = BuildConfig.IS_DEMO_MODE,
-                allowInteractiveBleSimulator = BuildConfig.DEBUG || BuildConfig.IS_DEMO_MODE,
+                allowInteractiveBleSimulator = BuildConfig.IS_DEMO_MODE,
                 versionName = BuildConfig.VERSION_NAME,
                 applicationId = BuildConfig.APPLICATION_ID,
                 protocolVersion = BuildConfig.PROTOCOL_VERSION,
@@ -57,9 +58,16 @@ data class AppRuntimeConfig(
     }
 }
 
+enum class BondedDeviceCategory {
+    LIKELY_PULSEIRA,
+    AWAITING_VALIDATION,
+    OTHER_ACCESSORY,
+}
+
 data class BondedBluetoothDevice(
     val displayName: String,
     val address: String,
+    val category: BondedDeviceCategory = BondedDeviceCategory.AWAITING_VALIDATION,
 )
 
 sealed interface BondedDevicesLoadResult {
@@ -103,9 +111,34 @@ class BondedDevicesProvider internal constructor(
                 } catch (_: SecurityException) {
                     null
                 }?.takeIf { it.isNotEmpty() }
-                    ?: "Dispositivo Bluetooth ($normalizedAddress)"
-                BondedBluetoothDevice(displayName = name, address = normalizedAddress)
-            }.sortedWith(compareBy({ it.displayName.lowercase() }, { it.address }))
+                    ?: "Dispositivo pareado"
+                val majorClass = try {
+                    device.bluetoothClass?.majorDeviceClass
+                } catch (_: SecurityException) {
+                    null
+                }
+                val cachedUuids = try {
+                    device.uuids?.mapNotNull { it?.uuid?.toString() }.orEmpty()
+                } catch (_: SecurityException) {
+                    emptyList()
+                }
+                val category = classifyBondedDevice(
+                    displayName = name,
+                    majorDeviceClass = majorClass,
+                    cachedUuidStrings = cachedUuids,
+                )
+                BondedBluetoothDevice(
+                    displayName = name,
+                    address = normalizedAddress,
+                    category = category,
+                )
+            }.sortedWith(
+                compareBy(
+                    { it.category.ordinal },
+                    { it.displayName.lowercase() },
+                    { it.address },
+                ),
+            )
         },
     )
 
@@ -119,7 +152,44 @@ class BondedDevicesProvider internal constructor(
         } catch (_: SecurityException) {
             BondedDevicesLoadResult.PermissionMissing
         } catch (e: RuntimeException) {
-            BondedDevicesLoadResult.Error(e.message ?: "Falha ao listar dispositivos pareados")
+            BondedDevicesLoadResult.Error(e.message ?: "Não foi possível carregar os dispositivos pareados")
+        }
+    }
+
+    companion object {
+        private val KNOWN_PULSEIRA_HINTS = listOf("pulseira", "sos", "hc-06", "hc-05", "hc06", "hc05")
+        private val OTHER_ACCESSORY_MAJOR_CLASSES = setOf(
+            BluetoothClass.Device.Major.AUDIO_VIDEO,
+            BluetoothClass.Device.Major.COMPUTER,
+            BluetoothClass.Device.Major.PHONE,
+            BluetoothClass.Device.Major.NETWORKING,
+            BluetoothClass.Device.Major.PERIPHERAL,
+            BluetoothClass.Device.Major.IMAGING,
+            BluetoothClass.Device.Major.TOY,
+        )
+
+        fun classifyBondedDevice(
+            displayName: String,
+            majorDeviceClass: Int?,
+            cachedUuidStrings: List<String> = emptyList(),
+        ): BondedDeviceCategory {
+            val lowerName = displayName.lowercase()
+            if (KNOWN_PULSEIRA_HINTS.any { hint -> lowerName.contains(hint) }) {
+                return BondedDeviceCategory.LIKELY_PULSEIRA
+            }
+            if (majorDeviceClass != null && majorDeviceClass in OTHER_ACCESSORY_MAJOR_CLASSES) {
+                return BondedDeviceCategory.OTHER_ACCESSORY
+            }
+            val hasSppUuid = cachedUuidStrings.any {
+                it.equals(ClassicSppConfig.STANDARD_SPP_UUID_STRING, ignoreCase = true)
+            }
+            if (hasSppUuid && majorDeviceClass != BluetoothClass.Device.Major.WEARABLE) {
+                return BondedDeviceCategory.LIKELY_PULSEIRA
+            }
+            if (majorDeviceClass == BluetoothClass.Device.Major.WEARABLE && !hasSppUuid) {
+                return BondedDeviceCategory.OTHER_ACCESSORY
+            }
+            return BondedDeviceCategory.AWAITING_VALIDATION
         }
     }
 }
