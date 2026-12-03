@@ -75,6 +75,7 @@ class BleSosCoordinator(
     private val scope: CoroutineScope,
     private val isInternetAvailable: () -> Boolean = { true },
     private val clock: () -> Instant = { Instant.now() },
+    private val allowSimulatedEvents: Boolean = true,
 ) : BleLinkContract {
 
     private val lastAcceptedSequenceByDevice = ConcurrentHashMap<String, Long>()
@@ -162,67 +163,28 @@ class BleSosCoordinator(
         return transport.writeAppCommand(ackBytes, correlatedEventId = eventId)
     }
 
-    /**
-     * Inicia uma sessão SOS real diretamente pelo aplicativo Android associada à pulseira
-     * configurada/identificada do usuário, reutilizando integralmente o pipeline de persistência
-     * local, geração de token privado, envio ao Firebase e captura real de GPS.
-     */
-    suspend fun triggerAppInitiatedSos(deviceIdOverride: String? = null): Result<SosEvent> {
-        val now = clock()
-        val primaryDevice = deviceRepository.observePrimaryDevice().first()
-        val resolvedDeviceId = deviceIdOverride?.trim()?.takeIf { it.isNotEmpty() }
-            ?: primaryDevice?.deviceId?.takeIf { !primaryDevice.isSimulatedDemo }
-            ?: "PULSEIRA-SMARTPHONE"
-
-        val persistedMaxSeq = historyRepository.getLastDeviceSequence(resolvedDeviceId)
-        val inMemorySeq = lastAcceptedSequenceByDevice[resolvedDeviceId]
-        val nextSequence = (listOfNotNull(persistedMaxSeq, inMemorySeq).maxOrNull() ?: 0L) + 1L
-        val eventId = "sos-app-${UUID.randomUUID().toString().replace("-", "").take(12)}"
-
-        val initialEvent = SosEvent(
-            eventId = eventId,
-            deviceId = resolvedDeviceId,
-            deviceSequence = nextSequence,
-            protocolVersion = 1,
-            receivedAt = now,
-            locationAvailable = null,
-            lastLocationSequence = null,
-            triggeredAt = now,
-            processingState = SosEventProcessingState.TRIGGER_RECEIVED,
-            emergencyId = null,
-            lastError = null,
-            isSimulatedDemo = false,
-        )
-
-        return when (val smRes = stateMachine.dispatch(SosAction.ReceiveSosTrigger(initialEvent))) {
-            is SosTransitionResult.Rejected ->
-                Result.failure(IllegalStateException(smRes.reason))
-
-            is SosTransitionResult.IdempotentIgnored ->
-                Result.failure(IllegalStateException(smRes.reason))
-
-            is SosTransitionResult.Applied -> {
-                val savedEvent = initialEvent.copy(processingState = SosEventProcessingState.LOCAL_EVENT_SAVED)
-                historyRepository.saveEvent(savedEvent)
-                lastAcceptedSequenceByDevice[resolvedDeviceId] = nextSequence
-                stateMachine.dispatch(SosAction.ConfirmLocalEventSaved(eventId))
-                appendDiagnostic(
-                    category = BleDiagnosticCategory.EVENT_PERSISTED,
-                    message = "Evento $eventId (seq=$nextSequence) iniciado no app e salvo no Room",
-                    isDemo = false,
-                )
-                initiateEmergencySessionFlow(savedEvent, now)
-                Result.success(savedEvent)
-            }
-        }
-    }
-
     private suspend fun handleDecodedSosEvent(
         payload: BleSosEventPayload,
         receivedAt: Instant,
         isSimulatedDemo: Boolean,
     ) {
+        if (isSimulatedDemo && !allowSimulatedEvents) {
+            appendDiagnostic(
+                category = BleDiagnosticCategory.VALIDATION_REJECTED,
+                message = "Evento simulado rejeitado nesta variante",
+                isDemo = true,
+            )
+            return
+        }
         val primaryDevice = deviceRepository.observePrimaryDevice().first()
+        if (!isSimulatedDemo && (primaryDevice == null || primaryDevice.isSimulatedDemo)) {
+            appendDiagnostic(
+                category = BleDiagnosticCategory.VALIDATION_REJECTED,
+                message = "Evento BLE rejeitado: nenhuma pulseira física associada",
+                isDemo = false,
+            )
+            return
+        }
         val persistedExisting = historyRepository.getEventById(payload.eventId)
         val alreadyPersisted = persistedExisting != null ||
                 payload.eventId in stateMachine.snapshot.value.processedEventIds

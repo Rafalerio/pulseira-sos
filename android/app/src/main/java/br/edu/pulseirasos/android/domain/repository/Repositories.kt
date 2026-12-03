@@ -48,6 +48,18 @@ interface SosHistoryRepository {
 
     suspend fun purgeExpiredCoordinates(now: Instant): Int
     suspend fun enqueuePendingOperation(operation: PendingOperation)
+
+    suspend fun getPendingSamplesForEvent(eventId: String): List<PersistedLocationSample> = emptyList()
+    suspend fun updateLocationSampleSyncStatus(sampleId: String, syncStatus: br.edu.pulseirasos.android.domain.model.LocationSyncStatus) = Unit
+    suspend fun promoteOfflineSessionToRemote(
+        eventId: String,
+        localEmergencyId: String,
+        remoteEmergencyId: String,
+        trackingUrl: String?,
+        alertState: AlertDeliveryState,
+    ) = Unit
+
+    suspend fun completePendingOperationsByIdempotencyKey(idempotencyKey: String) = Unit
 }
 
 data class BleLinkStatus(
@@ -72,6 +84,23 @@ enum class AlertGatewayMode {
     UNCONFIGURED,
     DEMO_MOCK,
     FIREBASE_REALTIME,
+    TRUSTED_BACKEND,
+}
+
+data class ContactVerificationRequestOutcome(
+    val verificationId: String,
+    val expiresAtMs: Long,
+    val maxAttempts: Int,
+)
+
+interface ContactVerificationContract {
+    suspend fun syncContactToBackend(contact: EmergencyContact): Result<EmergencyContact>
+    suspend fun requestVerification(contactId: String): Result<ContactVerificationRequestOutcome>
+    suspend fun confirmVerification(
+        contactId: String,
+        verificationId: String,
+        code: String,
+    ): Result<Boolean>
 }
 
 data class BackendCreateSessionRequest(
@@ -125,4 +154,7 @@ interface EmergencyBackendContract {
 
     suspend fun notifySessionExpired(emergencyId: String): Result<Unit> =
         requestCloseEmergency(emergencyId)
+
+    suspend fun syncDeviceToBackend(device: PairedDevice): Result<Unit> = Result.success(Unit)
+    suspend fun fetchAuthoritativeAlertState(emergencyId: String): AlertDeliveryState? = null
 }

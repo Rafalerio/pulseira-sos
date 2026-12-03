@@ -468,4 +468,154 @@ class SosLocationCoordinatorTest {
             assertEquals(SosState.TRACKING, h.stateMachine.snapshot.value.state)
             assertEquals(1, h.savedSamples.size)
         }
+
+    @Test
+    fun `syncOfflineSessionIfOnline promotes local session and flushes pending coordinates when internet returns`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val h = Harness(initialAvailability = PhoneLocationAvailability.AVAILABLE)
+            var internetOnline = false
+            val eventsMap = LinkedHashMap<String, SosEvent>()
+            val publishedByRemote = mutableListOf<Pair<String, PhoneLocationSample>>()
+
+            val switchingBackend = object : br.edu.pulseirasos.android.domain.repository.EmergencyBackendContract {
+                override val isRealBackendConfigured: Boolean = true
+                override val gatewayMode = br.edu.pulseirasos.android.domain.repository.AlertGatewayMode.TRUSTED_BACKEND
+                override suspend fun createEmergency(
+                    request: br.edu.pulseirasos.android.domain.repository.BackendCreateSessionRequest,
+                ): Result<br.edu.pulseirasos.android.domain.repository.BackendCreateSessionResponse> =
+                    if (internetOnline) {
+                        Result.success(
+                            br.edu.pulseirasos.android.domain.repository.BackendCreateSessionResponse(
+                                emergencyId = "sos-${request.eventId}",
+                                trackingUrl = "https://pulseira-sos.web.app/#token=pSos_9fK3vR8xL2mN7qW4zT6yB1cD5gH0jP8sU3vX6a",
+                                alertState = AlertDeliveryState.ALERT_ACCEPTED,
+                                isSimulatedDemo = false,
+                            ),
+                        )
+                    } else {
+                        Result.failure(IllegalStateException("Offline"))
+                    }
+
+                override suspend fun publishLocation(emergencyId: String, sample: PhoneLocationSample): Result<Unit> {
+                    if (!internetOnline || emergencyId.startsWith("local-session-")) {
+                        return Result.failure(IllegalStateException("Offline"))
+                    }
+                    publishedByRemote += emergencyId to sample
+                    return Result.success(Unit)
+                }
+
+                override suspend fun requestCloseEmergency(emergencyId: String): Result<Unit> = Result.success(Unit)
+            }
+
+            val offlineCapableHistory = object : SosHistoryRepository by h.historyRepo {
+                override suspend fun getEventById(eventId: String): SosEvent? = eventsMap[eventId]
+                override suspend fun saveEvent(event: SosEvent) {
+                    eventsMap[event.eventId] = event
+                }
+
+                override suspend fun getPendingSamplesForEvent(eventId: String): List<PersistedLocationSample> =
+                    h.savedSamples.filter { it.eventId == eventId && it.syncStatus == LocationSyncStatus.PENDING_BACKEND }
+
+                override suspend fun updateLocationSampleSyncStatus(sampleId: String, syncStatus: LocationSyncStatus) {
+                    val idx = h.savedSamples.indexOfFirst { it.sampleId == sampleId }
+                    if (idx >= 0) h.savedSamples[idx] = h.savedSamples[idx].copy(syncStatus = syncStatus)
+                }
+
+                override suspend fun promoteOfflineSessionToRemote(
+                    eventId: String,
+                    localEmergencyId: String,
+                    remoteEmergencyId: String,
+                    trackingUrl: String?,
+                    alertState: AlertDeliveryState,
+                ) {
+                    h.sessionsMap.remove(localEmergencyId)?.let { old ->
+                        h.sessionsMap[remoteEmergencyId] = old.copy(
+                            emergencyId = remoteEmergencyId,
+                            trackingUrl = trackingUrl,
+                            alertState = alertState,
+                        )
+                    }
+                    h.savedSamples.replaceAll { s ->
+                        if (s.emergencyId == localEmergencyId) s.copy(emergencyId = remoteEmergencyId) else s
+                    }
+                }
+            }
+
+            val coordinator = SosLocationCoordinator(
+                stateMachine = h.stateMachine,
+                realLocationProvider = h.realProvider,
+                demoLocationProvider = h.demoProvider,
+                deviceRepository = h.deviceRepo,
+                historyRepository = offlineCapableHistory,
+                backendContract = switchingBackend,
+                serviceController = h.serviceController,
+                notificationController = h.notificationController,
+                scope = backgroundScope,
+                clock = { h.now },
+                isInternetAvailable = { internetOnline },
+            ).also { it.start() }
+
+            val evt = SosEvent(
+                eventId = "evt-offline-sync",
+                deviceId = "WRIST-01",
+                deviceSequence = 1L,
+                protocolVersion = 1,
+                receivedAt = h.now,
+                locationAvailable = null,
+                lastLocationSequence = null,
+                triggeredAt = null,
+                processingState = SosEventProcessingState.LOCAL_EVENT_SAVED,
+                emergencyId = "local-session-evt-offline-sync",
+                lastError = "Sem internet",
+                isSimulatedDemo = false,
+            )
+            offlineCapableHistory.saveEvent(evt)
+            h.stateMachine.dispatch(SosAction.ReceiveSosTrigger(evt))
+            h.stateMachine.dispatch(SosAction.ConfirmLocalEventSaved(evt.eventId))
+            h.stateMachine.dispatch(
+                SosAction.MarkRetryPending(
+                    reason = "Sem internet",
+                    emergencyId = "local-session-evt-offline-sync",
+                ),
+            )
+            offlineCapableHistory.saveSession(
+                EmergencySession(
+                    emergencyId = "local-session-evt-offline-sync",
+                    eventId = evt.eventId,
+                    startedAt = h.now,
+                    endedAt = null,
+                    sessionState = SosState.RETRY_PENDING,
+                    phoneLocationState = PhoneLocationState.WAITING_PROVIDER,
+                    alertState = AlertDeliveryState.NOT_REQUESTED,
+                    trackingUrl = null,
+                    lastLocationSequence = null,
+                    lastPhoneLocationState = null,
+                    expiresAt = h.now.plusSeconds(3600),
+                ),
+            )
+
+            // Captura amostra enquanto está sem internet -> fica PENDING_BACKEND
+            h.realProvider.emitSample(
+                PhoneLocationSample(
+                    latitude = -23.55052,
+                    longitude = -46.633308,
+                    accuracyMeters = 6.0f,
+                    capturedAt = h.now,
+                    receivedAt = h.now,
+                    provider = "fused",
+                    isMock = false,
+                ),
+            )
+            assertEquals(LocationSyncStatus.PENDING_BACKEND, h.savedSamples.single().syncStatus)
+            assertTrue(publishedByRemote.isEmpty())
+
+            // Internet retorna antes da expiração -> promove sessão e drena outbox na ordem
+            internetOnline = true
+            h.now = h.now.plusSeconds(20)
+            assertTrue(coordinator.syncOfflineSessionIfOnline(h.now))
+            assertEquals(SosState.TRACKING, h.stateMachine.snapshot.value.state)
+            assertEquals("sos-evt-offline-sync", h.stateMachine.snapshot.value.activeEmergencyId)
+            assertEquals(1, publishedByRemote.size)
+            assertEquals(LocationSyncStatus.PUBLISHED_REMOTE, h.savedSamples.single().syncStatus)
+        }
 }

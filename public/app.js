@@ -1,7 +1,13 @@
-// Pulseira SOS — Portal Web Privado de Acompanhamento em Tempo Real
-// Acesso estritamente restrito ao detentor do token privado (#token=...) vinculado à pulseira/sessão.
+// Pulseira SOS — Portal Web Privado de Acompanhamento em Tempo Real (v1.2)
+// Acesso restrito por troca de token privado (#token=...) por Custom Auth Token em /trackingSessions/{emergencyId}.
 
 import { getApps, initializeApp } from 'https://www.gstatic.com/firebasejs/12.0.0/firebase-app.js';
+import {
+  connectAuthEmulator,
+  getAuth,
+  signInWithCustomToken,
+  signOut,
+} from 'https://www.gstatic.com/firebasejs/12.0.0/firebase-auth.js';
 import {
   connectDatabaseEmulator,
   get,
@@ -9,9 +15,16 @@ import {
   onValue,
   ref,
 } from 'https://www.gstatic.com/firebasejs/12.0.0/firebase-database.js';
+import {
+  TOKEN_REGEX,
+  exchangeTokenForSession,
+  isServiceStatusSessionActive,
+  parseAccessContextFromLocationLike,
+  resolveBackendBaseUrl,
+} from './portal-session-client.js';
 
-const TOKEN_REGEX = /^[A-Za-z0-9_-]{22,128}$/;
 const MAX_TRAIL_POINTS = 200;
+let activeAuthInstance = null;
 
 // Estado da visualização atual
 let map = null;
@@ -94,38 +107,7 @@ const btnRecenter = document.getElementById('btnRecenter');
 const stateButtons = document.querySelectorAll('[data-state-btn]');
 
 function parseAccessContextFromUrl() {
-  // Se o token veio em query string (?token=...), migra imediatamente para fragmento (#token=...)
-  // para evitar exposição em logs de navegação ou Referer externo.
-  const searchParams = new URLSearchParams(window.location.search);
-  const queryToken = searchParams.get('token')?.trim() || null;
-  const queryEmulator = searchParams.get('emulator') === '1';
-  const queryNs = searchParams.get('ns')?.trim() || null;
-
-  if (queryToken) {
-    searchParams.delete('token');
-    const remainingSearch = searchParams.toString();
-    const nextHashParams = new URLSearchParams(window.location.hash.replace(/^#/, ''));
-    nextHashParams.set('token', queryToken);
-    const cleanUrl =
-      window.location.pathname +
-      (remainingSearch ? `?${remainingSearch}` : '') +
-      `#${nextHashParams.toString()}`;
-    window.history.replaceState(null, '', cleanUrl);
-  }
-
-  const rawHash = window.location.hash.replace(/^#/, '');
-  const hashParams = new URLSearchParams(rawHash);
-  const hashToken = hashParams.get('token')?.trim() || null;
-  const demoRequested = hashParams.get('demo') === '1';
-  const useEmulator = queryEmulator || hashParams.get('emulator') === '1';
-  const emulatorNamespace = hashParams.get('ns')?.trim() || queryNs;
-
-  return {
-    token: hashToken || queryToken,
-    demoRequested,
-    useEmulator,
-    emulatorNamespace,
-  };
+  return parseAccessContextFromLocationLike(window.location, window.history);
 }
 
 function isValidCoordinatePair(lat, lng) {
@@ -220,6 +202,11 @@ function cleanupRealtimeSubscriptions() {
   if (ageTickerId) {
     clearInterval(ageTickerId);
     ageTickerId = null;
+  }
+  if (activeAuthInstance?.currentUser) {
+    signOut(activeAuthInstance).catch(() => {
+      // ignora erro de signOut na limpeza
+    });
   }
   stopAutoPlay();
 }
@@ -323,16 +310,17 @@ function mapPhoneLocationStateLabel(state) {
   }
 }
 
-function applyLiveSessionMetadata(sessionData) {
+function applyLiveSessionMetadata(sessionData, fallbackDeviceId = null) {
+  const effectiveDeviceId = sessionData.deviceId || fallbackDeviceId || 'Pulseira SOS';
   const braceletLabel = sessionData.deviceName
-    ? `${sessionData.deviceName} (${sessionData.deviceId})`
-    : sessionData.deviceId || 'Pulseira SOS';
+    ? `${sessionData.deviceName} (${effectiveDeviceId})`
+    : effectiveDeviceId;
   const batteryText =
     typeof sessionData.batteryPercentage === 'number'
       ? ` • Bateria ${sessionData.batteryPercentage}%`
       : '';
 
-  braceletIdLabel.textContent = sessionData.deviceId || 'Pulseira SOS';
+  braceletIdLabel.textContent = effectiveDeviceId;
   braceletTileValue.textContent = `${braceletLabel}${batteryText}`;
 
   const phoneState = sessionData.phoneLocationState || 'WAITING_PROVIDER';
@@ -534,20 +522,27 @@ async function resolveFirebaseDatabase(useEmulator, emulatorNamespace) {
   }
 
   const app = getApps().length > 0 ? getApps()[0] : initializeApp(normalizedConfig);
+  const auth = getAuth(app);
   const db = getDatabase(app, normalizedConfig.databaseURL);
+  activeAuthInstance = auth;
 
   if (isLocalHost && (useEmulator || String(normalizedConfig.projectId || '').startsWith('demo-'))) {
     try {
+      connectAuthEmulator(auth, `http://${window.location.hostname}:9099`, { disableWarnings: true });
+    } catch (_) {
+      // Auth emulator já conectado
+    }
+    try {
       connectDatabaseEmulator(db, window.location.hostname, 9000);
     } catch (_) {
-      // Emulador já conectado nesta instância
+      // Database emulator já conectado
     }
   }
 
-  return db;
+  return { auth, db };
 }
 
-async function startAuthorizedTokenFlow(token, useEmulator, emulatorNamespace) {
+async function startAuthorizedTokenFlow(token, useEmulator, emulatorNamespace, backendUrlOverride) {
   isDemoMode = false;
   cleanupRealtimeSubscriptions();
 
@@ -562,7 +557,24 @@ async function startAuthorizedTokenFlow(token, useEmulator, emulatorNamespace) {
     return;
   }
 
-  // Exibe verificação sem carregar mapa nem vazar metadados antes da confirmação no Firebase
+  const backendBaseUrl = resolveBackendBaseUrl({
+    explicitGlobalUrl: window.PULSEIRA_BACKEND_BASE_URL,
+    overrideUrl: backendUrlOverride,
+    hostname: window.location.hostname,
+  });
+
+  if (!backendBaseUrl) {
+    showRestrictedGate({
+      badgeText: 'Configuração pendente',
+      title: 'Serviço de validação de sessão ainda não configurado no portal',
+      description:
+        'Configure window.PULSEIRA_BACKEND_BASE_URL em public/firebase-config.js com o endereço HTTPS do serviço externo confiável para validar o link privado.',
+      allowRetry: true,
+    });
+    return;
+  }
+
+  // Exibe verificação sem carregar mapa nem vazar metadados antes da confirmação no backend e Firebase Auth
   restrictedGateSection.hidden = false;
   authorizedMainLayout.hidden = true;
   headerMetadataGroup.hidden = true;
@@ -570,17 +582,17 @@ async function startAuthorizedTokenFlow(token, useEmulator, emulatorNamespace) {
   headerStatusText.textContent = 'Validando link privado...';
   gateStatusBadge.textContent = 'Verificando acesso';
   gateTitle.textContent = 'Validando link privado da pulseira...';
-  gateDescription.textContent = 'Confirmando validade e status ativo da sessão de emergência.';
+  gateDescription.textContent = 'Confirmando validade, emissão de credencial temporária e status ativo da sessão.';
   btnRetryTokenCheck.hidden = true;
 
-  let db;
+  let firebaseClients;
   try {
-    db = await resolveFirebaseDatabase(useEmulator, emulatorNamespace);
+    firebaseClients = await resolveFirebaseDatabase(useEmulator, emulatorNamespace);
   } catch (_) {
-    db = null;
+    firebaseClients = null;
   }
 
-  if (!db) {
+  if (!firebaseClients || !firebaseClients.db || !firebaseClients.auth) {
     showRestrictedGate({
       badgeText: 'Configuração pendente',
       title: 'Conexão com o Firebase ainda não configurada no portal',
@@ -591,14 +603,44 @@ async function startAuthorizedTokenFlow(token, useEmulator, emulatorNamespace) {
     return;
   }
 
-  const sessionRef = ref(db, `privateSessions/${token}/session`);
-  const currentRef = ref(db, `privateSessions/${token}/current`);
-  const samplesRef = ref(db, `privateSessions/${token}/samples`);
-
-  // Passo 1: Validação estrita antes de inicializar o mapa Leaflet
-  let initialSnap;
+  let exchangeResult;
   try {
-    initialSnap = await get(sessionRef);
+    exchangeResult = await exchangeTokenForSession(backendBaseUrl, token);
+    await signInWithCustomToken(firebaseClients.auth, exchangeResult.customToken);
+  } catch (err) {
+    const code = String(err?.code || '').toUpperCase();
+    const isRejected =
+      code.includes('TOKEN_') ||
+      code.includes('SESSION_') ||
+      code.includes('INVALID_') ||
+      err?.status === 403 ||
+      err?.status === 400;
+    showRestrictedGate({
+      badgeText: isRejected ? 'Link inválido ou encerrado' : 'Falha de conexão',
+      title: isRejected
+        ? 'Link privado inválido, expirado ou revogado'
+        : 'Não foi possível validar o link no momento',
+      description: isRejected
+        ? 'Esta sessão SOS não existe, atingiu o tempo máximo de validade ou já foi encerrada. Nenhuma localização está disponível.'
+        : 'Verifique sua conexão com a internet e tente validar o link novamente.',
+      allowRetry: !isRejected,
+    });
+    return;
+  }
+
+  const emergencyId = exchangeResult.emergencyId;
+  const fallbackDeviceId = exchangeResult.deviceId || null;
+  const serviceStatusRef = ref(firebaseClients.db, `trackingSessions/${emergencyId}/serviceStatus`);
+  const publicStatusRef = ref(firebaseClients.db, `trackingSessions/${emergencyId}/publicStatus`);
+  const currentRef = ref(firebaseClients.db, `trackingSessions/${emergencyId}/current`);
+  const samplesRef = ref(firebaseClients.db, `trackingSessions/${emergencyId}/samples`);
+
+  // Passo 1: Validação estrita em serviceStatus antes de inicializar o mapa Leaflet
+  let initialServiceSnap;
+  let initialPublicSnap;
+  try {
+    initialServiceSnap = await get(serviceStatusRef);
+    initialPublicSnap = await get(publicStatusRef);
   } catch (err) {
     const isDenied =
       String(err?.code || '').toUpperCase().includes('PERMISSION_DENIED') ||
@@ -616,13 +658,9 @@ async function startAuthorizedTokenFlow(token, useEmulator, emulatorNamespace) {
     return;
   }
 
-  const initialSession = initialSnap?.val();
-  if (
-    !initialSession ||
-    initialSession.status !== 'ACTIVE' ||
-    initialSession.revoked === true ||
-    (typeof initialSession.expiresAt === 'number' && initialSession.expiresAt <= Date.now())
-  ) {
+  const initialServiceStatus = initialServiceSnap?.val();
+  const initialPublicStatus = initialPublicSnap?.val() || {};
+  if (!isServiceStatusSessionActive(initialServiceStatus)) {
     showRestrictedGate({
       badgeText: 'Sessão encerrada',
       title: 'Link privado expirado ou encerrado',
@@ -634,6 +672,24 @@ async function startAuthorizedTokenFlow(token, useEmulator, emulatorNamespace) {
   }
 
   // Passo 2: Sessão confirmada como ACTIVE -> libera painel e inicializa mapa Leaflet
+  let latestServiceStatus = initialServiceStatus;
+  let latestPublicStatus = initialPublicStatus;
+
+  const syncMergedMetadata = () => {
+    applyLiveSessionMetadata(
+      {
+        emergencyId,
+        deviceId: fallbackDeviceId,
+        deviceName: latestServiceStatus?.deviceName,
+        startedAt: latestServiceStatus?.startedAt,
+        expiresAt: latestServiceStatus?.expiresAt,
+        phoneLocationState: latestPublicStatus?.phoneLocationState || 'WAITING_PROVIDER',
+        batteryPercentage: latestPublicStatus?.batteryPercentage,
+      },
+      fallbackDeviceId,
+    );
+  };
+
   hasAuthorizedActiveSession = true;
   eventLogEl.innerHTML = '';
   logCounterEl.textContent = '0 registros';
@@ -651,37 +707,46 @@ async function startAuthorizedTokenFlow(token, useEmulator, emulatorNamespace) {
   ensureMapInitialized();
   startAgeTicker();
   addLogEvent(
-    `Acompanhamento autorizado para a pulseira ${initialSession.deviceId || 'associada'}.`,
-    initialSession.startedAt || Date.now(),
+    `Acompanhamento autorizado para a pulseira ${fallbackDeviceId || 'associada'}.`,
+    initialServiceStatus.startedAt || Date.now(),
   );
-  applyLiveSessionMetadata(initialSession);
+  syncMergedMetadata();
 
-  // Passo 3: Assinaturas em tempo real (session, current e samples)
-  const unsubSession = onValue(
-    sessionRef,
+  // Passo 3: Assinaturas em tempo real exclusivamente em /trackingSessions/{emergencyId}
+  const handleRevocationError = () => {
+    if (hasAuthorizedActiveSession) {
+      transitionActiveSessionToClosed(
+        'A sessão SOS foi encerrada ou expirou e o link privado foi revogado imediatamente.',
+      );
+    }
+  };
+
+  const unsubServiceStatus = onValue(
+    serviceStatusRef,
     (snapshot) => {
       const data = snapshot.val();
-      if (
-        !data ||
-        data.status !== 'ACTIVE' ||
-        data.revoked === true ||
-        (typeof data.expiresAt === 'number' && data.expiresAt <= Date.now())
-      ) {
+      if (!isServiceStatusSessionActive(data)) {
         if (hasAuthorizedActiveSession) {
-          transitionActiveSessionToClosed('Sessão encerrada pelo usuário — link revogado.');
+          transitionActiveSessionToClosed('Sessão encerrada — acesso revogado.');
         }
         return;
       }
-      applyLiveSessionMetadata(data);
+      latestServiceStatus = data;
+      syncMergedMetadata();
     },
-    () => {
-      // Quando status muda para CLOSED/EXPIRED, a Security Rule revoga leitura imediatamente (PERMISSION_DENIED)
-      if (hasAuthorizedActiveSession) {
-        transitionActiveSessionToClosed(
-          'A sessão SOS foi encerrada pelo usuário e o link privado foi revogado imediatamente.',
-        );
+    handleRevocationError,
+  );
+
+  const unsubPublicStatus = onValue(
+    publicStatusRef,
+    (snapshot) => {
+      const data = snapshot.val();
+      if (data && hasAuthorizedActiveSession) {
+        latestPublicStatus = data;
+        syncMergedMetadata();
       }
     },
+    handleRevocationError,
   );
 
   const unsubCurrent = onValue(
@@ -692,13 +757,7 @@ async function startAuthorizedTokenFlow(token, useEmulator, emulatorNamespace) {
         applyLiveSample(sample, false);
       }
     },
-    () => {
-      if (hasAuthorizedActiveSession) {
-        transitionActiveSessionToClosed(
-          'O compartilhamento de coordenadas foi encerrado e o link privado foi revogado.',
-        );
-      }
-    },
+    handleRevocationError,
   );
 
   const unsubSamples = onValue(
@@ -710,11 +769,11 @@ async function startAuthorizedTokenFlow(token, useEmulator, emulatorNamespace) {
       }
     },
     () => {
-      // Tratado pelo listener principal da sessão
+      // Tratado pelos listeners principais
     },
   );
 
-  activeListenersCleanup.push(unsubSession, unsubCurrent, unsubSamples);
+  activeListenersCleanup.push(unsubServiceStatus, unsubPublicStatus, unsubCurrent, unsubSamples);
 }
 
 // ============================================================================
@@ -892,10 +951,11 @@ stateButtons.forEach((btn) => {
 });
 
 function routeFromCurrentUrl() {
-  const { token, demoRequested, useEmulator, emulatorNamespace } = parseAccessContextFromUrl();
+  const { token, demoRequested, useEmulator, emulatorNamespace, backendUrlOverride } =
+    parseAccessContextFromUrl();
 
   if (token) {
-    startAuthorizedTokenFlow(token, useEmulator, emulatorNamespace);
+    startAuthorizedTokenFlow(token, useEmulator, emulatorNamespace, backendUrlOverride);
     return;
   }
 

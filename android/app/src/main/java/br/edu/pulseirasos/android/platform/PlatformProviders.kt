@@ -38,6 +38,7 @@ data class AppRuntimeConfig(
     val classicSppConfig: ClassicSppConfig = ClassicSppConfig(),
     val bleContractConfigured: Boolean = classicSppConfig.isConfigured,
     val backendConfigured: Boolean,
+    val trustedBackendBaseUrl: String = "UNCONFIGURED",
     val webPortalBaseUrl: String = "https://pulseira-sos.web.app",
     val firebaseDatabaseUrl: String = "",
     val firebaseProjectId: String = "",
@@ -59,8 +60,15 @@ data class AppRuntimeConfig(
                     BuildConfig.FIREBASE_API_KEY.isNotBlank()) ||
                     BuildConfig.FIREBASE_EMULATOR_HOST.isNotBlank()
                 )
-            val legacyUrlConfigured = BuildConfig.BACKEND_BASE_URL != "UNCONFIGURED" &&
-                BuildConfig.BACKEND_BASE_URL != "DEMO_MOCK_LOCAL"
+            val backendUrl = BuildConfig.BACKEND_BASE_URL.trim()
+            val hasTrustedBackendUrl = !BuildConfig.IS_DEMO_MODE &&
+                backendUrl.isNotEmpty() &&
+                backendUrl != "UNCONFIGURED" &&
+                backendUrl != "DEMO_MOCK_LOCAL" &&
+                (
+                    backendUrl.startsWith("https://", ignoreCase = true) ||
+                        (BuildConfig.DEBUG && backendUrl.startsWith("http://", ignoreCase = true))
+                    )
 
             return AppRuntimeConfig(
                 buildModeLabel = BuildConfig.BUILD_MODE_LABEL,
@@ -72,7 +80,8 @@ data class AppRuntimeConfig(
                 coordinateRetentionHours = BuildConfig.COORDINATE_RETENTION_HOURS,
                 classicSppConfig = sppConfig,
                 bleContractConfigured = sppConfig.isConfigured,
-                backendConfigured = hasGoogleServicesApp || hasExplicitFirebaseProps || legacyUrlConfigured,
+                backendConfigured = (hasGoogleServicesApp || hasExplicitFirebaseProps) && hasTrustedBackendUrl,
+                trustedBackendBaseUrl = backendUrl.ifBlank { "UNCONFIGURED" },
                 webPortalBaseUrl = BuildConfig.WEB_PORTAL_BASE_URL,
                 firebaseDatabaseUrl = BuildConfig.FIREBASE_DATABASE_URL,
                 firebaseProjectId = BuildConfig.FIREBASE_PROJECT_ID,

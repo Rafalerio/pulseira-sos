@@ -101,14 +101,12 @@ fun EmergencyScreen(
     modifier: Modifier = Modifier,
     missingLocationPermissions: List<String> = emptyList(),
     onVerifyRealLocation: () -> Unit = {},
-    onTriggerRealSos: () -> Unit = {},
     onTrackingLinkCopied: () -> Unit = {},
     shareMessageProvider: () -> String? = { uiState.activeTrackingUrl },
     onOpenPermissions: () -> Unit = {},
 ) {
     val context = LocalContext.current
     var showCloseDialog by remember { mutableStateOf(false) }
-    var showStartRealSosDialog by remember { mutableStateOf(false) }
 
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         onRefreshDiagnostics()
@@ -140,18 +138,6 @@ fun EmergencyScreen(
             onConfirmClose()
         },
         onDismiss = { showCloseDialog = false },
-    )
-
-    ConfirmActionDialog(
-        visible = showStartRealSosDialog,
-        title = "Iniciar emergência SOS agora?",
-        message = "A localização real deste celular passará a ser capturada continuamente e um link privado será gerado para compartilhamento.",
-        confirmLabel = "Iniciar SOS",
-        onConfirm = {
-            showStartRealSosDialog = false
-            onTriggerRealSos()
-        },
-        onDismiss = { showStartRealSosDialog = false },
     )
 
     val heroMeta = when (visualMode) {
@@ -265,11 +251,10 @@ fun EmergencyScreen(
                     onClick = { showCloseDialog = true },
                 )
             } else if (!uiState.allowSimulation) {
-                PrimaryActionButton(
-                    text = "Acionar emergência SOS",
-                    icon = Icons.Rounded.Warning,
-                    containerColor = SosBrand,
-                    onClick = { showStartRealSosDialog = true },
+                Text(
+                    text = "O atendimento real inicia somente quando o botão da pulseira física associada for acionado.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = SosTextSecondary,
                 )
             }
         }
@@ -295,10 +280,9 @@ fun EmergencyScreen(
                     StatusBadge(label = badgeLabel, tone = badgeTone)
                 },
             ) {
-                InfoRow(
-                    "Pulseira / ID",
-                    uiState.pairedBraceletId ?: snap.armedDeviceId ?: "PULSEIRA-SMARTPHONE",
-                )
+                (uiState.pairedBraceletId ?: snap.armedDeviceId)?.let { braceletId ->
+                    InfoRow("Pulseira / ID", braceletId)
+                }
                 uiState.primaryContactName?.let { contactName ->
                     InfoRow("Contato principal", contactName)
                 }

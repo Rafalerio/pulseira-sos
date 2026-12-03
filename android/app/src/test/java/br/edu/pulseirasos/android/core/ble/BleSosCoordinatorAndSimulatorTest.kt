@@ -322,4 +322,44 @@ class BleSosCoordinatorAndSimulatorTest {
         assertEquals("0.4.1", updatedDevice.firmwareVersion)
         assertEquals(81, updatedDevice.lastKnownBattery)
     }
+
+    @Test
+    fun `production coordinator rejects simulated events and PULSEIRA-SMARTPHONE`() = runTest(UnconfinedTestDispatcher()) {
+        val env = RecordingEnv(isDemoBackend = false)
+        val coordinator = BleSosCoordinator(
+            transport = env.recordingTransport,
+            codec = env.codec,
+            validator = env.validator,
+            deviceRepository = env.deviceRepo,
+            contactRepository = env.contactRepo,
+            historyRepository = env.historyRepo,
+            backendContract = env.backend,
+            stateMachine = env.stateMachine,
+            scope = backgroundScope,
+            clock = { env.now },
+            allowSimulatedEvents = false,
+        )
+        coordinator.start()
+
+        env.recordingTransport.inboundNotifications // ensure initialized
+        coordinator.processInboundNotification(
+            BleInboundNotification(
+                role = null,
+                rawPayload = """{"protocol_version":1,"message_type":"SOS_EVENT","device_id":"DEMO-WRIST-001","event_id":"sim-evt-1","seq":1}""".toByteArray(),
+                receivedAt = env.now,
+                isSimulatedDemo = true,
+            ),
+        )
+        coordinator.processInboundNotification(
+            BleInboundNotification(
+                role = null,
+                rawPayload = """{"protocol_version":1,"message_type":"SOS_EVENT","device_id":"PULSEIRA-SMARTPHONE","event_id":"fake-phone-1","seq":1}""".toByteArray(),
+                receivedAt = env.now,
+                isSimulatedDemo = false,
+            ),
+        )
+
+        assertTrue(env.eventsMap.isEmpty())
+        assertFalse(env.stateMachine.snapshot.value.isEmergencyActive)
+    }
 }

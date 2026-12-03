@@ -1,19 +1,14 @@
-// Configuração Web do Firebase para o Portal de Acompanhamento Pulseira SOS.
+// Configuração Web do Firebase e do Serviço Externo Confiável para o Portal Pulseira SOS.
 //
 // SEGURANÇA E TRANSPARÊNCIA:
-// - Nenhuma chave de API fictícia é inventada neste repositório.
+// - Nenhuma chave de API fictícia ou token administrativo é versionado neste repositório.
 // - Em deploy no Firebase Hosting (ou `firebase emulators:start`), o portal descobre
-//   automaticamente a configuração oficial via `/__/firebase/init.json`.
-// - Caso hospede os arquivos estáticos fora do Firebase Hosting, preencha o objeto
-//   `window.PULSEIRA_FIREBASE_CONFIG` abaixo com os valores reais do seu Web App no
-//   Firebase Console (Project Settings -> Your apps -> Web app):
+//   automaticamente a configuração Firebase via `/__/firebase/init.json`.
+// - Preencha `window.PULSEIRA_BACKEND_BASE_URL` com a URL HTTPS do serviço externo confiável
+//   responsável por validar `#token=...` e emitir o Custom Auth Token para `/trackingSessions`.
 //
-// window.PULSEIRA_FIREBASE_CONFIG = {
-//   apiKey: "...",
-//   authDomain: "pulseira-sos.firebaseapp.com",
-//   databaseURL: "https://pulseira-sos-default-rtdb.firebaseio.com",
-//   projectId: "pulseira-sos",
-//   appId: "..."
-// };
+// Exemplo:
+// window.PULSEIRA_BACKEND_BASE_URL = "https://api-sos.seu-dominio.edu.br";
 
 window.PULSEIRA_FIREBASE_CONFIG = window.PULSEIRA_FIREBASE_CONFIG || null;
+window.PULSEIRA_BACKEND_BASE_URL = window.PULSEIRA_BACKEND_BASE_URL || null;

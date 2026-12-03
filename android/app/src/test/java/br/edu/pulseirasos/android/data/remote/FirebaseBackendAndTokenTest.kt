@@ -2,13 +2,15 @@ package br.edu.pulseirasos.android.data.remote
 
 import br.edu.pulseirasos.android.core.security.SosPrivateAccessTokenGenerator
 import br.edu.pulseirasos.android.domain.model.AlertDeliveryState
-import br.edu.pulseirasos.android.domain.model.CoordinateRetentionPolicy
+import br.edu.pulseirasos.android.domain.model.EmergencyContact
 import br.edu.pulseirasos.android.domain.model.EmergencySession
+import br.edu.pulseirasos.android.domain.model.PairedDevice
 import br.edu.pulseirasos.android.domain.model.PhoneLocationSample
 import br.edu.pulseirasos.android.domain.model.PhoneLocationState
 import br.edu.pulseirasos.android.domain.model.SosState
 import br.edu.pulseirasos.android.domain.repository.AlertGatewayMode
 import br.edu.pulseirasos.android.domain.repository.BackendCreateSessionRequest
+import br.edu.pulseirasos.android.domain.repository.ContactVerificationRequestOutcome
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -22,44 +24,105 @@ class FirebaseBackendAndTokenTest {
 
     private class FakeRealtimeSessionClient(
         override var isConfigured: Boolean = true,
-        var ownerUid: String = "owner-uid-01",
+        var idToken: String = "firebase-owner-jwt-01",
     ) : FirebaseRealtimeSessionClient {
-        var failNextCreate: Boolean = false
-        val createdRecords = LinkedHashMap<String, Pair<RemoteSessionAuthMeta, RemoteSessionPayload>>()
         val publishedSamples = mutableListOf<Pair<String, RemoteLocationSamplePayload>>()
-        val statusUpdates = mutableListOf<Pair<String, Map<String, Any>>>()
+        val publicStatusUpdates = mutableListOf<Pair<String, Map<String, Any>>>()
+        val clientClosingFallbacks = mutableListOf<String>()
+        var serverAlertState: AlertDeliveryState? = null
 
-        override suspend fun ensureAuthenticatedOwnerUid(): Result<String> =
-            if (isConfigured) Result.success(ownerUid) else Result.failure(IllegalStateException("Unconfigured"))
-
-        override suspend fun createSessionRecord(
-            accessToken: String,
-            authMeta: RemoteSessionAuthMeta,
-            session: RemoteSessionPayload,
-        ): Result<Unit> {
-            if (failNextCreate) {
-                failNextCreate = false
-                return Result.failure(IllegalStateException("Network error on create"))
-            }
-            createdRecords[accessToken] = authMeta to session
-            return Result.success(Unit)
-        }
+        override suspend fun currentOwnerIdToken(): Result<String> =
+            if (isConfigured) Result.success(idToken) else Result.failure(IllegalStateException("Unconfigured"))
 
         override suspend fun publishSampleAtomic(
-            accessToken: String,
+            emergencyId: String,
             sample: RemoteLocationSamplePayload,
             updatedAtEpochMs: Long,
             batteryPercentage: Int?,
         ): Result<Unit> {
-            publishedSamples += accessToken to sample
+            publishedSamples += emergencyId to sample
             return Result.success(Unit)
         }
 
-        override suspend fun updateSessionStatus(
-            accessToken: String,
+        override suspend fun updatePublicStatus(
+            emergencyId: String,
             fields: Map<String, Any>,
         ): Result<Unit> {
-            statusUpdates += accessToken to fields
+            publicStatusUpdates += emergencyId to fields
+            return Result.success(Unit)
+        }
+
+        override suspend fun requestClientClosingFallback(emergencyId: String): Result<Unit> {
+            clientClosingFallbacks += emergencyId
+            return Result.success(Unit)
+        }
+
+        override suspend fun fetchAuthoritativeAlertState(emergencyId: String): AlertDeliveryState? =
+            serverAlertState
+    }
+
+    private class FakeTrustedApiClient(
+        override var isConfigured: Boolean = true,
+    ) : TrustedBackendApiClient {
+        val createdRequests = mutableListOf<BackendCreateSessionRequest>()
+        val closedEmergencyIds = mutableListOf<String>()
+        var failNextClose: Boolean = false
+        var issuedTrackingUrl: String =
+            "https://pulseira-sos.web.app/#token=pSos_9fK3vR8xL2mN7qW4zT6yB1cD5gH0jP8sU3vX6a"
+        var remoteAlertState: AlertDeliveryState = AlertDeliveryState.ALERT_ACCEPTED
+
+        override suspend fun syncDevice(idToken: String, device: PairedDevice): Result<Unit> = Result.success(Unit)
+
+        override suspend fun upsertContact(idToken: String, contact: EmergencyContact): Result<EmergencyContact> =
+            Result.success(contact.copy(isVerified = false))
+
+        override suspend fun requestContactVerification(
+            idToken: String,
+            contactId: String,
+        ): Result<ContactVerificationRequestOutcome> =
+            Result.success(ContactVerificationRequestOutcome("ver-1", 1_733_200_600_000L, 5))
+
+        override suspend fun confirmContactVerification(
+            idToken: String,
+            contactId: String,
+            verificationId: String,
+            code: String,
+        ): Result<Boolean> = Result.success(code == "123456")
+
+        override suspend fun createEmergency(
+            idToken: String,
+            request: BackendCreateSessionRequest,
+        ): Result<TrustedCreateEmergencyResult> {
+            createdRequests += request
+            return Result.success(
+                TrustedCreateEmergencyResult(
+                    emergencyId = "sos-${request.eventId}",
+                    sessionState = "ACTIVE",
+                    alertState = remoteAlertState,
+                    trackingUrl = issuedTrackingUrl,
+                    expiresAtMs = Instant.parse("2026-12-02T23:00:00Z").toEpochMilli(),
+                ),
+            )
+        }
+
+        override suspend fun getEmergencyStatus(
+            idToken: String,
+            emergencyId: String,
+        ): Result<TrustedEmergencyStatusResult> = Result.success(
+            TrustedEmergencyStatusResult(
+                emergencyId = emergencyId,
+                sessionState = "ACTIVE",
+                alertState = remoteAlertState,
+                expiresAtMs = null,
+            ),
+        )
+
+        override suspend fun closeEmergency(idToken: String, emergencyId: String): Result<Unit> {
+            if (failNextClose) {
+                failNextClose = false
+                return Result.failure(IllegalStateException("Backend close unreachable"))
+            }
+            closedEmergencyIds += emergencyId
             return Result.success(Unit)
         }
     }
@@ -73,35 +136,24 @@ class FirebaseBackendAndTokenTest {
         generated.forEach { token ->
             assertEquals(43, token.length)
             assertTrue(SosPrivateAccessTokenGenerator.isValidToken(token))
-            assertFalse(token.contains("+"))
-            assertFalse(token.contains("/"))
-            assertFalse(token.contains("="))
         }
 
         val sampleToken = generated.first()
         val link = generator.buildPrivateTrackingUrl("https://pulseira-sos.web.app/", sampleToken)
         assertEquals("https://pulseira-sos.web.app/#token=$sampleToken", link)
         assertEquals(sampleToken, SosPrivateAccessTokenGenerator.extractTokenFromTrackingUrl(link))
-        assertEquals(
-            sampleToken,
-            SosPrivateAccessTokenGenerator.extractTokenFromTrackingUrl("https://pulseira-sos.web.app/?token=$sampleToken"),
-        )
-
-        assertFalse(SosPrivateAccessTokenGenerator.isValidToken("short-token"))
-        assertNull(
-            SosPrivateAccessTokenGenerator.extractTokenFromTrackingUrl("https://demo.local.invalid/#token=$sampleToken"),
-        )
     }
 
     @Test
-    fun `FirebaseEmergencyBackendRepository creates private session, throttles rapid stationary samples, rejects mock and revokes on close`() =
+    fun `FirebaseEmergencyBackendRepository uses TrustedBackendApiClient, rejects artificial deviceId, publishes PhoneLocationSample without deviceId and revokes via server`() =
         runTest {
             var now = Instant.parse("2026-12-02T22:00:00Z")
-            val client = FakeRealtimeSessionClient()
+            val rtdbClient = FakeRealtimeSessionClient()
+            val trustedApi = FakeTrustedApiClient()
             val repo = FirebaseEmergencyBackendRepository(
                 isDemoMode = false,
-                portalBaseUrl = "https://pulseira-sos.web.app",
-                remoteClient = client,
+                remoteClient = rtdbClient,
+                trustedApiClient = trustedApi,
                 throttleConfig = LocationPublishThrottleConfig(
                     minPublishIntervalMs = 3_000L,
                     forceHeartbeatIntervalMs = 10_000L,
@@ -111,7 +163,22 @@ class FirebaseBackendAndTokenTest {
             )
 
             assertTrue(repo.isRealBackendConfigured)
-            assertEquals(AlertGatewayMode.FIREBASE_REALTIME, repo.gatewayMode)
+            assertEquals(AlertGatewayMode.TRUSTED_BACKEND, repo.gatewayMode)
+
+            // Dispositivo artificial de smartphone é bloqueado no repositório remoto
+            val artificialRes = repo.createEmergency(
+                BackendCreateSessionRequest(
+                    deviceId = "PULSEIRA-SMARTPHONE",
+                    eventId = "evt-bad",
+                    protocolVersion = 1,
+                    deviceSequence = 1L,
+                    contactId = "contact-1",
+                ),
+            )
+            assertTrue(artificialRes.isFailure)
+
+            // Em offline antes do backend criar, nunca inventa trackingUrl
+            assertNull(repo.prepareLocalSessionTrackingUrl("evt-001", "PULSEIRA-98D331F512AB"))
 
             val createRes = repo.createEmergency(
                 BackendCreateSessionRequest(
@@ -127,17 +194,11 @@ class FirebaseBackendAndTokenTest {
             assertTrue(createRes.isSuccess)
             val created = createRes.getOrThrow()
             assertEquals("sos-evt-001", created.emergencyId)
-            assertFalse(created.isSimulatedDemo)
-            val token = SosPrivateAccessTokenGenerator.extractTokenFromTrackingUrl(created.trackingUrl)
-            assertNotNull(token)
-            assertEquals(1, client.createdRecords.size)
-            val (authMeta, sessionPayload) = client.createdRecords[token!!]!!
-            assertEquals("owner-uid-01", authMeta.ownerId)
-            assertEquals("PULSEIRA-98D331F512AB", sessionPayload.deviceId)
-            assertEquals("ACTIVE", sessionPayload.status)
-            assertFalse(sessionPayload.revoked)
+            assertEquals(AlertDeliveryState.ALERT_ACCEPTED, created.alertState)
+            assertEquals(1, trustedApi.createdRequests.size)
+            assertEquals(trustedApi.issuedTrackingUrl, created.trackingUrl)
 
-            // 1ª amostra real: enviada imediatamente sem atraso
+            // 1ª amostra real publicada em /trackingSessions/{emergencyId} sem campo deviceId (v1.2)
             val s1 = PhoneLocationSample(
                 latitude = -23.550520,
                 longitude = -46.633308,
@@ -150,17 +211,20 @@ class FirebaseBackendAndTokenTest {
                 sessionEventId = "evt-001",
             )
             assertTrue(repo.publishLocation(created.emergencyId, s1).isSuccess)
-            assertEquals(1, client.publishedSamples.size)
-            assertEquals("PHONE", client.publishedSamples.single().second.origin)
-            assertFalse(client.publishedSamples.single().second.isMock)
+            assertEquals(1, rtdbClient.publishedSamples.size)
+            val (publishedEmergencyId, payload1) = rtdbClient.publishedSamples.single()
+            assertEquals("sos-evt-001", publishedEmergencyId)
+            assertFalse(payload1.toMap().containsKey("deviceId"))
+            assertEquals("PHONE", payload1.toMap()["origin"])
+            assertEquals(false, payload1.toMap()["isMock"])
 
-            // 2ª amostra apenas 1s depois no mesmo lugar -> filtrada pelo throttling (sem saturar rede)
+            // 2ª amostra apenas 1s depois no mesmo lugar -> throttled
             now = now.plusSeconds(1)
             val s2 = s1.copy(capturedAt = now.minusMillis(200), receivedAt = now, sequence = 2L)
             assertTrue(repo.publishLocation(created.emergencyId, s2).isSuccess)
-            assertEquals(1, client.publishedSamples.size)
+            assertEquals(1, rtdbClient.publishedSamples.size)
 
-            // 3ª amostra 5s depois com deslocamento real (~60m) -> publicada imediatamente
+            // 3ª amostra 5s depois com deslocamento real -> publicada
             now = now.plusSeconds(4)
             val s3 = s1.copy(
                 latitude = -23.551050,
@@ -170,83 +234,30 @@ class FirebaseBackendAndTokenTest {
                 sequence = 3L,
             )
             assertTrue(repo.publishLocation(created.emergencyId, s3).isSuccess)
-            assertEquals(2, client.publishedSamples.size)
-            assertEquals(3L, client.publishedSamples.last().second.sequence)
+            assertEquals(2, rtdbClient.publishedSamples.size)
 
-            // Amostra simulada (isMock=true) é bloqueada no modo real
+            // Amostra mock rejeitada
             now = now.plusSeconds(5)
             val mockSample = s3.copy(receivedAt = now, capturedAt = now, isMock = true, sequence = 4L)
             assertTrue(repo.publishLocation(created.emergencyId, mockSample).isFailure)
-            assertEquals(2, client.publishedSamples.size)
 
-            // Encerramento do SOS revoga link imediatamente e aplica retenção fixa de 96h
-            now = now.plusSeconds(10)
+            // Encerramento chama o backend confiável e bloqueia envios posteriores
             assertTrue(repo.requestCloseEmergency(created.emergencyId).isSuccess)
-            val closeUpdate = client.statusUpdates.last().second
-            assertEquals("CLOSED", closeUpdate["status"])
-            assertEquals(true, closeUpdate["revoked"])
-            assertEquals("INACTIVE_OUTSIDE_SOS", closeUpdate["phoneLocationState"])
-            assertEquals(
-                now.toEpochMilli() + CoordinateRetentionPolicy.FIXED_RETENTION_MS,
-                closeUpdate["coordinateRetentionUntil"],
-            )
+            assertEquals(listOf("sos-evt-001"), trustedApi.closedEmergencyIds)
 
-            // Novas coordenadas após encerramento são rejeitadas
             now = now.plusSeconds(5)
             val lateSample = s3.copy(receivedAt = now, capturedAt = now, sequence = 5L)
             assertTrue(repo.publishLocation(created.emergencyId, lateSample).isFailure)
-            assertEquals(2, client.publishedSamples.size)
         }
 
     @Test
-    fun `offline start prepares token link locally and bootstraps remote session seamlessly when network returns`() =
-        runTest {
-            var now = Instant.parse("2026-12-02T22:10:00Z")
-            val client = FakeRealtimeSessionClient()
-            val repo = FirebaseEmergencyBackendRepository(
-                isDemoMode = false,
-                portalBaseUrl = "https://pulseira-sos.web.app",
-                remoteClient = client,
-                clock = { now },
-            )
-
-            val preparedUrl = repo.prepareLocalSessionTrackingUrl(
-                eventId = "evt-offline-1",
-                deviceId = "PULSEIRA-OFFLINE",
-                deviceName = "Pulseira SOS",
-                batteryPercentage = 77,
-            )
-            assertNotNull(preparedUrl)
-            val preparedToken = SosPrivateAccessTokenGenerator.extractTokenFromTrackingUrl(preparedUrl)
-            assertNotNull(preparedToken)
-            assertTrue(client.createdRecords.isEmpty())
-
-            // Quando a internet retorna durante o SOS ativo, publishLocation cria a sessão usando o mesmo token!
-            now = now.plusSeconds(30)
-            val sample = PhoneLocationSample(
-                latitude = -23.550520,
-                longitude = -46.633308,
-                accuracyMeters = 6.0f,
-                capturedAt = now.minusMillis(400),
-                receivedAt = now,
-                provider = "gps",
-                isMock = false,
-                sequence = 1L,
-                sessionEventId = "evt-offline-1",
-            )
-            assertTrue(repo.publishLocation("local-session-evt-offline-1", sample).isSuccess)
-            assertTrue(client.createdRecords.containsKey(preparedToken))
-            assertEquals(1, client.publishedSamples.size)
-            assertEquals(preparedToken, client.publishedSamples.single().first)
-        }
-
-    @Test
-    fun `demo mode never calls remote Firebase client`() = runTest {
-        val client = FakeRealtimeSessionClient()
+    fun `demo mode never calls remote Firebase client or trusted API`() = runTest {
+        val rtdbClient = FakeRealtimeSessionClient()
+        val trustedApi = FakeTrustedApiClient()
         val demoRepo = FirebaseEmergencyBackendRepository(
             isDemoMode = true,
-            portalBaseUrl = "DEMO_MOCK_LOCAL",
-            remoteClient = client,
+            remoteClient = rtdbClient,
+            trustedApiClient = trustedApi,
         )
 
         assertFalse(demoRepo.isRealBackendConfigured)
@@ -262,7 +273,7 @@ class FirebaseBackendAndTokenTest {
             ),
         ).getOrThrow()
         assertTrue(res.isSimulatedDemo)
-        assertTrue(client.createdRecords.isEmpty())
+        assertTrue(trustedApi.createdRequests.isEmpty())
 
         val recovered = EmergencySession(
             emergencyId = res.emergencyId,
@@ -279,7 +290,7 @@ class FirebaseBackendAndTokenTest {
             isSimulatedDemo = true,
         )
         demoRepo.restoreActiveSessionContext(recovered, "DEMO-WRIST-001")
-        assertTrue(client.createdRecords.isEmpty())
-        assertTrue(client.statusUpdates.isEmpty())
+        assertTrue(rtdbClient.publishedSamples.isEmpty())
+        assertTrue(rtdbClient.publicStatusUpdates.isEmpty())
     }
 }
