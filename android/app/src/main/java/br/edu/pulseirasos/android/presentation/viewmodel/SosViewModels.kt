@@ -235,6 +235,10 @@ class DashboardViewModel(
             return ReadinessStatus.LOCATION_UNAVAILABLE to
                 "Permita o acesso à localização para uso em caso de emergência."
         }
+        if (!perms.canRunForegroundLocationCapture) {
+            return ReadinessStatus.LOCATION_UNAVAILABLE to
+                "Permissão de serviço de localização em primeiro plano indisponível no sistema."
+        }
         if (!conn.locationServicesEnabled) {
             return ReadinessStatus.LOCATION_UNAVAILABLE to
                 "Ative a localização do celular."
@@ -830,6 +834,10 @@ data class EmergencyUiState(
         internetAvailable = false,
         locationServicesEnabled = false,
     ),
+    val activeTrackingUrl: String? = null,
+    val pairedBraceletId: String? = null,
+    val pairedBraceletName: String? = null,
+    val primaryContactName: String? = null,
     val allowSimulation: Boolean = false,
     val isRealBackendConfigured: Boolean = false,
     val locationCheckState: LocationCheckUiState = LocationCheckUiState.Idle,
@@ -849,11 +857,14 @@ class EmergencyViewModel(
     private val connectivityStatusProvider: ConnectivityStatusProvider,
     private val runtimeConfig: AppRuntimeConfig,
     private val realLocationProvider: PhoneLocationProvider? = null,
+    private val bleSosCoordinator: BleSosCoordinator? = null,
+    contactRepository: ContactRepository? = null,
 ) : ViewModel() {
 
     private val _feedback = MutableStateFlow<String?>(null)
     private val _platformRefresh = MutableStateFlow(0)
     private val _locationCheckState = MutableStateFlow<LocationCheckUiState>(LocationCheckUiState.Idle)
+    private val primaryContactFlow = contactRepository?.observePrimaryContact() ?: flowOf(null)
 
     val uiState: StateFlow<EmergencyUiState> = combine(
         combine(
@@ -862,10 +873,15 @@ class EmergencyViewModel(
             locationCoordinator.captureSnapshot,
             notificationController.snapshot,
         ) { snap, ble, locCap, notif -> EmergencyStreamTuple(snap, ble, locCap, notif) },
+        combine(
+            deviceRepository.observePrimaryDevice(),
+            primaryContactFlow,
+        ) { primaryDevice, primaryContact -> primaryDevice to primaryContact },
         _feedback,
         _platformRefresh,
         _locationCheckState,
-    ) { (snapshot, ble, locCap, notifSnap), feedback, _, locCheck ->
+    ) { (snapshot, ble, locCap, notifSnap), (primaryDevice, primaryContact), feedback, _, locCheck ->
+        val activeUrl = if (snapshot.isEmergencyActive) snapshot.activeTrackingUrl else null
         EmergencyUiState(
             snapshot = snapshot,
             bleStatus = ble,
@@ -873,6 +889,10 @@ class EmergencyViewModel(
             notificationSnapshot = notifSnap,
             permissions = permissionStatusProvider.currentSnapshot(),
             connectivity = connectivityStatusProvider.currentSnapshot(),
+            activeTrackingUrl = activeUrl,
+            pairedBraceletId = snapshot.armedDeviceId ?: primaryDevice?.deviceId,
+            pairedBraceletName = primaryDevice?.displayName,
+            primaryContactName = primaryContact?.name,
             allowSimulation = runtimeConfig.allowInteractiveBleSimulator,
             isRealBackendConfigured = runtimeConfig.backendConfigured,
             locationCheckState = locCheck,
@@ -994,6 +1014,53 @@ class EmergencyViewModel(
 
     fun clearLocationCheck() {
         _locationCheckState.value = LocationCheckUiState.Idle
+    }
+
+    fun triggerRealAppSos() {
+        if (runtimeConfig.isDemoMode) {
+            triggerSimulatedBleSos()
+            return
+        }
+        val coordinator = bleSosCoordinator
+        if (coordinator == null) {
+            _feedback.value = "Coordenador SOS indisponível no momento."
+            return
+        }
+        if (stateMachine.snapshot.value.isEmergencyActive) {
+            _feedback.value = "Já existe uma emergência SOS em andamento."
+            return
+        }
+        viewModelScope.launch {
+            val res = coordinator.triggerAppInitiatedSos()
+            _feedback.value = res.fold(
+                onSuccess = {
+                    "Emergência SOS iniciada. Capturando localização real do celular e gerando link privado."
+                },
+                onFailure = { err ->
+                    err.message ?: "Não foi possível iniciar a sessão SOS."
+                },
+            )
+            _platformRefresh.value += 1
+        }
+    }
+
+    fun onTrackingLinkCopied() {
+        _feedback.value = "Link privado copiado para a área de transferência."
+    }
+
+    fun buildEmergencyShareMessage(): String? {
+        val currentUi = uiState.value
+        val url = currentUi.activeTrackingUrl?.takeIf { it.isNotBlank() } ?: return null
+        val braceletLabel = currentUi.pairedBraceletName
+            ?: currentUi.pairedBraceletId
+            ?: "Pulseira associada"
+        return buildString {
+            appendLine("EMERGÊNCIA PULSEIRA SOS ATIVA")
+            appendLine("Dispositivo: $braceletLabel")
+            appendLine("Acompanhe em tempo real a localização do celular associado neste link privado:")
+            appendLine(url)
+            append("Atenção: o acesso é exclusivo por este link e será revogado assim que o SOS for encerrado.")
+        }
     }
 
     fun triggerSimulatedBleSos() {

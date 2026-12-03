@@ -14,6 +14,12 @@ import br.edu.pulseirasos.android.core.ble.ReferenceJsonBlePacketCodec
 import br.edu.pulseirasos.android.core.ble.SelectableBleTransport
 import br.edu.pulseirasos.android.core.location.SosLocationCoordinator
 import br.edu.pulseirasos.android.core.notification.RecordingSosNotificationController
+import br.edu.pulseirasos.android.core.security.SosPrivateAccessTokenGenerator
+import br.edu.pulseirasos.android.data.remote.FirebaseEmergencyBackendRepository
+import br.edu.pulseirasos.android.data.remote.FirebaseRealtimeSessionClient
+import br.edu.pulseirasos.android.data.remote.RemoteLocationSamplePayload
+import br.edu.pulseirasos.android.data.remote.RemoteSessionAuthMeta
+import br.edu.pulseirasos.android.data.remote.RemoteSessionPayload
 import br.edu.pulseirasos.android.data.repository.Stage4EmergencyBackendContract
 import br.edu.pulseirasos.android.domain.model.AlertDeliveryState
 import br.edu.pulseirasos.android.domain.model.ConfirmationLevel
@@ -483,6 +489,149 @@ class PresentationRedesignAndDemoTest {
             assertEquals("PULSEIRA_FISICA_1", preservedReal?.deviceId)
             assertFalse(preservedReal!!.isSimulatedDemo)
             assertEquals(ReadinessStatus.NOT_READY, vm.uiState.value.readiness)
+        }
+
+    @Test
+    fun `EmergencyViewModel triggers real SOS, exposes private link for copy and share, and revokes on close`() =
+        runTest(testDispatcher) {
+            val now = Instant.parse("2026-12-02T22:30:00Z")
+            val deviceRepo = InMemoryDeviceRepo()
+            val contactRepo = InMemoryContactRepo()
+            val historyRepo = InMemoryHistoryRepo()
+            val stateMachine = SosStateMachine(clock = { now })
+
+            deviceRepo.saveDevice(
+                PairedDevice(
+                    deviceId = "PULSEIRA-98D331F512AB",
+                    displayName = "Minha Pulseira SOS",
+                    bluetoothAddress = "98:D3:31:F5:12:AB",
+                    associationId = null,
+                    lastKnownBattery = 89,
+                    lastPhoneLocationState = PhoneLocationState.INACTIVE_OUTSIDE_SOS,
+                    lastPhoneLocationReceivedAt = null,
+                    lastSeenAt = now,
+                    connectionState = ConnectionState.CONNECTED,
+                    firmwareVersion = "1.0",
+                    isPrimary = true,
+                    isSimulatedDemo = false,
+                ),
+            )
+            contactRepo.saveContact(
+                EmergencyContact(
+                    contactId = "c-primary",
+                    name = "Ana Segurança",
+                    phoneE164 = "+5511999990001",
+                    isVerified = false,
+                    notificationOptIn = true,
+                    isPrimary = true,
+                ),
+            )
+
+            val fakeFirebaseClient = object : FirebaseRealtimeSessionClient {
+                override val isConfigured: Boolean = true
+                override suspend fun ensureAuthenticatedOwnerUid(): Result<String> = Result.success("uid-owner-1")
+                override suspend fun createSessionRecord(
+                    accessToken: String,
+                    authMeta: RemoteSessionAuthMeta,
+                    session: RemoteSessionPayload,
+                ): Result<Unit> = Result.success(Unit)
+
+                override suspend fun publishSampleAtomic(
+                    accessToken: String,
+                    sample: RemoteLocationSamplePayload,
+                    updatedAtEpochMs: Long,
+                    batteryPercentage: Int?,
+                ): Result<Unit> = Result.success(Unit)
+
+                override suspend fun updateSessionStatus(
+                    accessToken: String,
+                    fields: Map<String, Any>,
+                ): Result<Unit> = Result.success(Unit)
+            }
+
+            val firebaseBackend = FirebaseEmergencyBackendRepository(
+                isDemoMode = false,
+                portalBaseUrl = "https://pulseira-sos.web.app",
+                remoteClient = fakeFirebaseClient,
+                clock = { now },
+            )
+            val selectable = SelectableBleTransport(
+                physicalTransport = StubPhysicalTransport(),
+                demoSimulator = null,
+                startInSimulatorMode = false,
+            )
+            val bleCoordinator = BleSosCoordinator(
+                transport = selectable,
+                codec = ReferenceJsonBlePacketCodec(),
+                validator = BlePacketValidator(),
+                deviceRepository = deviceRepo,
+                contactRepository = contactRepo,
+                historyRepository = historyRepo,
+                backendContract = firebaseBackend,
+                stateMachine = stateMachine,
+                scope = backgroundScope,
+                clock = { now },
+            ).also { it.start() }
+
+            val locCoordinator = SosLocationCoordinator(
+                stateMachine = stateMachine,
+                realLocationProvider = object : PhoneLocationProvider {
+                    override fun currentAvailability() = PhoneLocationAvailability.AVAILABLE
+                    override fun observeLocation(config: LocationRequestConfig) = emptyFlow<PhoneLocationSample>()
+                    override suspend fun lastKnownLocation(maxAgeMs: Long) = null
+                },
+                demoLocationProvider = null,
+                deviceRepository = deviceRepo,
+                historyRepository = historyRepo,
+                backendContract = firebaseBackend,
+                notificationController = RecordingSosNotificationController(),
+                scope = backgroundScope,
+                clock = { now },
+            ).also { it.start() }
+
+            val vm = EmergencyViewModel(
+                stateMachine = stateMachine,
+                bleLinkContract = bleCoordinator,
+                locationCoordinator = locCoordinator,
+                notificationController = RecordingSosNotificationController(),
+                selectableTransport = selectable,
+                simulator = null,
+                demoLocationProvider = null,
+                deviceRepository = deviceRepo,
+                permissionStatusProvider = PermissionStatusProvider(isPermissionGranted = { true }, sdkIntProvider = { 35 }),
+                connectivityStatusProvider = ConnectivityStatusProvider(
+                    probeBluetoothAdapterPresent = { true },
+                    probeBluetoothEnabled = { true },
+                    probeInternetAvailable = { true },
+                    probeLocationServicesEnabled = { true },
+                ),
+                runtimeConfig = debugRuntimeConfig().copy(backendConfigured = true),
+                bleSosCoordinator = bleCoordinator,
+                contactRepository = contactRepo,
+            )
+            backgroundScope.launch(testDispatcher) { vm.uiState.collect {} }
+
+            vm.triggerRealAppSos()
+
+            assertTrue(vm.uiState.value.snapshot.isEmergencyActive)
+            val link = vm.uiState.value.activeTrackingUrl
+            assertNotNull(link)
+            assertTrue(link!!.startsWith("https://pulseira-sos.web.app/#token="))
+            assertNotNull(SosPrivateAccessTokenGenerator.extractTokenFromTrackingUrl(link))
+            assertEquals("PULSEIRA-98D331F512AB", vm.uiState.value.pairedBraceletId)
+            assertEquals("Ana Segurança", vm.uiState.value.primaryContactName)
+
+            val shareText = vm.buildEmergencyShareMessage()
+            assertNotNull(shareText)
+            assertTrue(shareText!!.contains(link))
+            assertTrue(shareText.contains("Minha Pulseira SOS"))
+
+            vm.onTrackingLinkCopied()
+            assertTrue(vm.uiState.value.lastActionFeedback.orEmpty().contains("copiado", ignoreCase = true))
+
+            vm.confirmAndCloseSession()
+            assertFalse(vm.uiState.value.snapshot.isEmergencyActive)
+            assertNull(vm.uiState.value.activeTrackingUrl)
         }
 
     private fun debugRuntimeConfig() = AppRuntimeConfig(

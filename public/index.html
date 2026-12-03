@@ -3,14 +3,16 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="referrer" content="no-referrer">
+  <meta name="robots" content="noindex, nofollow">
   <meta name="theme-color" content="#F0412E">
-  <title>Pulseira SOS — Acompanhamento de Emergência</title>
+  <title>Pulseira SOS — Acompanhamento Privado de Emergência</title>
 
   <link rel="icon" type="image/png" href="favicon.png">
   <link rel="apple-touch-icon" href="icon-192.png">
   <link rel="manifest" href="manifest.webmanifest">
 
-  <!-- Leaflet CSS -->
+  <!-- Leaflet CSS (carregado sem inicializar mapa/tiles até validação do token privado) -->
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin=""/>
   <!-- Google Fonts -->
   <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -21,48 +23,75 @@
 </head>
 <body>
   <div class="app-shell">
-    <!-- Top Demo Isolation Banner (visível no modo demonstração) -->
-    <div class="demo-isolation-bar" id="demoIsolationBar" role="status" aria-live="polite">
+    <!-- Top Demo Isolation Banner (oculto por padrão; visível somente em #demo=1 explícito) -->
+    <div class="demo-isolation-bar" id="demoIsolationBar" role="status" aria-live="polite" hidden>
       <div class="demo-bar-inner">
         <span class="demo-pill">MODO DEMONSTRAÇÃO</span>
-        <span class="demo-bar-text">Dados simulados para apresentação — nenhuma emergência real ou alerta externo foi disparado.</span>
+        <span class="demo-bar-text">Dados simulados locais — nenhuma sessão real ou localização do Firebase está sendo exibida.</span>
       </div>
     </div>
 
     <!-- Top Status Header -->
-    <header class="status-header is-active" id="alertHeader">
+    <header class="status-header is-neutral" id="alertHeader">
       <div class="status-header-left">
         <div class="brand-compact">
           <img src="icon-192.png" alt="Logo Pulseira SOS" class="brand-logo">
           <div>
             <span class="brand-name">Pulseira SOS</span>
-            <span class="brand-sub">Portal de Acompanhamento</span>
+            <span class="brand-sub">Portal Privado de Acompanhamento</span>
           </div>
         </div>
       </div>
 
       <div class="status-header-center">
         <span class="status-indicator-dot" id="headerPulseDot" aria-hidden="true"></span>
-        <span class="status-headline" id="headerStatusText">Emergência simulada ativa</span>
+        <span class="status-headline" id="headerStatusText">Acesso restrito por link privado</span>
       </div>
 
-      <div class="status-header-right">
-        <span class="session-chip">Sessão: <strong id="sessionIdLabel">DEMO-2026-01</strong></span>
-        <span class="updated-chip" id="lastUpdatedHeader">Atualizado agora</span>
+      <div class="status-header-right" id="headerMetadataGroup" hidden>
+        <span class="session-chip">Pulseira: <strong id="braceletIdLabel">—</strong></span>
+        <span class="updated-chip" id="lastUpdatedHeader">Aguardando leitura</span>
       </div>
     </header>
 
-    <!-- Main Layout -->
-    <main class="main-layout">
+    <!-- Gatekeeper Screen: exibida quando não há token válido, ou token inexistente/expirado/revogado -->
+    <main class="restricted-gate-layout" id="restrictedGateSection" aria-live="polite">
+      <section class="card restricted-gate-card">
+        <div class="restricted-lock-badge" id="gateIconBadge" aria-hidden="true">
+          <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
+            <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
+          </svg>
+        </div>
+        <span class="badge badge-danger" id="gateStatusBadge">Acesso restrito</span>
+        <h1 class="restricted-gate-title" id="gateTitle">Acesso exclusivo por link privado da pulseira</h1>
+        <p class="restricted-gate-desc" id="gateDescription">
+          Este portal não lista usuários, pulseiras ou sessões públicas. O mapa em tempo real só pode ser aberto por meio do link privado temporário gerado pelo aplicativo Android durante um SOS ativo.
+        </p>
+
+        <div class="notice-box restricted-security-note">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
+          </svg>
+          <span>Por privacidade e segurança, links encerrados, expirados ou inválidos bloqueiam imediatamente o carregamento do mapa e de qualquer coordenada.</span>
+        </div>
+
+        <div class="restricted-gate-actions" id="gateActions">
+          <button type="button" class="btn btn-secondary" id="btnRetryTokenCheck" hidden>Verificar link novamente</button>
+        </div>
+      </section>
+    </main>
+
+    <!-- Authorized Live Session Layout (permanece oculto até validação de token ativo) -->
+    <main class="main-layout" id="authorizedMainLayout" hidden>
       <!-- Info & Controls Column -->
       <aside class="sidebar" aria-label="Painel de acompanhamento">
-        <!-- State Feedback Containers (Loading / Empty / Error) -->
+        <!-- State Feedback Containers (Loading / Connection Notice) -->
         <section class="card state-feedback-card" id="portalFeedbackCard" hidden>
           <div class="state-feedback-icon" id="feedbackIcon" aria-hidden="true"></div>
-          <h2 class="state-feedback-title" id="feedbackTitle">Carregando sessão...</h2>
+          <h2 class="state-feedback-title" id="feedbackTitle">Verificando link...</h2>
           <p class="state-feedback-desc" id="feedbackDescription"></p>
           <div class="feedback-actions">
-            <button type="button" class="btn btn-primary" id="btnFeedbackPrimary">Abrir demonstração</button>
             <button type="button" class="btn btn-secondary" id="btnFeedbackSecondary" hidden>Tentar novamente</button>
           </div>
         </section>
@@ -74,27 +103,27 @@
             <div class="card-header">
               <div>
                 <h2>Situação do atendimento</h2>
-                <p class="card-subtitle" id="sessionSummarySubtitle">Acompanhamento de segurança pessoal</p>
+                <p class="card-subtitle" id="sessionSummarySubtitle">Acompanhamento autorizado por link privado</p>
               </div>
-              <span class="badge badge-danger" id="deviceStateBadge">Ativo (Demo)</span>
+              <span class="badge badge-danger" id="deviceStateBadge">Ativo</span>
             </div>
 
             <div class="info-grid">
               <div class="info-tile">
+                <span class="tile-label">Pulseira vinculada</span>
+                <span class="tile-value" id="braceletTileValue">—</span>
+              </div>
+              <div class="info-tile">
                 <span class="tile-label">Localização do celular</span>
-                <span class="tile-value" id="locationStatusValue">Disponível</span>
+                <span class="tile-value" id="locationStatusValue">Aguardando GPS</span>
               </div>
               <div class="info-tile">
                 <span class="tile-label">Precisão estimada</span>
-                <span class="tile-value" id="accuracyValue">± 6 m</span>
+                <span class="tile-value" id="accuracyValue">Aguardando</span>
               </div>
               <div class="info-tile">
-                <span class="tile-label">Origem da posição</span>
-                <span class="tile-value" id="originValue">Smartphone Android</span>
-              </div>
-              <div class="info-tile">
-                <span class="tile-label">Link público</span>
-                <span class="tile-value" id="linkStatusValue">Ativo (Demo)</span>
+                <span class="tile-label">Link privado</span>
+                <span class="tile-value" id="linkStatusValue">Válido em SOS</span>
               </div>
             </div>
 
@@ -104,7 +133,7 @@
                 <line x1="12" y1="16" x2="12" y2="12"></line>
                 <line x1="12" y1="8" x2="12.01" y2="8"></line>
               </svg>
-              <span>A pulseira aciona o pedido via Bluetooth Classic. A posição exibida pertence ao <strong>smartphone Android associado</strong> e é coletada somente enquanto a sessão estiver ativa.</span>
+              <span>A posição exibida pertence ao <strong>smartphone Android associado</strong> à pulseira (<span id="originTextSpan">GPS em tempo real</span>) e é interrompida assim que o SOS termina.</span>
             </div>
           </section>
 
@@ -113,9 +142,9 @@
             <div class="card-header">
               <div>
                 <h2>Última posição registrada</h2>
-                <p class="card-subtitle">Coordenadas compartilhadas pelo celular</p>
+                <p class="card-subtitle" id="coordsSubtitle">Aguardando primeira coordenada do smartphone</p>
               </div>
-              <button type="button" class="btn-icon" id="copyCoordsBtn" title="Copiar coordenadas" aria-label="Copiar coordenadas">
+              <button type="button" class="btn-icon" id="copyCoordsBtn" title="Copiar coordenadas" aria-label="Copiar coordenadas" disabled>
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
                   <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
                   <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
@@ -127,19 +156,19 @@
             <div class="coord-display" id="coordDisplayRow">
               <div class="coord-box">
                 <span class="coord-label">Latitude</span>
-                <span class="coord-val" id="latValue">-23.550520</span>
+                <span class="coord-val" id="latValue">—</span>
               </div>
               <div class="coord-box">
                 <span class="coord-label">Longitude</span>
-                <span class="coord-val" id="lngValue">-46.633308</span>
+                <span class="coord-val" id="lngValue">—</span>
               </div>
             </div>
 
             <p class="revoked-notice" id="revokedCoordsNotice" hidden>
-              Sessão encerrada: a coleta de localização foi interrompida e o acesso público às coordenadas foi revogado.
+              Sessão encerrada: a coleta de localização foi interrompida e o acesso por este link privado foi revogado.
             </p>
 
-            <a id="gmapsLink" href="https://www.google.com/maps/search/?api=1&query=-23.550520,-46.633308" target="_blank" rel="noopener noreferrer" class="btn btn-primary">
+            <a id="gmapsLink" aria-disabled="true" target="_blank" rel="noopener noreferrer" class="btn btn-primary">
               <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
                 <path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"></path>
                 <circle cx="12" cy="10" r="3"></circle>
@@ -153,7 +182,7 @@
             <div class="card-header">
               <div>
                 <h2>Linha do tempo</h2>
-                <p class="card-subtitle">Registros recentes da sessão</p>
+                <p class="card-subtitle">Atualizações desta sessão</p>
               </div>
               <span class="counter-pill" id="logCounter">0 registros</span>
             </div>
@@ -161,12 +190,12 @@
           </section>
         </div>
 
-        <!-- Isolated Demo Controls Accordion -->
-        <details class="card demo-controls-card" open>
+        <!-- Isolated Demo Controls Accordion (visível SOMENTE quando #demo=1 é aberto explicitamente) -->
+        <details class="card demo-controls-card" id="demoControlsCard" hidden>
           <summary class="demo-controls-summary">
             <div>
               <strong>Controles de demonstração</strong>
-              <span class="demo-summary-sub">Simule estados do atendimento sem pulseira física</span>
+              <span class="demo-summary-sub">Simule estados do atendimento sem Firebase real</span>
             </div>
             <span class="badge badge-demo">Simulador</span>
           </summary>
@@ -183,27 +212,24 @@
               <button type="button" class="btn-chip is-selected" data-state-btn="active">Emergência ativa</button>
               <button type="button" class="btn-chip" data-state-btn="location_unavailable">Sem localização</button>
               <button type="button" class="btn-chip" data-state-btn="closed">Sessão encerrada</button>
-              <button type="button" class="btn-chip" data-state-btn="loading">Carregando</button>
-              <button type="button" class="btn-chip" data-state-btn="empty">Sem sessão</button>
-              <button type="button" class="btn-chip" data-state-btn="error">Falha de conexão</button>
             </div>
           </div>
         </details>
       </aside>
 
       <!-- Map Section -->
-      <section class="map-section" aria-label="Mapa de localização">
+      <section class="map-section" id="mapSection" aria-label="Mapa de localização">
         <div id="map"></div>
 
         <div class="map-revoked-overlay" id="mapRevokedOverlay" hidden>
           <div class="map-overlay-card">
-            <h3>Compartilhamento encerrado</h3>
-            <p>Esta sessão foi finalizada pelo usuário. O link de acompanhamento foi revogado e novas posições não são mais recebidas.</p>
+            <h3 id="mapOverlayTitle">Compartilhamento encerrado</h3>
+            <p id="mapOverlayMessage">Esta sessão foi finalizada ou expirou. O link privado foi revogado e novas posições não são mais exibidas.</p>
           </div>
         </div>
 
         <div class="map-overlay-top-right">
-          <button type="button" class="btn-floating" id="btnRecenter" title="Centralizar mapa na posição atual">
+          <button type="button" class="btn-floating" id="btnRecenter" title="Centralizar mapa na posição atual" disabled>
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
               <circle cx="12" cy="12" r="10"></circle>
               <circle cx="12" cy="12" r="3"></circle>
@@ -218,6 +244,10 @@
             <span>Posição do celular</span>
           </div>
           <div class="legend-item">
+            <span class="legend-circle accuracy" aria-hidden="true"></span>
+            <span>Raio de precisão GPS</span>
+          </div>
+          <div class="legend-item">
             <span class="legend-line trail" aria-hidden="true"></span>
             <span>Trajeto recente</span>
           </div>
@@ -228,6 +258,7 @@
 
   <!-- Leaflet JS -->
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
-  <script src="app.js"></script>
+  <script src="firebase-config.js"></script>
+  <script type="module" src="app.js"></script>
 </body>
 </html>

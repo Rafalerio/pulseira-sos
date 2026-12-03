@@ -194,6 +194,7 @@ class SosSessionRecoveryManager(
                 lastLocationSequence = latest.lastLocationSequence,
                 reasonNote = reason,
                 isSimulatedSession = latest.isSimulatedDemo,
+                trackingUrl = latest.trackingUrl,
             ),
         )
 

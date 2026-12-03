@@ -417,4 +417,55 @@ class SosLocationCoordinatorTest {
             assertEquals(0, h.savedSamples.size)
             assertEquals(PhoneLocationState.STALE, h.stateMachine.snapshot.value.phoneLocationState)
         }
+
+    @Test
+    fun `recovers seamlessly when GPS is disabled mid-SOS and later re-enabled by user`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val h = Harness(initialAvailability = PhoneLocationAvailability.AVAILABLE)
+            val coordinator = SosLocationCoordinator(
+                stateMachine = h.stateMachine,
+                realLocationProvider = h.realProvider,
+                demoLocationProvider = h.demoProvider,
+                deviceRepository = h.deviceRepo,
+                historyRepository = h.historyRepo,
+                backendContract = h.backend,
+                serviceController = h.serviceController,
+                notificationController = h.notificationController,
+                scope = backgroundScope,
+                clock = { h.now },
+            ).also { it.start() }
+
+            h.startActiveSos(eventId = "evt-mid-gps", emergencyId = "em-mid-gps")
+            assertEquals(LocationCaptureState.CAPTURING, coordinator.captureSnapshot.value.captureState)
+
+            // Usuário desliga o GPS durante o SOS ativo
+            h.realProvider.setAvailability(PhoneLocationAvailability.PROVIDER_DISABLED)
+            coordinator.refreshAvailability()
+
+            assertEquals(SosState.DEGRADED, h.stateMachine.snapshot.value.state)
+            assertEquals(PhoneLocationState.PROVIDER_DISABLED, h.stateMachine.snapshot.value.phoneLocationState)
+            assertEquals(LocationCaptureState.DEGRADED_PROVIDER_DISABLED, coordinator.captureSnapshot.value.captureState)
+            assertEquals(0, h.realProvider.activeSubscriberCount)
+
+            // Usuário religa o GPS -> retomada imediata da captura real
+            h.realProvider.setAvailability(PhoneLocationAvailability.AVAILABLE)
+            coordinator.refreshAvailability()
+
+            assertEquals(LocationCaptureState.CAPTURING, coordinator.captureSnapshot.value.captureState)
+            assertEquals(1, h.realProvider.activeSubscriberCount)
+
+            h.realProvider.emitSample(
+                PhoneLocationSample(
+                    latitude = -23.55052,
+                    longitude = -46.633308,
+                    accuracyMeters = 5.0f,
+                    capturedAt = h.now,
+                    receivedAt = h.now,
+                    provider = "gps",
+                    isMock = false,
+                ),
+            )
+            assertEquals(SosState.TRACKING, h.stateMachine.snapshot.value.state)
+            assertEquals(1, h.savedSamples.size)
+        }
 }

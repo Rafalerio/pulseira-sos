@@ -8,6 +8,7 @@ import br.edu.pulseirasos.android.domain.model.PairedDevice
 import br.edu.pulseirasos.android.domain.model.PendingOperation
 import br.edu.pulseirasos.android.domain.model.PersistedLocationSample
 import br.edu.pulseirasos.android.domain.model.PhoneLocationSample
+import br.edu.pulseirasos.android.domain.model.PhoneLocationState
 import br.edu.pulseirasos.android.domain.model.SosEvent
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
@@ -70,6 +71,7 @@ interface BleLinkContract {
 enum class AlertGatewayMode {
     UNCONFIGURED,
     DEMO_MOCK,
+    FIREBASE_REALTIME,
 }
 
 data class BackendCreateSessionRequest(
@@ -78,6 +80,9 @@ data class BackendCreateSessionRequest(
     val protocolVersion: Int,
     val deviceSequence: Long,
     val contactId: String,
+    val deviceName: String? = null,
+    val batteryPercentage: Int? = null,
+    val existingTrackingUrl: String? = null,
 )
 
 data class BackendCreateSessionResponse(
@@ -97,4 +102,27 @@ interface EmergencyBackendContract {
     suspend fun createEmergency(request: BackendCreateSessionRequest): Result<BackendCreateSessionResponse>
     suspend fun publishLocation(emergencyId: String, sample: PhoneLocationSample): Result<Unit>
     suspend fun requestCloseEmergency(emergencyId: String): Result<Unit>
+
+    fun prepareLocalSessionTrackingUrl(
+        eventId: String,
+        deviceId: String,
+        deviceName: String? = null,
+        batteryPercentage: Int? = null,
+    ): String? = null
+
+    fun restoreActiveSessionContext(
+        session: EmergencySession,
+        deviceId: String,
+        deviceName: String? = null,
+        batteryPercentage: Int? = null,
+    ) = Unit
+
+    suspend fun syncSessionLocationState(
+        emergencyId: String,
+        locationState: PhoneLocationState,
+        batteryPercentage: Int? = null,
+    ): Result<Unit> = Result.success(Unit)
+
+    suspend fun notifySessionExpired(emergencyId: String): Result<Unit> =
+        requestCloseEmergency(emergencyId)
 }

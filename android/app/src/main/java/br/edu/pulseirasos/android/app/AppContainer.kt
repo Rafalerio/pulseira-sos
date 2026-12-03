@@ -15,10 +15,12 @@ import br.edu.pulseirasos.android.core.location.SosServiceController
 import br.edu.pulseirasos.android.core.location.SosSessionRecoveryManager
 import br.edu.pulseirasos.android.core.notification.SosNotificationController
 import br.edu.pulseirasos.android.data.local.SosDatabase
+import br.edu.pulseirasos.android.data.remote.AndroidFirebaseRealtimeSessionClient
+import br.edu.pulseirasos.android.data.remote.FirebaseEmergencyBackendRepository
+import br.edu.pulseirasos.android.data.remote.FirebaseRealtimeSessionClient
 import br.edu.pulseirasos.android.data.repository.RoomContactRepository
 import br.edu.pulseirasos.android.data.repository.RoomDeviceRepository
 import br.edu.pulseirasos.android.data.repository.RoomSosHistoryRepository
-import br.edu.pulseirasos.android.data.repository.Stage4EmergencyBackendContract
 import br.edu.pulseirasos.android.domain.model.PhoneLocationAvailability
 import br.edu.pulseirasos.android.domain.model.PhoneLocationProvider
 import br.edu.pulseirasos.android.domain.repository.BleLinkContract
@@ -47,7 +49,13 @@ class AppContainer(
 ) {
     private val appScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
-    val runtimeConfig: AppRuntimeConfig = AppRuntimeConfig.fromBuildConfig()
+    private val baseRuntimeConfig: AppRuntimeConfig = AppRuntimeConfig.fromBuildConfig(context)
+    private val firebaseRealtimeClient: FirebaseRealtimeSessionClient =
+        AndroidFirebaseRealtimeSessionClient(context, baseRuntimeConfig)
+
+    val runtimeConfig: AppRuntimeConfig = baseRuntimeConfig.copy(
+        backendConfigured = baseRuntimeConfig.backendConfigured || firebaseRealtimeClient.isConfigured,
+    )
 
     val permissionStatusProvider: PermissionStatusProvider = PermissionStatusProvider(context)
     val connectivityStatusProvider: ConnectivityStatusProvider = ConnectivityStatusProvider(context)
@@ -67,7 +75,11 @@ class AppContainer(
         pendingDao = database.pendingOperationDao(),
     )
 
-    val backendContract: EmergencyBackendContract = Stage4EmergencyBackendContract(runtimeConfig.isDemoMode)
+    val backendContract: EmergencyBackendContract = FirebaseEmergencyBackendRepository(
+        isDemoMode = runtimeConfig.isDemoMode,
+        portalBaseUrl = runtimeConfig.webPortalBaseUrl,
+        remoteClient = firebaseRealtimeClient,
+    )
     val sosStateMachine: SosStateMachine = SosStateMachine()
     val serviceController: SosServiceController = AndroidSosServiceController(context)
     val sosNotificationController: SosNotificationController = AndroidSosNotificationController(

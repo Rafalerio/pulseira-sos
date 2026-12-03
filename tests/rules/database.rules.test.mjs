@@ -7,7 +7,17 @@ import {
   assertSucceeds,
   initializeTestEnvironment,
 } from '@firebase/rules-unit-testing';
-import { get, ref, remove, serverTimestamp, set, update } from 'firebase/database';
+import {
+  get,
+  limitToFirst,
+  orderByKey,
+  query,
+  ref,
+  remove,
+  serverTimestamp,
+  set,
+  update,
+} from 'firebase/database';
 
 const PROJECT_ID = 'demo-pulseira-sos';
 const RULES_PATH = path.resolve(process.cwd(), 'database.rules.json');
@@ -612,6 +622,301 @@ describe('Realtime Database Security Rules — Pulseira SOS (Etapa 05.1 — Phon
       });
       await assertFails(remove(ref(dbA, 'trackingSessions/em-reduced-past/current')));
       await assertFails(remove(ref(dbA, 'trackingSessions/em-reduced-past/samples')));
+    });
+  });
+
+  describe('5. Acesso estrito por link privado vinculado à pulseira (/privateSessions/$accessToken)', () => {
+    const VALID_TOKEN_A = 'pSos_9fK3vR8xL2mN7qW4zT6yB1cD5gH0jP8sU3vX6a';
+    const VALID_TOKEN_B = 'pSos_2bM9nQ4wE7rT1yU6iO0pA5sD8fG3hJ7kL4zX9c';
+    const NON_EXISTENT_TOKEN = 'pSos_00000000000000000000000000000000000000';
+
+    function makePrivateSample(sequence, deviceId = 'WRIST-A1', eventId = DEFAULT_EVENT_ID, overrides = {}) {
+      return {
+        ...makePhoneSample(sequence, { sessionEventId: eventId }),
+        deviceId,
+        ...overrides,
+      };
+    }
+
+    async function createPrivateSessionAsOwner({
+      ownerUid = USER_A,
+      token = VALID_TOKEN_A,
+      emergencyId = 'sos-evt-a1',
+      deviceId = 'WRIST-A1',
+      eventId = DEFAULT_EVENT_ID,
+      startedAt = Date.now() - 5_000,
+      expiresAt = startedAt + ONE_HOUR_MS,
+    } = {}) {
+      const ownerDb = testEnv.authenticatedContext(ownerUid).database();
+      await assertSucceeds(
+        set(ref(ownerDb, `privateSessions/${token}/authMeta`), {
+          ownerId: ownerUid,
+          emergencyId,
+          deviceId,
+          eventId,
+          createdAt: Date.now(),
+        }),
+      );
+      await assertSucceeds(
+        set(ref(ownerDb, `privateSessions/${token}/session`), {
+          emergencyId,
+          deviceId,
+          deviceName: `Pulseira ${deviceId}`,
+          eventId,
+          status: 'ACTIVE',
+          phoneLocationState: 'WAITING_PROVIDER',
+          batteryPercentage: 88,
+          startedAt,
+          expiresAt,
+          updatedAt: startedAt,
+          revoked: false,
+        }),
+      );
+      const sample1 = makePrivateSample(1, deviceId, eventId, {
+        capturedAt: startedAt + 1_000,
+        receivedAt: startedAt + 1_500,
+      });
+      await assertSucceeds(
+        update(ref(ownerDb, `privateSessions/${token}`), {
+          current: sample1,
+          'samples/1': sample1,
+          'session/phoneLocationState': 'VALID',
+          'session/updatedAt': sample1.receivedAt,
+        }),
+      );
+    }
+
+    it('impede terceiro sem o token (autenticado ou anônimo) de ler raiz, listar sessões ou sondar tokens inexistentes', async () => {
+      await createPrivateSessionAsOwner();
+
+      const unauthDb = testEnv.unauthenticatedContext().database();
+      const thirdPartyDb = testEnv.authenticatedContext(USER_B).database();
+
+      // Bloqueia leitura na raiz e listagem/queries na coleção pai privateSessions
+      await assertFails(get(ref(unauthDb, '/')));
+      await assertFails(get(ref(unauthDb, 'privateSessions')));
+      await assertFails(get(query(ref(unauthDb, 'privateSessions'), orderByKey(), limitToFirst(1))));
+
+      await assertFails(get(ref(thirdPartyDb, '/')));
+      await assertFails(get(ref(thirdPartyDb, 'privateSessions')));
+      await assertFails(get(query(ref(thirdPartyDb, 'privateSessions'), orderByKey(), limitToFirst(1))));
+
+      // Bloqueia leitura do nó pai $accessToken (protege authMeta/ownerId) e de tokens inexistentes/curtos
+      await assertFails(get(ref(unauthDb, `privateSessions/${VALID_TOKEN_A}`)));
+      await assertFails(get(ref(unauthDb, `privateSessions/${VALID_TOKEN_A}/authMeta`)));
+      await assertFails(get(ref(thirdPartyDb, `privateSessions/${VALID_TOKEN_A}/authMeta`)));
+
+      await assertFails(get(ref(unauthDb, `privateSessions/${NON_EXISTENT_TOKEN}/session`)));
+      await assertFails(get(ref(unauthDb, `privateSessions/${NON_EXISTENT_TOKEN}/current`)));
+      await assertFails(get(ref(unauthDb, `privateSessions/${NON_EXISTENT_TOKEN}/samples`)));
+      await assertFails(get(ref(unauthDb, 'privateSessions/curto/session')));
+    });
+
+    it('permite a quem possui o token válido ler exclusivamente os dados daquela sessão vinculada à pulseira (sem escrita e sem ler outras pulseiras)', async () => {
+      await createPrivateSessionAsOwner({
+        ownerUid: USER_A,
+        token: VALID_TOKEN_A,
+        emergencyId: 'sos-evt-a1',
+        deviceId: 'WRIST-A1',
+        eventId: 'evt-a1',
+      });
+      await createPrivateSessionAsOwner({
+        ownerUid: USER_B,
+        token: VALID_TOKEN_B,
+        emergencyId: 'sos-evt-b2',
+        deviceId: 'WRIST-B2',
+        eventId: 'evt-b2',
+      });
+
+      const visitorWithTokenADb = testEnv.unauthenticatedContext().database();
+
+      // Leitura permitida apenas para os subnós públicos autorizados pelo VALID_TOKEN_A
+      const sessionSnap = await assertSucceeds(
+        get(ref(visitorWithTokenADb, `privateSessions/${VALID_TOKEN_A}/session`)),
+      );
+      const currentSnap = await assertSucceeds(
+        get(ref(visitorWithTokenADb, `privateSessions/${VALID_TOKEN_A}/current`)),
+      );
+      const samplesSnap = await assertSucceeds(
+        get(ref(visitorWithTokenADb, `privateSessions/${VALID_TOKEN_A}/samples`)),
+      );
+
+      assert.equal(sessionSnap.val().deviceId, 'WRIST-A1');
+      assert.equal(sessionSnap.val().status, 'ACTIVE');
+      assert.equal(currentSnap.val().deviceId, 'WRIST-A1');
+      assert.equal(currentSnap.val().latitude, -23.55052);
+      assert.ok(samplesSnap.val()['1']);
+
+      // Mesmo com VALID_TOKEN_A em mãos, NÃO pode ler authMeta (ownerId), NÃO pode listar privateSessions e NÃO pode escrever/excluir
+      await assertFails(get(ref(visitorWithTokenADb, `privateSessions/${VALID_TOKEN_A}/authMeta`)));
+      await assertFails(get(ref(visitorWithTokenADb, 'privateSessions')));
+      await assertFails(
+        set(
+          ref(visitorWithTokenADb, `privateSessions/${VALID_TOKEN_A}/current`),
+          makePrivateSample(2, 'WRIST-A1', 'evt-a1'),
+        ),
+      );
+      await assertFails(
+        update(ref(visitorWithTokenADb, `privateSessions/${VALID_TOKEN_A}/session`), {
+          status: 'CLOSED',
+        }),
+      );
+      await assertFails(remove(ref(visitorWithTokenADb, `privateSessions/${VALID_TOKEN_A}/current`)));
+    });
+
+    it('rejeita tokens fracos, escritas por terceiros, coordenadas fora de faixa, isMock=true, origem inválida e sequência regressiva', async () => {
+      await createPrivateSessionAsOwner();
+      const dbA = testEnv.authenticatedContext(USER_A).database();
+      const dbB = testEnv.authenticatedContext(USER_B).database();
+
+      // Rejeita token curto (< 22 chars / baixa entropia)
+      await assertFails(
+        set(ref(dbA, 'privateSessions/token-curto-123/authMeta'), {
+          ownerId: USER_A,
+          emergencyId: 'sos-weak',
+          deviceId: 'WRIST-A1',
+          eventId: 'evt-weak',
+          createdAt: Date.now(),
+        }),
+      );
+
+      // Impede Usuário B de sobrescrever authMeta, encerrar sessão ou injetar coordenadas no token do Usuário A
+      await assertFails(
+        set(ref(dbB, `privateSessions/${VALID_TOKEN_A}/authMeta`), {
+          ownerId: USER_B,
+          emergencyId: 'sos-evt-a1',
+          deviceId: 'WRIST-A1',
+          eventId: DEFAULT_EVENT_ID,
+          createdAt: Date.now(),
+        }),
+      );
+      await assertFails(
+        set(
+          ref(dbB, `privateSessions/${VALID_TOKEN_A}/current`),
+          makePrivateSample(2, 'WRIST-A1', DEFAULT_EVENT_ID),
+        ),
+      );
+
+      // Rejeita coordenadas fora dos limites [-90..90] e [-180..180] e precisão inválida
+      await assertFails(
+        set(
+          ref(dbA, `privateSessions/${VALID_TOKEN_A}/current`),
+          makePrivateSample(2, 'WRIST-A1', DEFAULT_EVENT_ID, { latitude: 91.5 }),
+        ),
+      );
+      await assertFails(
+        set(
+          ref(dbA, `privateSessions/${VALID_TOKEN_A}/current`),
+          makePrivateSample(2, 'WRIST-A1', DEFAULT_EVENT_ID, { latitude: -90.1 }),
+        ),
+      );
+      await assertFails(
+        set(
+          ref(dbA, `privateSessions/${VALID_TOKEN_A}/current`),
+          makePrivateSample(2, 'WRIST-A1', DEFAULT_EVENT_ID, { longitude: 180.5 }),
+        ),
+      );
+      await assertFails(
+        set(
+          ref(dbA, `privateSessions/${VALID_TOKEN_A}/current`),
+          makePrivateSample(2, 'WRIST-A1', DEFAULT_EVENT_ID, { longitude: -181 }),
+        ),
+      );
+      await assertFails(
+        set(
+          ref(dbA, `privateSessions/${VALID_TOKEN_A}/current`),
+          makePrivateSample(2, 'WRIST-A1', DEFAULT_EVENT_ID, { accuracyMeters: -5 }),
+        ),
+      );
+
+      // Rejeita isMock=true, DEMO_MOCK_PHONE, origem diferente de PHONE, deviceId divergente e sequência repetida
+      await assertFails(
+        set(
+          ref(dbA, `privateSessions/${VALID_TOKEN_A}/current`),
+          makePrivateSample(2, 'WRIST-A1', DEFAULT_EVENT_ID, { isMock: true }),
+        ),
+      );
+      await assertFails(
+        set(
+          ref(dbA, `privateSessions/${VALID_TOKEN_A}/current`),
+          makePrivateSample(2, 'WRIST-A1', DEFAULT_EVENT_ID, { provider: 'DEMO_MOCK_PHONE' }),
+        ),
+      );
+      await assertFails(
+        set(
+          ref(dbA, `privateSessions/${VALID_TOKEN_A}/current`),
+          makePrivateSample(2, 'WRIST-A1', DEFAULT_EVENT_ID, { origin: 'ARDUINO' }),
+        ),
+      );
+      await assertFails(
+        set(
+          ref(dbA, `privateSessions/${VALID_TOKEN_A}/current`),
+          makePrivateSample(2, 'WRIST-OUTRA', DEFAULT_EVENT_ID),
+        ),
+      );
+      await assertFails(
+        set(
+          ref(dbA, `privateSessions/${VALID_TOKEN_A}/current`),
+          makePrivateSample(1, 'WRIST-A1', DEFAULT_EVENT_ID),
+        ),
+      );
+
+      // Aceita nova amostra real válida com atualização atômica multi-path
+      const validSample2 = makePrivateSample(2, 'WRIST-A1', DEFAULT_EVENT_ID, {
+        latitude: -23.5512,
+        longitude: -46.6341,
+        accuracyMeters: 4.8,
+      });
+      await assertSucceeds(
+        update(ref(dbA, `privateSessions/${VALID_TOKEN_A}`), {
+          current: validSample2,
+          'samples/2': validSample2,
+          'session/phoneLocationState': 'VALID',
+          'session/updatedAt': validSample2.receivedAt,
+        }),
+      );
+    });
+
+    it('revoga imediatamente a leitura pelo link privado ao encerrar o SOS e bloqueia novas escritas', async () => {
+      await createPrivateSessionAsOwner();
+      const dbA = testEnv.authenticatedContext(USER_A).database();
+      const visitorDb = testEnv.unauthenticatedContext().database();
+
+      // Antes de encerrar: leitura permitida pelo token válido
+      await assertSucceeds(get(ref(visitorDb, `privateSessions/${VALID_TOKEN_A}/current`)));
+
+      // Proprietário encerra a sessão SOS
+      const endedAt = Date.now();
+      await assertSucceeds(
+        update(ref(dbA, `privateSessions/${VALID_TOKEN_A}/session`), {
+          status: 'CLOSED',
+          phoneLocationState: 'INACTIVE_OUTSIDE_SOS',
+          revoked: true,
+          endedAt,
+          coordinateRetentionUntil: endedAt + NINETY_SIX_HOURS_MS,
+          updatedAt: endedAt,
+        }),
+      );
+
+      // Leitura externa revogada no mesmo instante (inclusive para quem tinha o link)
+      await assertFails(get(ref(visitorDb, `privateSessions/${VALID_TOKEN_A}/session`)));
+      await assertFails(get(ref(visitorDb, `privateSessions/${VALID_TOKEN_A}/current`)));
+      await assertFails(get(ref(visitorDb, `privateSessions/${VALID_TOKEN_A}/samples`)));
+
+      // Novas coordenadas e reabertura da sessão bloqueadas
+      await assertFails(
+        set(
+          ref(dbA, `privateSessions/${VALID_TOKEN_A}/current`),
+          makePrivateSample(3, 'WRIST-A1', DEFAULT_EVENT_ID),
+        ),
+      );
+      await assertFails(
+        update(ref(dbA, `privateSessions/${VALID_TOKEN_A}/session`), {
+          status: 'ACTIVE',
+          revoked: false,
+          updatedAt: Date.now(),
+        }),
+      );
     });
   });
 });

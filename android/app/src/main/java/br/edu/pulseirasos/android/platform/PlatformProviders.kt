@@ -22,6 +22,7 @@ import androidx.core.location.LocationManagerCompat
 import br.edu.pulseirasos.android.BuildConfig
 import br.edu.pulseirasos.android.core.location.AppForegroundStateProvider
 import br.edu.pulseirasos.android.platform.bluetooth.ClassicSppConfig
+import com.google.firebase.FirebaseApp
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -37,10 +38,30 @@ data class AppRuntimeConfig(
     val classicSppConfig: ClassicSppConfig = ClassicSppConfig(),
     val bleContractConfigured: Boolean = classicSppConfig.isConfigured,
     val backendConfigured: Boolean,
+    val webPortalBaseUrl: String = "https://pulseira-sos.web.app",
+    val firebaseDatabaseUrl: String = "",
+    val firebaseProjectId: String = "",
+    val firebaseAppId: String = "",
+    val firebaseApiKey: String = "",
+    val firebaseEmulatorHost: String = "",
 ) {
     companion object {
-        fun fromBuildConfig(): AppRuntimeConfig {
+        fun fromBuildConfig(context: Context? = null): AppRuntimeConfig {
             val sppConfig = ClassicSppConfig()
+            val hasGoogleServicesApp = if (context != null && !BuildConfig.IS_DEMO_MODE) {
+                runCatching { FirebaseApp.getApps(context.applicationContext).isNotEmpty() }.getOrDefault(false)
+            } else {
+                false
+            }
+            val hasExplicitFirebaseProps = !BuildConfig.IS_DEMO_MODE && (
+                (BuildConfig.FIREBASE_PROJECT_ID.isNotBlank() &&
+                    BuildConfig.FIREBASE_APP_ID.isNotBlank() &&
+                    BuildConfig.FIREBASE_API_KEY.isNotBlank()) ||
+                    BuildConfig.FIREBASE_EMULATOR_HOST.isNotBlank()
+                )
+            val legacyUrlConfigured = BuildConfig.BACKEND_BASE_URL != "UNCONFIGURED" &&
+                BuildConfig.BACKEND_BASE_URL != "DEMO_MOCK_LOCAL"
+
             return AppRuntimeConfig(
                 buildModeLabel = BuildConfig.BUILD_MODE_LABEL,
                 isDemoMode = BuildConfig.IS_DEMO_MODE,
@@ -51,8 +72,13 @@ data class AppRuntimeConfig(
                 coordinateRetentionHours = BuildConfig.COORDINATE_RETENTION_HOURS,
                 classicSppConfig = sppConfig,
                 bleContractConfigured = sppConfig.isConfigured,
-                backendConfigured = BuildConfig.BACKEND_BASE_URL != "UNCONFIGURED" &&
-                        BuildConfig.BACKEND_BASE_URL != "DEMO_MOCK_LOCAL",
+                backendConfigured = hasGoogleServicesApp || hasExplicitFirebaseProps || legacyUrlConfigured,
+                webPortalBaseUrl = BuildConfig.WEB_PORTAL_BASE_URL,
+                firebaseDatabaseUrl = BuildConfig.FIREBASE_DATABASE_URL,
+                firebaseProjectId = BuildConfig.FIREBASE_PROJECT_ID,
+                firebaseAppId = BuildConfig.FIREBASE_APP_ID,
+                firebaseApiKey = BuildConfig.FIREBASE_API_KEY,
+                firebaseEmulatorHost = BuildConfig.FIREBASE_EMULATOR_HOST,
             )
         }
     }
@@ -217,9 +243,15 @@ data class PermissionSnapshot(
     val emergencyChannelImportance: Int = NotificationManager.IMPORTANCE_HIGH,
     val fineLocationGranted: Boolean = false,
     val coarseLocationGranted: Boolean = false,
+    val foregroundServiceLocationRequired: Boolean = false,
+    val foregroundServiceLocationGranted: Boolean = true,
 ) {
     val anyLocationPermissionGranted: Boolean
         get() = fineLocationGranted || coarseLocationGranted
+
+    val canRunForegroundLocationCapture: Boolean
+        get() = anyLocationPermissionGranted &&
+                (!foregroundServiceLocationRequired || foregroundServiceLocationGranted)
 
     val isEmergencyChannelEnabled: Boolean
         get() = emergencyChannelState == EmergencyChannelState.ENABLED_HIGH ||
@@ -277,6 +309,7 @@ class PermissionStatusProvider internal constructor(
             groupBlocked = false,
         )
     },
+    private val isForegroundServiceLocationGranted: () -> Boolean = { true },
 ) {
     constructor(context: Context) : this(
         isPermissionGranted = { permission ->
@@ -333,6 +366,16 @@ class PermissionStatusProvider internal constructor(
                 }
             }
         },
+        isForegroundServiceLocationGranted = {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.FOREGROUND_SERVICE_LOCATION,
+                ) == PackageManager.PERMISSION_GRANTED
+            } else {
+                true
+            }
+        },
     )
 
     fun currentSnapshot(): PermissionSnapshot {
@@ -381,6 +424,12 @@ class PermissionStatusProvider internal constructor(
 
         val fineGranted = isPermissionGranted(Manifest.permission.ACCESS_FINE_LOCATION)
         val coarseGranted = isPermissionGranted(Manifest.permission.ACCESS_COARSE_LOCATION)
+        val fgsLocationRequired = sdkInt >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
+        val fgsLocationGranted = if (fgsLocationRequired) {
+            runCatching { isForegroundServiceLocationGranted() }.getOrDefault(true)
+        } else {
+            true
+        }
 
         return PermissionSnapshot(
             bluetoothConnectRequired = btRequired,
@@ -392,6 +441,8 @@ class PermissionStatusProvider internal constructor(
             emergencyChannelImportance = channelProbe.importance,
             fineLocationGranted = fineGranted,
             coarseLocationGranted = coarseGranted,
+            foregroundServiceLocationRequired = fgsLocationRequired,
+            foregroundServiceLocationGranted = fgsLocationGranted,
         )
     }
 
