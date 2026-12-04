@@ -304,7 +304,8 @@ class RestFirestoreFacade {
 
     const body = { structuredQuery };
     if (transaction) body.transaction = transaction;
-    const result = await this._request(parentPath + ':runQuery', {
+    const queryUrl = 'https://firestore.googleapis.com/v1/' + parentPath + ':runQuery';
+    const result = await this._request(queryUrl, {
       method: 'POST',
       body: JSON.stringify(body),
     });
