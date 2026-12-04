@@ -234,6 +234,72 @@ body {
   min-height: 0;
 }
 
+.main-layout[hidden],
+.restricted-gate-layout[hidden],
+.demo-isolation-bar[hidden],
+.demo-controls-card[hidden],
+.status-header-right[hidden] {
+  display: none !important;
+}
+
+/* Restricted Private-Link Gatekeeper */
+.restricted-gate-layout {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 28px 18px;
+}
+
+.restricted-gate-card {
+  max-width: 520px;
+  width: 100%;
+  padding: 32px 26px;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  box-shadow: 0 12px 32px rgba(28, 25, 23, 0.06);
+}
+
+.restricted-lock-badge {
+  width: 60px;
+  height: 60px;
+  border-radius: 50%;
+  background-color: var(--brand-soft);
+  border: 1px solid var(--brand-border);
+  color: var(--brand-dark);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.restricted-gate-title {
+  font-size: 1.25rem;
+  font-weight: 800;
+  color: var(--text-primary);
+  line-height: 1.3;
+}
+
+.restricted-gate-desc {
+  font-size: 0.9rem;
+  color: var(--text-secondary);
+  max-width: 440px;
+}
+
+.restricted-security-note {
+  text-align: left;
+  width: 100%;
+}
+
+.restricted-gate-actions {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
 .sidebar {
   width: 420px;
   max-width: 100%;
@@ -742,6 +808,14 @@ body {
   border-radius: 50%;
   background: var(--brand);
   box-shadow: 0 0 0 3px var(--brand-soft);
+}
+
+.legend-circle.accuracy {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: rgba(240, 65, 46, 0.16);
+  border: 1.5px solid var(--brand);
 }
 
 .legend-line.trail {

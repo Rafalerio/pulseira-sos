@@ -82,6 +82,9 @@ interface EmergencySessionDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(session: EmergencySessionEntity)
+
+    @Query("DELETE FROM emergency_sessions WHERE emergencyId = :emergencyId")
+    suspend fun deleteById(emergencyId: String)
 }
 
 @Dao
@@ -95,6 +98,34 @@ interface SessionLocationSampleDao {
         """,
     )
     suspend fun getReadableSamplesForSession(emergencyId: String, nowEpochMs: Long): List<SessionLocationSampleEntity>
+
+    @Query(
+        """
+        SELECT * FROM session_location_samples
+        WHERE eventId = :eventId
+          AND syncStatus = 'PENDING_BACKEND'
+        ORDER BY sequence ASC
+        """,
+    )
+    suspend fun getPendingSamplesForEvent(eventId: String): List<SessionLocationSampleEntity>
+
+    @Query(
+        """
+        UPDATE session_location_samples
+        SET syncStatus = :syncStatus
+        WHERE sampleId = :sampleId
+        """,
+    )
+    suspend fun updateSyncStatus(sampleId: String, syncStatus: String)
+
+    @Query(
+        """
+        UPDATE session_location_samples
+        SET emergencyId = :remoteEmergencyId
+        WHERE emergencyId = :localEmergencyId
+        """,
+    )
+    suspend fun reassignEmergencyId(localEmergencyId: String, remoteEmergencyId: String)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(sample: SessionLocationSampleEntity)
@@ -124,6 +155,15 @@ interface PendingOperationDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(operation: PendingOperationEntity)
+
+    @Query(
+        """
+        UPDATE pending_operations
+        SET status = 'COMPLETED'
+        WHERE idempotencyKey = :idempotencyKey
+        """,
+    )
+    suspend fun completeByIdempotencyKey(idempotencyKey: String): Int
 
     @Query(
         """

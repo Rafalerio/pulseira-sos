@@ -158,6 +158,14 @@ sealed interface LocationValidationResult {
     data class Invalid(val reason: String) : LocationValidationResult
 }
 
+/**
+ * Exceção tipada de domínio para distinguir desligamento explícito do GPS/localização do aparelho
+ * durante uma sessão SOS ativa de outras falhas transitórias do provedor.
+ */
+class LocationProviderDisabledException(
+    message: String = "Serviço de localização do smartphone desativado",
+) : IllegalStateException(message)
+
 data class LocationRequestConfig(
     val intervalMs: Long = 5_000L,
     val minUpdateIntervalMs: Long = 2_000L,

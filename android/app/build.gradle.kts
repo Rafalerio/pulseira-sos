@@ -1,9 +1,48 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.ksp)
 }
+
+val localProps = Properties().apply {
+    val localFile = rootProject.file("local.properties")
+    if (localFile.exists()) {
+        localFile.inputStream().use(::load)
+    }
+}
+
+fun readConfigProp(name: String, defaultValue: String = ""): String =
+    providers.gradleProperty(name).orNull
+        ?: localProps.getProperty(name)
+        ?: defaultValue
+
+fun escapeBuildConfigString(raw: String): String =
+    "\"" + raw.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
+
+val hasGoogleServicesJson = listOf(
+    "google-services.json",
+    "src/debug/google-services.json",
+    "src/release/google-services.json",
+    "src/main/google-services.json",
+).any { file(it).exists() }
+
+if (hasGoogleServicesJson) {
+    apply(plugin = "com.google.gms.google-services")
+}
+
+val configuredBackendBaseUrl = readConfigProp("pulseiraSos.backendBaseUrl", "UNCONFIGURED")
+val configuredWebPortalUrl = readConfigProp(
+    "pulseiraSos.webPortalBaseUrl",
+    "https://pulseira-sos.web.app",
+)
+val configuredFirebaseDbUrl = readConfigProp("pulseiraSos.firebase.databaseUrl", "")
+val configuredFirebaseProjectId = readConfigProp("pulseiraSos.firebase.projectId", "")
+val configuredFirebaseAppId = readConfigProp("pulseiraSos.firebase.appId", "")
+val configuredFirebaseApiKey = readConfigProp("pulseiraSos.firebase.apiKey", "")
+val configuredFirebaseEmulatorHost = readConfigProp("pulseiraSos.firebase.emulatorHost", "")
 
 android {
     namespace = "br.edu.pulseirasos.android"
@@ -31,7 +70,13 @@ android {
             buildConfigField("String", "BLE_SOS_EVENT_CHAR_UUID", "\"UNCONFIGURED\"")
             buildConfigField("String", "BLE_DEVICE_STATUS_CHAR_UUID", "\"UNCONFIGURED\"")
             buildConfigField("String", "BLE_APP_COMMAND_CHAR_UUID", "\"UNCONFIGURED\"")
-            buildConfigField("String", "BACKEND_BASE_URL", "\"UNCONFIGURED\"")
+            buildConfigField("String", "BACKEND_BASE_URL", escapeBuildConfigString(configuredBackendBaseUrl))
+            buildConfigField("String", "WEB_PORTAL_BASE_URL", escapeBuildConfigString(configuredWebPortalUrl))
+            buildConfigField("String", "FIREBASE_DATABASE_URL", escapeBuildConfigString(configuredFirebaseDbUrl))
+            buildConfigField("String", "FIREBASE_PROJECT_ID", escapeBuildConfigString(configuredFirebaseProjectId))
+            buildConfigField("String", "FIREBASE_APP_ID", escapeBuildConfigString(configuredFirebaseAppId))
+            buildConfigField("String", "FIREBASE_API_KEY", escapeBuildConfigString(configuredFirebaseApiKey))
+            buildConfigField("String", "FIREBASE_EMULATOR_HOST", escapeBuildConfigString(configuredFirebaseEmulatorHost))
             buildConfigField("int", "COORDINATE_RETENTION_HOURS", "96")
             buildConfigField("int", "PROTOCOL_VERSION", "1")
         }
@@ -47,6 +92,12 @@ android {
             buildConfigField("String", "BLE_DEVICE_STATUS_CHAR_UUID", "\"UNCONFIGURED\"")
             buildConfigField("String", "BLE_APP_COMMAND_CHAR_UUID", "\"UNCONFIGURED\"")
             buildConfigField("String", "BACKEND_BASE_URL", "\"DEMO_MOCK_LOCAL\"")
+            buildConfigField("String", "WEB_PORTAL_BASE_URL", "\"DEMO_MOCK_LOCAL\"")
+            buildConfigField("String", "FIREBASE_DATABASE_URL", "\"\"")
+            buildConfigField("String", "FIREBASE_PROJECT_ID", "\"\"")
+            buildConfigField("String", "FIREBASE_APP_ID", "\"\"")
+            buildConfigField("String", "FIREBASE_API_KEY", "\"\"")
+            buildConfigField("String", "FIREBASE_EMULATOR_HOST", "\"\"")
             buildConfigField("int", "COORDINATE_RETENTION_HOURS", "96")
             buildConfigField("int", "PROTOCOL_VERSION", "1")
         }
@@ -58,7 +109,13 @@ android {
             buildConfigField("String", "BLE_SOS_EVENT_CHAR_UUID", "\"UNCONFIGURED\"")
             buildConfigField("String", "BLE_DEVICE_STATUS_CHAR_UUID", "\"UNCONFIGURED\"")
             buildConfigField("String", "BLE_APP_COMMAND_CHAR_UUID", "\"UNCONFIGURED\"")
-            buildConfigField("String", "BACKEND_BASE_URL", "\"UNCONFIGURED\"")
+            buildConfigField("String", "BACKEND_BASE_URL", escapeBuildConfigString(configuredBackendBaseUrl))
+            buildConfigField("String", "WEB_PORTAL_BASE_URL", escapeBuildConfigString(configuredWebPortalUrl))
+            buildConfigField("String", "FIREBASE_DATABASE_URL", escapeBuildConfigString(configuredFirebaseDbUrl))
+            buildConfigField("String", "FIREBASE_PROJECT_ID", escapeBuildConfigString(configuredFirebaseProjectId))
+            buildConfigField("String", "FIREBASE_APP_ID", escapeBuildConfigString(configuredFirebaseAppId))
+            buildConfigField("String", "FIREBASE_API_KEY", escapeBuildConfigString(configuredFirebaseApiKey))
+            buildConfigField("String", "FIREBASE_EMULATOR_HOST", "\"\"")
             buildConfigField("int", "COORDINATE_RETENTION_HOURS", "96")
             buildConfigField("int", "PROTOCOL_VERSION", "1")
         }
@@ -121,6 +178,10 @@ dependencies {
     ksp(libs.androidx.room.compiler)
     implementation(libs.play.services.location)
     implementation(libs.kotlinx.coroutines.android)
+    implementation(libs.kotlinx.coroutines.play.services)
+    implementation(platform(libs.firebase.bom))
+    implementation(libs.firebase.auth)
+    implementation(libs.firebase.database)
 
     debugImplementation(libs.androidx.compose.ui.tooling)
 

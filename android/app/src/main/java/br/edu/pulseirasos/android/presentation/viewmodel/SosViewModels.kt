@@ -26,7 +26,9 @@ import br.edu.pulseirasos.android.domain.model.SosEvent
 import br.edu.pulseirasos.android.domain.repository.BleLinkContract
 import br.edu.pulseirasos.android.domain.repository.BleLinkStatus
 import br.edu.pulseirasos.android.domain.repository.ContactRepository
+import br.edu.pulseirasos.android.domain.repository.ContactVerificationContract
 import br.edu.pulseirasos.android.domain.repository.DeviceRepository
+import br.edu.pulseirasos.android.domain.repository.EmergencyBackendContract
 import br.edu.pulseirasos.android.domain.repository.SosHistoryRepository
 import br.edu.pulseirasos.android.domain.statemachine.SosAction
 import br.edu.pulseirasos.android.domain.statemachine.SosStateMachine
@@ -235,6 +237,10 @@ class DashboardViewModel(
             return ReadinessStatus.LOCATION_UNAVAILABLE to
                 "Permita o acesso à localização para uso em caso de emergência."
         }
+        if (!perms.canRunForegroundLocationCapture) {
+            return ReadinessStatus.LOCATION_UNAVAILABLE to
+                "Permissão de serviço de localização em primeiro plano indisponível no sistema."
+        }
         if (!conn.locationServicesEnabled) {
             return ReadinessStatus.LOCATION_UNAVAILABLE to
                 "Ative a localização do celular."
@@ -291,6 +297,7 @@ class DeviceViewModel(
     private val permissionStatusProvider: PermissionStatusProvider? = null,
     private val connectivityStatusProvider: ConnectivityStatusProvider? = null,
     private val bondedDevicesProvider: BondedDevicesProvider? = null,
+    private val backendContract: EmergencyBackendContract? = null,
 ) : ViewModel() {
 
     private val simulator: DemoMockBleSimulator? =
@@ -431,6 +438,7 @@ class DeviceViewModel(
                 isSimulatedDemo = false,
             )
             deviceRepository.saveDevice(savedDevice)
+            backendContract?.syncDeviceToBackend(savedDevice)
             connectDeviceInternal(savedDevice)
         }
     }
@@ -706,32 +714,52 @@ class DeviceViewModel(
     }
 }
 
+data class PendingContactVerification(
+    val verificationId: String,
+    val expiresAtMs: Long,
+    val maxAttempts: Int,
+)
+
 data class ContactsUiState(
     val contacts: List<EmergencyContact> = emptyList(),
     val isDemoMode: Boolean = false,
+    val isRealBackendConfigured: Boolean = false,
+    val pendingVerificationByContactId: Map<String, PendingContactVerification> = emptyMap(),
+    val isVerificationBusy: Boolean = false,
     val feedbackMessage: String? = null,
 )
 
 class ContactsViewModel(
     private val contactRepository: ContactRepository,
     private val runtimeConfig: AppRuntimeConfig,
+    private val contactVerificationContract: ContactVerificationContract? = null,
 ) : ViewModel() {
 
     private val _feedback = MutableStateFlow<String?>(null)
+    private val _pendingVerifications = MutableStateFlow<Map<String, PendingContactVerification>>(emptyMap())
+    private val _verificationBusy = MutableStateFlow(false)
 
     val uiState: StateFlow<ContactsUiState> = combine(
         contactRepository.observeContacts(),
+        _pendingVerifications,
+        _verificationBusy,
         _feedback,
-    ) { contacts, feedback ->
+    ) { contacts, pendingMap, busy, feedback ->
         ContactsUiState(
             contacts = contacts,
             isDemoMode = runtimeConfig.isDemoMode,
+            isRealBackendConfigured = runtimeConfig.backendConfigured && !runtimeConfig.isDemoMode,
+            pendingVerificationByContactId = pendingMap,
+            isVerificationBusy = busy,
             feedbackMessage = feedback,
         )
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
-        initialValue = ContactsUiState(isDemoMode = runtimeConfig.isDemoMode),
+        initialValue = ContactsUiState(
+            isDemoMode = runtimeConfig.isDemoMode,
+            isRealBackendConfigured = runtimeConfig.backendConfigured && !runtimeConfig.isDemoMode,
+        ),
     )
 
     fun saveContact(
@@ -754,22 +782,36 @@ class ContactsViewModel(
         val existing = existingContactId?.let { targetId ->
             uiState.value.contacts.firstOrNull { it.contactId == targetId }
         }
+        // Segurança: o aplicativo nunca auto-verifica um telefone; alterar o número exige nova verificação
+        val preservedVerified = existing != null &&
+            existing.isVerified &&
+            existing.phoneE164 == cleanPhone
+
         viewModelScope.launch {
-            contactRepository.saveContact(
-                EmergencyContact(
-                    contactId = existing?.contactId ?: existingContactId
-                        ?: "contact-${UUID.randomUUID().toString().take(8)}",
-                    name = cleanName,
-                    phoneE164 = cleanPhone,
-                    isVerified = existing?.isVerified ?: false,
-                    notificationOptIn = optIn,
-                    isPrimary = isPrimary,
-                ),
+            val contact = EmergencyContact(
+                contactId = existing?.contactId ?: existingContactId
+                    ?: "contact-${UUID.randomUUID().toString().take(8)}",
+                name = cleanName,
+                phoneE164 = cleanPhone,
+                isVerified = preservedVerified,
+                notificationOptIn = optIn,
+                isPrimary = isPrimary,
             )
+            contactRepository.saveContact(contact)
+            if (existing != null && existing.phoneE164 != cleanPhone) {
+                _pendingVerifications.value -= contact.contactId
+            }
+            if (!runtimeConfig.isDemoMode && runtimeConfig.backendConfigured) {
+                contactVerificationContract?.syncContactToBackend(contact)
+            }
             _feedback.value = if (existingContactId != null) {
-                "Contato \"$cleanName\" atualizado."
+                if (existing != null && existing.phoneE164 != cleanPhone) {
+                    "Contato \"$cleanName\" atualizado. Confirme o novo telefone por código."
+                } else {
+                    "Contato \"$cleanName\" atualizado."
+                }
             } else {
-                "Contato \"$cleanName\" salvo."
+                "Contato \"$cleanName\" salvo. Solicite a verificação por código para habilitar avisos."
             }
         }
     }
@@ -784,7 +826,99 @@ class ContactsViewModel(
     fun removeContact(contactId: String) {
         viewModelScope.launch {
             contactRepository.removeContact(contactId)
+            _pendingVerifications.value -= contactId
             _feedback.value = "Contato removido."
+        }
+    }
+
+    fun requestPhoneVerification(contactId: String) {
+        if (runtimeConfig.isDemoMode) {
+            _feedback.value = "No Modo Demonstração não são enviados códigos reais por WhatsApp."
+            return
+        }
+        val contact = uiState.value.contacts.firstOrNull { it.contactId == contactId } ?: return
+        if (!contact.notificationOptIn) {
+            _feedback.value = "Marque primeiro a autorização do contato para receber avisos."
+            return
+        }
+        val verifier = contactVerificationContract
+        if (verifier == null || !runtimeConfig.backendConfigured) {
+            _feedback.value =
+                "Serviço de envio ainda não configurado. A verificação será habilitada quando o backend e o WhatsApp estiverem ativos."
+            return
+        }
+
+        viewModelScope.launch {
+            _verificationBusy.value = true
+            try {
+                verifier.syncContactToBackend(contact).onFailure { err ->
+                    _feedback.value = err.message ?: "Não foi possível sincronizar o contato com o servidor."
+                    return@launch
+                }
+                verifier.requestVerification(contactId).fold(
+                    onSuccess = { outcome ->
+                        _pendingVerifications.value = _pendingVerifications.value + (
+                            contactId to PendingContactVerification(
+                                verificationId = outcome.verificationId,
+                                expiresAtMs = outcome.expiresAtMs,
+                                maxAttempts = outcome.maxAttempts,
+                            )
+                            )
+                        _feedback.value = "Código de 6 dígitos enviado para ${contact.phoneE164}."
+                    },
+                    onFailure = { err ->
+                        _feedback.value = err.message ?: "Não foi possível enviar o código de verificação."
+                    },
+                )
+            } finally {
+                _verificationBusy.value = false
+            }
+        }
+    }
+
+    fun confirmPhoneVerification(contactId: String, rawCode: String) {
+        if (runtimeConfig.isDemoMode) return
+        val cleanCode = rawCode.trim()
+        if (!Regex("^\\d{6}$").matches(cleanCode)) {
+            _feedback.value = "Informe os 6 dígitos do código enviado ao contato."
+            return
+        }
+        val pending = _pendingVerifications.value[contactId]
+        if (pending == null) {
+            _feedback.value = "Solicite primeiro um código de verificação para este contato."
+            return
+        }
+        val contact = uiState.value.contacts.firstOrNull { it.contactId == contactId } ?: return
+        val verifier = contactVerificationContract
+        if (verifier == null || !runtimeConfig.backendConfigured) {
+            _feedback.value = "Serviço de verificação não configurado."
+            return
+        }
+
+        viewModelScope.launch {
+            _verificationBusy.value = true
+            try {
+                verifier.confirmVerification(
+                    contactId = contactId,
+                    verificationId = pending.verificationId,
+                    code = cleanCode,
+                ).fold(
+                    onSuccess = { verified ->
+                        if (verified) {
+                            contactRepository.saveContact(contact.copy(isVerified = true))
+                            _pendingVerifications.value -= contactId
+                            _feedback.value = "Telefone de \"${contact.name}\" verificado com sucesso."
+                        } else {
+                            _feedback.value = "Código incorreto. Confira e tente novamente."
+                        }
+                    },
+                    onFailure = { err ->
+                        _feedback.value = err.message ?: "Não foi possível validar o código."
+                    },
+                )
+            } finally {
+                _verificationBusy.value = false
+            }
         }
     }
 
@@ -830,6 +964,10 @@ data class EmergencyUiState(
         internetAvailable = false,
         locationServicesEnabled = false,
     ),
+    val activeTrackingUrl: String? = null,
+    val pairedBraceletId: String? = null,
+    val pairedBraceletName: String? = null,
+    val primaryContactName: String? = null,
     val allowSimulation: Boolean = false,
     val isRealBackendConfigured: Boolean = false,
     val locationCheckState: LocationCheckUiState = LocationCheckUiState.Idle,
@@ -849,11 +987,13 @@ class EmergencyViewModel(
     private val connectivityStatusProvider: ConnectivityStatusProvider,
     private val runtimeConfig: AppRuntimeConfig,
     private val realLocationProvider: PhoneLocationProvider? = null,
+    contactRepository: ContactRepository? = null,
 ) : ViewModel() {
 
     private val _feedback = MutableStateFlow<String?>(null)
     private val _platformRefresh = MutableStateFlow(0)
     private val _locationCheckState = MutableStateFlow<LocationCheckUiState>(LocationCheckUiState.Idle)
+    private val primaryContactFlow = contactRepository?.observePrimaryContact() ?: flowOf(null)
 
     val uiState: StateFlow<EmergencyUiState> = combine(
         combine(
@@ -862,10 +1002,15 @@ class EmergencyViewModel(
             locationCoordinator.captureSnapshot,
             notificationController.snapshot,
         ) { snap, ble, locCap, notif -> EmergencyStreamTuple(snap, ble, locCap, notif) },
+        combine(
+            deviceRepository.observePrimaryDevice(),
+            primaryContactFlow,
+        ) { primaryDevice, primaryContact -> primaryDevice to primaryContact },
         _feedback,
         _platformRefresh,
         _locationCheckState,
-    ) { (snapshot, ble, locCap, notifSnap), feedback, _, locCheck ->
+    ) { (snapshot, ble, locCap, notifSnap), (primaryDevice, primaryContact), feedback, _, locCheck ->
+        val activeUrl = if (snapshot.isEmergencyActive) snapshot.activeTrackingUrl else null
         EmergencyUiState(
             snapshot = snapshot,
             bleStatus = ble,
@@ -873,6 +1018,10 @@ class EmergencyViewModel(
             notificationSnapshot = notifSnap,
             permissions = permissionStatusProvider.currentSnapshot(),
             connectivity = connectivityStatusProvider.currentSnapshot(),
+            activeTrackingUrl = activeUrl,
+            pairedBraceletId = snapshot.armedDeviceId ?: primaryDevice?.deviceId,
+            pairedBraceletName = primaryDevice?.displayName,
+            primaryContactName = primaryContact?.name,
             allowSimulation = runtimeConfig.allowInteractiveBleSimulator,
             isRealBackendConfigured = runtimeConfig.backendConfigured,
             locationCheckState = locCheck,
@@ -994,6 +1143,25 @@ class EmergencyViewModel(
 
     fun clearLocationCheck() {
         _locationCheckState.value = LocationCheckUiState.Idle
+    }
+
+    fun onTrackingLinkCopied() {
+        _feedback.value = "Link privado copiado para a área de transferência."
+    }
+
+    fun buildEmergencyShareMessage(): String? {
+        val currentUi = uiState.value
+        val url = currentUi.activeTrackingUrl?.takeIf { it.isNotBlank() } ?: return null
+        val braceletLabel = currentUi.pairedBraceletName
+            ?: currentUi.pairedBraceletId
+            ?: "Pulseira associada"
+        return buildString {
+            appendLine("EMERGÊNCIA PULSEIRA SOS ATIVA")
+            appendLine("Dispositivo: $braceletLabel")
+            appendLine("Acompanhe em tempo real a localização do celular associado neste link privado:")
+            appendLine(url)
+            append("Atenção: o acesso é exclusivo por este link e será revogado assim que o SOS for encerrado.")
+        }
     }
 
     fun triggerSimulatedBleSos() {

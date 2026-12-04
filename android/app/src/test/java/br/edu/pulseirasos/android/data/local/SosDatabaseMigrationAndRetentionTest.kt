@@ -294,9 +294,34 @@ class SosDatabaseMigrationAndRetentionTest {
                     ps.executeUpdate()
                 }
             }
+
+            override suspend fun deleteById(emergencyId: String) {
+                conn.prepareStatement("DELETE FROM emergency_sessions WHERE emergencyId = ?").use { ps ->
+                    ps.setString(1, emergencyId)
+                    ps.executeUpdate()
+                }
+            }
         }
 
         val sampleDao = object : SessionLocationSampleDao {
+            private fun mapSample(rs: java.sql.ResultSet): SessionLocationSampleEntity =
+                SessionLocationSampleEntity(
+                    sampleId = rs.getString("sampleId"),
+                    emergencyId = rs.getString("emergencyId"),
+                    eventId = rs.getString("eventId"),
+                    sequence = rs.getLong("sequence"),
+                    latitude = rs.getDouble("latitude"),
+                    longitude = rs.getDouble("longitude"),
+                    accuracyMeters = rs.getFloat("accuracyMeters").takeIf { !rs.wasNull() },
+                    capturedAtEpochMs = rs.getLong("capturedAtEpochMs"),
+                    receivedAtEpochMs = rs.getLong("receivedAtEpochMs"),
+                    provider = rs.getString("provider"),
+                    isMock = rs.getInt("isMock") != 0,
+                    origin = rs.getString("origin"),
+                    syncStatus = rs.getString("syncStatus"),
+                    retainUntilEpochMs = rs.getLong("retainUntilEpochMs").takeIf { !rs.wasNull() },
+                )
+
             override suspend fun getReadableSamplesForSession(
                 emergencyId: String,
                 nowEpochMs: Long,
@@ -314,25 +339,50 @@ class SosDatabaseMigrationAndRetentionTest {
                     ps.executeQuery().use { rs ->
                         val list = mutableListOf<SessionLocationSampleEntity>()
                         while (rs.next()) {
-                            list += SessionLocationSampleEntity(
-                                sampleId = rs.getString("sampleId"),
-                                emergencyId = rs.getString("emergencyId"),
-                                eventId = rs.getString("eventId"),
-                                sequence = rs.getLong("sequence"),
-                                latitude = rs.getDouble("latitude"),
-                                longitude = rs.getDouble("longitude"),
-                                accuracyMeters = rs.getFloat("accuracyMeters").takeIf { !rs.wasNull() },
-                                capturedAtEpochMs = rs.getLong("capturedAtEpochMs"),
-                                receivedAtEpochMs = rs.getLong("receivedAtEpochMs"),
-                                provider = rs.getString("provider"),
-                                isMock = rs.getInt("isMock") != 0,
-                                origin = rs.getString("origin"),
-                                syncStatus = rs.getString("syncStatus"),
-                                retainUntilEpochMs = rs.getLong("retainUntilEpochMs").takeIf { !rs.wasNull() },
-                            )
+                            list += mapSample(rs)
                         }
                         return list
                     }
+                }
+            }
+
+            override suspend fun getPendingSamplesForEvent(eventId: String): List<SessionLocationSampleEntity> {
+                conn.prepareStatement(
+                    """
+                    SELECT * FROM session_location_samples
+                    WHERE eventId = ?
+                      AND syncStatus = 'PENDING_BACKEND'
+                    ORDER BY sequence ASC
+                    """.trimIndent(),
+                ).use { ps ->
+                    ps.setString(1, eventId)
+                    ps.executeQuery().use { rs ->
+                        val list = mutableListOf<SessionLocationSampleEntity>()
+                        while (rs.next()) {
+                            list += mapSample(rs)
+                        }
+                        return list
+                    }
+                }
+            }
+
+            override suspend fun updateSyncStatus(sampleId: String, syncStatus: String) {
+                conn.prepareStatement(
+                    "UPDATE session_location_samples SET syncStatus = ? WHERE sampleId = ?",
+                ).use { ps ->
+                    ps.setString(1, syncStatus)
+                    ps.setString(2, sampleId)
+                    ps.executeUpdate()
+                }
+            }
+
+            override suspend fun reassignEmergencyId(localEmergencyId: String, remoteEmergencyId: String) {
+                conn.prepareStatement(
+                    "UPDATE session_location_samples SET emergencyId = ? WHERE emergencyId = ?",
+                ).use { ps ->
+                    ps.setString(1, remoteEmergencyId)
+                    ps.setString(2, localEmergencyId)
+                    ps.executeUpdate()
                 }
             }
 
@@ -396,6 +446,21 @@ class SosDatabaseMigrationAndRetentionTest {
                     ps.executeUpdate()
                 }
                 refreshPending()
+            }
+
+            override suspend fun completeByIdempotencyKey(idempotencyKey: String): Int {
+                val updated = conn.prepareStatement(
+                    """
+                    UPDATE pending_operations
+                    SET status = 'COMPLETED'
+                    WHERE idempotencyKey = ?
+                    """.trimIndent(),
+                ).use { ps ->
+                    ps.setString(1, idempotencyKey)
+                    ps.executeUpdate()
+                }
+                refreshPending()
+                return updated
             }
 
             override suspend fun cancelPendingLocationUploadsForSession(sessionPrefix: String): Int {

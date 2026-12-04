@@ -157,6 +157,56 @@ class RoomSosHistoryRepository(
     override suspend fun enqueuePendingOperation(operation: PendingOperation) {
         pendingDao.upsert(operation.toEntity())
     }
+
+    override suspend fun getPendingSamplesForEvent(eventId: String): List<PersistedLocationSample> =
+        locationSampleDao.getPendingSamplesForEvent(eventId).map { it.toDomain() }
+
+    override suspend fun updateLocationSampleSyncStatus(
+        sampleId: String,
+        syncStatus: br.edu.pulseirasos.android.domain.model.LocationSyncStatus,
+    ) {
+        locationSampleDao.updateSyncStatus(sampleId, syncStatus.name)
+    }
+
+    override suspend fun promoteOfflineSessionToRemote(
+        eventId: String,
+        localEmergencyId: String,
+        remoteEmergencyId: String,
+        trackingUrl: String?,
+        alertState: AlertDeliveryState,
+    ) {
+        val existingEvent = eventDao.getById(eventId)?.toDomain()
+        if (existingEvent != null) {
+            eventDao.upsert(
+                existingEvent.copy(
+                    processingState = br.edu.pulseirasos.android.domain.model.SosEventProcessingState.SESSION_CREATED,
+                    emergencyId = remoteEmergencyId,
+                    lastError = null,
+                ).toEntity(),
+            )
+        }
+        val existingLocal = sessionDao.getById(localEmergencyId)?.toDomain()
+        val existingRemote = sessionDao.getById(remoteEmergencyId)?.toDomain()
+        val base = existingRemote ?: existingLocal
+        if (base != null) {
+            sessionDao.upsert(
+                base.copy(
+                    emergencyId = remoteEmergencyId,
+                    trackingUrl = trackingUrl ?: base.trackingUrl,
+                    alertState = alertState,
+                ).toEntity(),
+            )
+        }
+        if (localEmergencyId != remoteEmergencyId && existingLocal != null) {
+            sessionDao.deleteById(localEmergencyId)
+        }
+        locationSampleDao.reassignEmergencyId(localEmergencyId, remoteEmergencyId)
+        pendingDao.completeByIdempotencyKey(eventId)
+    }
+
+    override suspend fun completePendingOperationsByIdempotencyKey(idempotencyKey: String) {
+        pendingDao.completeByIdempotencyKey(idempotencyKey)
+    }
 }
 
 /**

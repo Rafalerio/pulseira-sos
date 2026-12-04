@@ -7,7 +7,17 @@ import {
   assertSucceeds,
   initializeTestEnvironment,
 } from '@firebase/rules-unit-testing';
-import { get, ref, remove, serverTimestamp, set, update } from 'firebase/database';
+import {
+  get,
+  limitToFirst,
+  orderByKey,
+  query,
+  ref,
+  remove,
+  serverTimestamp,
+  set,
+  update,
+} from 'firebase/database';
 
 const PROJECT_ID = 'demo-pulseira-sos';
 const RULES_PATH = path.resolve(process.cwd(), 'database.rules.json');
@@ -612,6 +622,67 @@ describe('Realtime Database Security Rules — Pulseira SOS (Etapa 05.1 — Phon
       });
       await assertFails(remove(ref(dbA, 'trackingSessions/em-reduced-past/current')));
       await assertFails(remove(ref(dbA, 'trackingSessions/em-reduced-past/samples')));
+    });
+  });
+
+  describe('5. Bloqueio de escrita e leitura pública em nó legado /privateSessions (migrado para v1.2)', () => {
+    const LEGACY_TOKEN_A = 'pSos_9fK3vR8xL2mN7qW4zT6yB1cD5gH0jP8sU3vX6a';
+
+    async function seedLegacyPrivateSession() {
+      const now = Date.now();
+      await testEnv.withSecurityRulesDisabled(async (ctx) => {
+        await set(ref(ctx.database(), `privateSessions/${LEGACY_TOKEN_A}`), {
+          authMeta: {
+            ownerId: USER_A,
+            emergencyId: 'sos-legacy-1',
+            deviceId: 'WRIST-A1',
+            eventId: DEFAULT_EVENT_ID,
+            createdAt: now - 10_000,
+          },
+          session: {
+            emergencyId: 'sos-legacy-1',
+            deviceId: 'WRIST-A1',
+            eventId: DEFAULT_EVENT_ID,
+            status: 'ACTIVE',
+            phoneLocationState: 'VALID',
+            startedAt: now - 10_000,
+            expiresAt: now + ONE_HOUR_MS,
+            updatedAt: now - 5_000,
+            revoked: false,
+          },
+          current: makePhoneSample(1),
+        });
+      });
+    }
+
+    it('impede que clientes criem ou atualizem /privateSessions e bloqueia leitura pública anônima preservando leitura do dono dentro de 96h', async () => {
+      await seedLegacyPrivateSession();
+      const dbA = testEnv.authenticatedContext(USER_A).database();
+      const dbB = testEnv.authenticatedContext(USER_B).database();
+      const visitorDb = testEnv.unauthenticatedContext().database();
+
+      // Nenhuma escrita pelo cliente é permitida no nó legado /privateSessions
+      await assertFails(
+        set(ref(dbA, `privateSessions/${LEGACY_TOKEN_A}_new/authMeta`), {
+          ownerId: USER_A,
+          emergencyId: 'sos-new',
+          deviceId: 'WRIST-A1',
+          eventId: DEFAULT_EVENT_ID,
+          createdAt: Date.now(),
+        }),
+      );
+      await assertFails(
+        set(ref(dbA, `privateSessions/${LEGACY_TOKEN_A}/current`), makePhoneSample(2)),
+      );
+
+      // Visitante anônimo e Usuário B não conseguem ler registros legados
+      await assertFails(get(ref(visitorDb, `privateSessions/${LEGACY_TOKEN_A}/session`)));
+      await assertFails(get(ref(visitorDb, `privateSessions/${LEGACY_TOKEN_A}/current`)));
+      await assertFails(get(ref(dbB, `privateSessions/${LEGACY_TOKEN_A}/current`)));
+
+      // Proprietário autenticado ainda consegue auditar/ler seu registro legado dentro da janela de retenção
+      await assertSucceeds(get(ref(dbA, `privateSessions/${LEGACY_TOKEN_A}/session`)));
+      await assertSucceeds(get(ref(dbA, `privateSessions/${LEGACY_TOKEN_A}/current`)));
     });
   });
 });

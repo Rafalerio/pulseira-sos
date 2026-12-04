@@ -1,14 +1,52 @@
-// Pulseira SOS — Portal Web de Acompanhamento (Modo Demonstração Isolado)
+// Pulseira SOS — Portal Web Privado de Acompanhamento em Tempo Real (v1.2)
+// Acesso restrito por troca de token privado (#token=...) por Custom Auth Token em /trackingSessions/{emergencyId}.
 
-const initialCoord = [-23.550520, -46.633308];
-let currentCoords = [...initialCoord];
-let pathHistory = [initialCoord];
-let currentState = 'active';
+import { getApps, initializeApp } from 'https://www.gstatic.com/firebasejs/12.0.0/firebase-app.js';
+import {
+  connectAuthEmulator,
+  getAuth,
+  signInWithCustomToken,
+  signOut,
+} from 'https://www.gstatic.com/firebasejs/12.0.0/firebase-auth.js';
+import {
+  connectDatabaseEmulator,
+  get,
+  getDatabase,
+  onValue,
+  ref,
+} from 'https://www.gstatic.com/firebasejs/12.0.0/firebase-database.js';
+import {
+  TOKEN_REGEX,
+  exchangeTokenForSession,
+  isServiceStatusSessionActive,
+  parseAccessContextFromLocationLike,
+  resolveBackendBaseUrl,
+} from './portal-session-client.js';
+
+const MAX_TRAIL_POINTS = 200;
+let activeAuthInstance = null;
+
+// Estado da visualização atual
+let map = null;
+let marker = null;
+let accuracyCircle = null;
+let polyline = null;
+
+let currentCoords = null;
+let hasCenteredFirstFix = false;
+let hasAuthorizedActiveSession = false;
+let activeListenersCleanup = [];
+let expiryTimerId = null;
+let ageTickerId = null;
+let lastSampleTimestampMs = null;
+let lastSeenSequence = null;
+let lastPhoneLocationState = null;
+
+// Estado exclusivo do modo demonstração explícito (#demo=1)
+let isDemoMode = false;
 let isAutoWalking = false;
 let autoWalkInterval = null;
-let currentPathIndex = 0;
-
-// Trajeto simulado do smartphone Android durante sessão de demonstração
+let currentDemoPathIndex = 0;
 const simulatedPath = [
   [-23.550520, -46.633308],
   [-23.550780, -46.633610],
@@ -20,57 +58,38 @@ const simulatedPath = [
   [-23.553050, -46.635950],
 ];
 
-// Inicializa mapa Leaflet
-const map = L.map('map', {
-  center: currentCoords,
-  zoom: 17,
-  zoomControl: false,
-});
-
-L.control.zoom({ position: 'topleft' }).addTo(map);
-
-L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png', {
-  maxZoom: 19,
-  attribution: '&copy; OpenStreetMap &copy; CARTO',
-}).addTo(map);
-
-const sosIcon = L.divIcon({
-  className: 'custom-sos-marker',
-  html: '<div class="pulse"></div><div class="core-dot"></div>',
-  iconSize: [18, 18],
-  iconAnchor: [9, 9],
-});
-
-const marker = L.marker(currentCoords, { icon: sosIcon }).addTo(map);
-marker.bindPopup('<strong>Pulseira SOS (Modo Demo)</strong><br>Posição simulada do smartphone Android');
-
-const polyline = L.polyline(pathHistory, {
-  color: '#F0412E',
-  weight: 4,
-  opacity: 0.85,
-  dashArray: '6, 8',
-}).addTo(map);
-
-// DOM references
+// Referências DOM
+const demoIsolationBar = document.getElementById('demoIsolationBar');
+const demoControlsCard = document.getElementById('demoControlsCard');
 const alertHeader = document.getElementById('alertHeader');
 const headerStatusText = document.getElementById('headerStatusText');
+const headerMetadataGroup = document.getElementById('headerMetadataGroup');
+const braceletIdLabel = document.getElementById('braceletIdLabel');
 const lastUpdatedHeader = document.getElementById('lastUpdatedHeader');
-const sessionIdLabel = document.getElementById('sessionIdLabel');
 
+const restrictedGateSection = document.getElementById('restrictedGateSection');
+const gateStatusBadge = document.getElementById('gateStatusBadge');
+const gateTitle = document.getElementById('gateTitle');
+const gateDescription = document.getElementById('gateDescription');
+const btnRetryTokenCheck = document.getElementById('btnRetryTokenCheck');
+
+const authorizedMainLayout = document.getElementById('authorizedMainLayout');
 const portalFeedbackCard = document.getElementById('portalFeedbackCard');
 const feedbackIcon = document.getElementById('feedbackIcon');
 const feedbackTitle = document.getElementById('feedbackTitle');
 const feedbackDescription = document.getElementById('feedbackDescription');
-const btnFeedbackPrimary = document.getElementById('btnFeedbackPrimary');
 const btnFeedbackSecondary = document.getElementById('btnFeedbackSecondary');
 const sessionContentWrapper = document.getElementById('sessionContentWrapper');
 
 const deviceStateBadge = document.getElementById('deviceStateBadge');
+const braceletTileValue = document.getElementById('braceletTileValue');
 const locationStatusValue = document.getElementById('locationStatusValue');
 const accuracyValue = document.getElementById('accuracyValue');
 const linkStatusValue = document.getElementById('linkStatusValue');
 const sessionSummarySubtitle = document.getElementById('sessionSummarySubtitle');
+const originTextSpan = document.getElementById('originTextSpan');
 
+const coordsSubtitle = document.getElementById('coordsSubtitle');
 const coordDisplayRow = document.getElementById('coordDisplayRow');
 const revokedCoordsNotice = document.getElementById('revokedCoordsNotice');
 const latValueEl = document.getElementById('latValue');
@@ -82,20 +101,144 @@ const copyCoordsLabel = document.getElementById('copyCoordsLabel');
 const eventLogEl = document.getElementById('eventLog');
 const logCounterEl = document.getElementById('logCounter');
 const mapRevokedOverlay = document.getElementById('mapRevokedOverlay');
+const mapOverlayTitle = document.getElementById('mapOverlayTitle');
+const mapOverlayMessage = document.getElementById('mapOverlayMessage');
+const btnRecenter = document.getElementById('btnRecenter');
 const stateButtons = document.querySelectorAll('[data-state-btn]');
 
-function updateGoogleMapsLink(lat, lng, disabled = false) {
-  if (disabled) {
-    gmapsLinkEl.setAttribute('aria-disabled', 'true');
-    gmapsLinkEl.removeAttribute('href');
-    return;
-  }
-  gmapsLinkEl.removeAttribute('aria-disabled');
-  gmapsLinkEl.href = `https://www.google.com/maps/search/?api=1&query=${lat.toFixed(6)},${lng.toFixed(6)}`;
+function parseAccessContextFromUrl() {
+  return parseAccessContextFromLocationLike(window.location, window.history);
 }
 
-function addLogEvent(text) {
-  const timeStr = new Date().toLocaleTimeString('pt-BR');
+function isValidCoordinatePair(lat, lng) {
+  return (
+    typeof lat === 'number' &&
+    typeof lng === 'number' &&
+    Number.isFinite(lat) &&
+    Number.isFinite(lng) &&
+    lat >= -90 &&
+    lat <= 90 &&
+    lng >= -180 &&
+    lng <= 180
+  );
+}
+
+function ensureMapInitialized(initialCenter = [-15.793889, -47.882778], initialZoom = 4) {
+  if (map) {
+    setTimeout(() => map.invalidateSize(), 60);
+    return map;
+  }
+
+  map = L.map('map', {
+    center: initialCenter,
+    zoom: initialZoom,
+    zoomControl: false,
+  });
+
+  L.control.zoom({ position: 'topleft' }).addTo(map);
+
+  // Tiles OpenStreetMap gratuitas (sem exigir chave paga de API)
+  const osmLayer = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    maxZoom: 19,
+    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a>',
+  }).addTo(map);
+
+  osmLayer.on('tileerror', () => {
+    // Mantém degradação graciosa sem travar o marcador/trajeto caso um tile falhe
+  });
+
+  const sosIcon = L.divIcon({
+    className: 'custom-sos-marker',
+    html: '<div class="pulse"></div><div class="core-dot"></div>',
+    iconSize: [18, 18],
+    iconAnchor: [9, 9],
+  });
+
+  marker = L.marker(initialCenter, { icon: sosIcon, opacity: 0 }).addTo(map);
+
+  accuracyCircle = L.circle(initialCenter, {
+    radius: 0,
+    color: '#F0412E',
+    weight: 1.5,
+    opacity: 0,
+    fillColor: '#F0412E',
+    fillOpacity: 0,
+  }).addTo(map);
+
+  polyline = L.polyline([], {
+    color: '#F0412E',
+    weight: 4,
+    opacity: 0.85,
+    dashArray: '6, 8',
+  }).addTo(map);
+
+  setTimeout(() => map.invalidateSize(), 60);
+  return map;
+}
+
+function destroyMapIfPresent() {
+  if (!map) return;
+  map.remove();
+  map = null;
+  marker = null;
+  accuracyCircle = null;
+  polyline = null;
+}
+
+function cleanupRealtimeSubscriptions() {
+  activeListenersCleanup.forEach((unsub) => {
+    try {
+      unsub();
+    } catch (_) {
+      // ignora erro de limpeza
+    }
+  });
+  activeListenersCleanup = [];
+
+  if (expiryTimerId) {
+    clearTimeout(expiryTimerId);
+    expiryTimerId = null;
+  }
+  if (ageTickerId) {
+    clearInterval(ageTickerId);
+    ageTickerId = null;
+  }
+  if (activeAuthInstance?.currentUser) {
+    signOut(activeAuthInstance).catch(() => {
+      // ignora erro de signOut na limpeza
+    });
+  }
+  stopAutoPlay();
+}
+
+function showRestrictedGate({ badgeText, title, description, allowRetry = false }) {
+  cleanupRealtimeSubscriptions();
+  hasAuthorizedActiveSession = false;
+  currentCoords = null;
+  hasCenteredFirstFix = false;
+  lastSampleTimestampMs = null;
+  lastSeenSequence = null;
+  lastPhoneLocationState = null;
+
+  destroyMapIfPresent();
+
+  demoIsolationBar.hidden = true;
+  demoControlsCard.hidden = true;
+  authorizedMainLayout.hidden = true;
+  headerMetadataGroup.hidden = true;
+  restrictedGateSection.hidden = false;
+
+  alertHeader.className = 'status-header is-neutral';
+  headerStatusText.textContent = badgeText || 'Acesso restrito por link privado';
+
+  gateStatusBadge.textContent = badgeText || 'Acesso restrito';
+  gateTitle.textContent = title;
+  gateDescription.textContent = description;
+  btnRetryTokenCheck.hidden = !allowRetry;
+}
+
+function addLogEvent(text, timestampMs = Date.now()) {
+  const timeStr = new Date(timestampMs).toLocaleTimeString('pt-BR');
   const entry = document.createElement('div');
   entry.className = 'log-entry';
 
@@ -111,55 +254,545 @@ function addLogEvent(text) {
   entry.appendChild(textSpan);
   eventLogEl.prepend(entry);
 
+  while (eventLogEl.children.length > 50) {
+    eventLogEl.removeChild(eventLogEl.lastChild);
+  }
   logCounterEl.textContent = `${eventLogEl.children.length} registros`;
 }
 
-function updateTelemetry(lat, lng, accuracy = 6.0) {
-  latValueEl.textContent = lat.toFixed(6);
-  lngValueEl.textContent = lng.toFixed(6);
-  accuracyValue.textContent = `± ${Math.round(accuracy)} m`;
-  lastUpdatedHeader.textContent = `Atualizado às ${new Date().toLocaleTimeString('pt-BR')}`;
-  updateGoogleMapsLink(lat, lng, currentState === 'closed');
+function updateGoogleMapsLink(lat, lng, disabled = false) {
+  if (disabled || !isValidCoordinatePair(lat, lng)) {
+    gmapsLinkEl.setAttribute('aria-disabled', 'true');
+    gmapsLinkEl.removeAttribute('href');
+    return;
+  }
+  gmapsLinkEl.removeAttribute('aria-disabled');
+  gmapsLinkEl.href = `https://www.google.com/maps/search/?api=1&query=${lat.toFixed(6)},${lng.toFixed(6)}`;
 }
 
-function setLocation(lat, lng, centerMap = false) {
-  currentCoords = [lat, lng];
-  pathHistory.push(currentCoords);
+function formatRelativeAge(timestampMs) {
+  if (!timestampMs) return 'Aguardando leitura';
+  const diffSec = Math.max(0, Math.floor((Date.now() - timestampMs) / 1000));
+  const exactTime = new Date(timestampMs).toLocaleTimeString('pt-BR');
+  if (diffSec < 5) return `Atualizado agora (${exactTime})`;
+  if (diffSec < 60) return `Atualizado há ${diffSec}s (${exactTime})`;
+  const mins = Math.floor(diffSec / 60);
+  return `Atualizado há ${mins} min (${exactTime})`;
+}
 
-  marker.setLatLng(currentCoords);
-  polyline.setLatLngs(pathHistory);
+function startAgeTicker() {
+  if (ageTickerId) clearInterval(ageTickerId);
+  ageTickerId = setInterval(() => {
+    if (lastSampleTimestampMs && hasAuthorizedActiveSession) {
+      lastUpdatedHeader.textContent = formatRelativeAge(lastSampleTimestampMs);
+    }
+  }, 1000);
+}
 
-  if (centerMap) {
-    map.panTo(currentCoords, { animate: true, duration: 0.8 });
+function mapPhoneLocationStateLabel(state) {
+  switch (state) {
+    case 'VALID':
+      return 'GPS ativo em tempo real';
+    case 'WAITING_PROVIDER':
+      return 'Obtendo sinal GPS...';
+    case 'STALE':
+      return 'Sem leitura recente';
+    case 'PERMISSION_DENIED':
+      return 'Permissão negada no celular';
+    case 'PROVIDER_DISABLED':
+      return 'GPS desligado no celular';
+    case 'UNAVAILABLE':
+      return 'Sinal indisponível';
+    case 'INACTIVE_OUTSIDE_SOS':
+      return 'Captura encerrada';
+    default:
+      return 'Aguardando celular';
+  }
+}
+
+function applyLiveSessionMetadata(sessionData, fallbackDeviceId = null) {
+  const effectiveDeviceId = sessionData.deviceId || fallbackDeviceId || 'Pulseira SOS';
+  const braceletLabel = sessionData.deviceName
+    ? `${sessionData.deviceName} (${effectiveDeviceId})`
+    : effectiveDeviceId;
+  const batteryText =
+    typeof sessionData.batteryPercentage === 'number'
+      ? ` • Bateria ${sessionData.batteryPercentage}%`
+      : '';
+
+  braceletIdLabel.textContent = effectiveDeviceId;
+  braceletTileValue.textContent = `${braceletLabel}${batteryText}`;
+
+  const phoneState = sessionData.phoneLocationState || 'WAITING_PROVIDER';
+  locationStatusValue.textContent = mapPhoneLocationStateLabel(phoneState);
+
+  if (phoneState !== lastPhoneLocationState) {
+    lastPhoneLocationState = phoneState;
+    if (phoneState === 'PROVIDER_DISABLED') {
+      addLogEvent('Aviso: GPS/localização foi desativado no smartphone associado.');
+    } else if (phoneState === 'PERMISSION_DENIED') {
+      addLogEvent('Aviso: permissão de localização indisponível no smartphone associado.');
+    } else if (phoneState === 'WAITING_PROVIDER' && !currentCoords) {
+      addLogEvent('Sessão SOS conectada; aguardando primeira coordenada GPS do smartphone.');
+    }
   }
 
-  updateTelemetry(lat, lng, 5 + Math.random() * 6);
+  const isDegradedLocation =
+    phoneState === 'PROVIDER_DISABLED' ||
+    phoneState === 'PERMISSION_DENIED' ||
+    phoneState === 'UNAVAILABLE' ||
+    phoneState === 'STALE';
+
+  if (isDegradedLocation) {
+    alertHeader.className = 'status-header is-warning';
+    headerStatusText.textContent = currentCoords
+      ? 'SOS ativo — sinal GPS degradado'
+      : 'SOS ativo — aguardando GPS do celular';
+    deviceStateBadge.textContent = 'Sinal degradado';
+    deviceStateBadge.className = 'badge badge-warning';
+  } else {
+    alertHeader.className = 'status-header is-active';
+    headerStatusText.textContent = 'Emergência SOS ativa';
+    deviceStateBadge.textContent = 'SOS Ativo';
+    deviceStateBadge.className = 'badge badge-danger';
+  }
+
+  linkStatusValue.textContent = 'Ativo (restrito)';
+  sessionSummarySubtitle.textContent = `Sessão ${sessionData.emergencyId || ''} em acompanhamento`;
+  mapRevokedOverlay.hidden = true;
+
+  if (typeof sessionData.expiresAt === 'number') {
+    if (expiryTimerId) clearTimeout(expiryTimerId);
+    const remainingMs = sessionData.expiresAt - Date.now();
+    if (remainingMs <= 0) {
+      transitionActiveSessionToClosed('Sessão expirada automaticamente pelo tempo limite.');
+    } else {
+      expiryTimerId = setTimeout(() => {
+        transitionActiveSessionToClosed('Sessão expirada automaticamente pelo tempo limite.');
+      }, remainingMs + 250);
+    }
+  }
 }
 
+function applyLiveSample(sample, isSimulation = false) {
+  if (!sample || !isValidCoordinatePair(sample.latitude, sample.longitude)) return;
+
+  const lat = sample.latitude;
+  const lng = sample.longitude;
+  const accuracy =
+    typeof sample.accuracyMeters === 'number' && sample.accuracyMeters > 0
+      ? sample.accuracyMeters
+      : null;
+  const sampleTimeMs =
+    typeof sample.capturedAt === 'number' && sample.capturedAt > 0
+      ? sample.capturedAt
+      : typeof sample.receivedAt === 'number'
+        ? sample.receivedAt
+        : Date.now();
+
+  currentCoords = [lat, lng];
+  lastSampleTimestampMs = sampleTimeMs;
+
+  ensureMapInitialized(currentCoords, 17);
+
+  marker.setLatLng(currentCoords);
+  marker.setOpacity(1);
+  const popupTitle = isSimulation
+    ? '<strong>Pulseira SOS (Modo Demo)</strong>'
+    : `<strong>Pulseira SOS — ${braceletIdLabel.textContent}</strong>`;
+  const accLine = accuracy ? `<br>Precisão: ± ${Math.round(accuracy)} m` : '';
+  marker.bindPopup(
+    `${popupTitle}<br>Posição do smartphone Android associado${accLine}<br>Leitura: ${new Date(sampleTimeMs).toLocaleTimeString('pt-BR')}`,
+  );
+
+  if (accuracy) {
+    accuracyCircle.setLatLng(currentCoords);
+    accuracyCircle.setRadius(accuracy);
+    accuracyCircle.setStyle({ opacity: 0.55, fillOpacity: 0.12 });
+    accuracyValue.textContent = `± ${Math.round(accuracy)} m`;
+  } else {
+    accuracyCircle.setRadius(0);
+    accuracyCircle.setStyle({ opacity: 0, fillOpacity: 0 });
+    accuracyValue.textContent = 'Não informada';
+  }
+
+  if (!hasCenteredFirstFix) {
+    hasCenteredFirstFix = true;
+    map.setView(currentCoords, 17, { animate: true });
+  } else {
+    map.panTo(currentCoords, { animate: true, duration: 0.7 });
+  }
+
+  latValueEl.textContent = lat.toFixed(6);
+  lngValueEl.textContent = lng.toFixed(6);
+  coordsSubtitle.textContent = `Capturada às ${new Date(sampleTimeMs).toLocaleTimeString('pt-BR')}`;
+  lastUpdatedHeader.textContent = formatRelativeAge(sampleTimeMs);
+  originTextSpan.textContent = isSimulation ? 'simulação local' : 'GPS real do celular';
+
+  copyCoordsBtn.disabled = false;
+  btnRecenter.disabled = false;
+  updateGoogleMapsLink(lat, lng, false);
+
+  if (typeof sample.sequence === 'number' && sample.sequence !== lastSeenSequence) {
+    lastSeenSequence = sample.sequence;
+    addLogEvent(
+      `Posição atualizada (#${sample.sequence})${accuracy ? ` — precisão ±${Math.round(accuracy)} m` : ''}`,
+      sampleTimeMs,
+    );
+  }
+}
+
+function applyTrailSamples(samplesObj) {
+  if (!polyline || !samplesObj || typeof samplesObj !== 'object') return;
+  const ordered = Object.values(samplesObj)
+    .filter((s) => s && isValidCoordinatePair(s.latitude, s.longitude))
+    .sort((a, b) => (Number(a.sequence) || 0) - (Number(b.sequence) || 0))
+    .slice(-MAX_TRAIL_POINTS)
+    .map((s) => [s.latitude, s.longitude]);
+
+  polyline.setLatLngs(ordered);
+}
+
+function transitionActiveSessionToClosed(reasonText) {
+  cleanupRealtimeSubscriptions();
+  hasAuthorizedActiveSession = false;
+
+  alertHeader.className = 'status-header is-closed';
+  headerStatusText.textContent = 'Sessão SOS encerrada';
+  deviceStateBadge.textContent = 'Encerrada';
+  deviceStateBadge.className = 'badge badge-neutral';
+  locationStatusValue.textContent = 'Captura interrompida';
+  accuracyValue.textContent = 'Encerrada';
+  linkStatusValue.textContent = 'Revogado';
+  sessionSummarySubtitle.textContent = 'Compartilhamento finalizado pelo usuário ou expirado';
+
+  coordDisplayRow.hidden = true;
+  revokedCoordsNotice.hidden = false;
+  copyCoordsBtn.hidden = true;
+  btnRecenter.disabled = true;
+  updateGoogleMapsLink(0, 0, true);
+
+  if (accuracyCircle) {
+    accuracyCircle.setRadius(0);
+    accuracyCircle.setStyle({ opacity: 0, fillOpacity: 0 });
+  }
+
+  mapOverlayTitle.textContent = 'Compartilhamento encerrado';
+  mapOverlayMessage.textContent =
+    reasonText ||
+    'Esta sessão SOS foi finalizada. O link privado foi revogado imediatamente e novas coordenadas não são mais compartilhadas.';
+  mapRevokedOverlay.hidden = false;
+
+  addLogEvent(reasonText || 'Sessão encerrada e link privado revogado.');
+}
+
+async function resolveFirebaseDatabase(useEmulator, emulatorNamespace) {
+  const isLocalHost =
+    window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
+
+  let firebaseConfig = window.PULSEIRA_FIREBASE_CONFIG || null;
+
+  if (!firebaseConfig) {
+    try {
+      const resp = await fetch('/__/firebase/init.json', { cache: 'no-store' });
+      if (resp.ok) {
+        firebaseConfig = await resp.json();
+      }
+    } catch (_) {
+      // Sem Firebase Hosting init.json local
+    }
+  }
+
+  if (!firebaseConfig && isLocalHost && useEmulator) {
+    const ns = emulatorNamespace || 'demo-pulseira-sos';
+    firebaseConfig = {
+      apiKey: 'local-emulator-only',
+      projectId: ns,
+      databaseURL: `http://${window.location.hostname}:9000?ns=${ns}`,
+    };
+  }
+
+  if (!firebaseConfig || (!firebaseConfig.databaseURL && !firebaseConfig.projectId)) {
+    return null;
+  }
+
+  const normalizedConfig = { ...firebaseConfig };
+  if (!normalizedConfig.databaseURL && normalizedConfig.projectId) {
+    normalizedConfig.databaseURL = `https://${normalizedConfig.projectId}-default-rtdb.firebaseio.com`;
+  }
+
+  const app = getApps().length > 0 ? getApps()[0] : initializeApp(normalizedConfig);
+  const auth = getAuth(app);
+  const db = getDatabase(app, normalizedConfig.databaseURL);
+  activeAuthInstance = auth;
+
+  if (isLocalHost && (useEmulator || String(normalizedConfig.projectId || '').startsWith('demo-'))) {
+    try {
+      connectAuthEmulator(auth, `http://${window.location.hostname}:9099`, { disableWarnings: true });
+    } catch (_) {
+      // Auth emulator já conectado
+    }
+    try {
+      connectDatabaseEmulator(db, window.location.hostname, 9000);
+    } catch (_) {
+      // Database emulator já conectado
+    }
+  }
+
+  return { auth, db };
+}
+
+async function startAuthorizedTokenFlow(token, useEmulator, emulatorNamespace, backendUrlOverride) {
+  isDemoMode = false;
+  cleanupRealtimeSubscriptions();
+
+  if (!TOKEN_REGEX.test(token)) {
+    showRestrictedGate({
+      badgeText: 'Link inválido',
+      title: 'Link de acompanhamento inválido',
+      description:
+        'O código de acesso informado neste endereço não possui formato válido. Solicite o link completo diretamente a partir do aplicativo Pulseira SOS.',
+      allowRetry: false,
+    });
+    return;
+  }
+
+  const backendBaseUrl = resolveBackendBaseUrl({
+    explicitGlobalUrl: window.PULSEIRA_BACKEND_BASE_URL,
+    overrideUrl: backendUrlOverride,
+    hostname: window.location.hostname,
+  });
+
+  if (!backendBaseUrl) {
+    showRestrictedGate({
+      badgeText: 'Configuração pendente',
+      title: 'Serviço de validação de sessão ainda não configurado no portal',
+      description:
+        'Configure window.PULSEIRA_BACKEND_BASE_URL em public/firebase-config.js com o endereço HTTPS do serviço externo confiável para validar o link privado.',
+      allowRetry: true,
+    });
+    return;
+  }
+
+  // Exibe verificação sem carregar mapa nem vazar metadados antes da confirmação no backend e Firebase Auth
+  restrictedGateSection.hidden = false;
+  authorizedMainLayout.hidden = true;
+  headerMetadataGroup.hidden = true;
+  alertHeader.className = 'status-header is-neutral';
+  headerStatusText.textContent = 'Validando link privado...';
+  gateStatusBadge.textContent = 'Verificando acesso';
+  gateTitle.textContent = 'Validando link privado da pulseira...';
+  gateDescription.textContent = 'Confirmando validade, emissão de credencial temporária e status ativo da sessão.';
+  btnRetryTokenCheck.hidden = true;
+
+  let firebaseClients;
+  try {
+    firebaseClients = await resolveFirebaseDatabase(useEmulator, emulatorNamespace);
+  } catch (_) {
+    firebaseClients = null;
+  }
+
+  if (!firebaseClients || !firebaseClients.db || !firebaseClients.auth) {
+    showRestrictedGate({
+      badgeText: 'Configuração pendente',
+      title: 'Conexão com o Firebase ainda não configurada no portal',
+      description:
+        'Publique o portal via Firebase Hosting (que injeta /__/firebase/init.json automaticamente) ou preencha window.PULSEIRA_FIREBASE_CONFIG em public/firebase-config.js.',
+      allowRetry: true,
+    });
+    return;
+  }
+
+  let exchangeResult;
+  try {
+    exchangeResult = await exchangeTokenForSession(backendBaseUrl, token);
+    await signInWithCustomToken(firebaseClients.auth, exchangeResult.customToken);
+  } catch (err) {
+    const code = String(err?.code || '').toUpperCase();
+    const isRejected =
+      code.includes('TOKEN_') ||
+      code.includes('SESSION_') ||
+      code.includes('INVALID_') ||
+      err?.status === 403 ||
+      err?.status === 400;
+    showRestrictedGate({
+      badgeText: isRejected ? 'Link inválido ou encerrado' : 'Falha de conexão',
+      title: isRejected
+        ? 'Link privado inválido, expirado ou revogado'
+        : 'Não foi possível validar o link no momento',
+      description: isRejected
+        ? 'Esta sessão SOS não existe, atingiu o tempo máximo de validade ou já foi encerrada. Nenhuma localização está disponível.'
+        : 'Verifique sua conexão com a internet e tente validar o link novamente.',
+      allowRetry: !isRejected,
+    });
+    return;
+  }
+
+  const emergencyId = exchangeResult.emergencyId;
+  const fallbackDeviceId = exchangeResult.deviceId || null;
+  const serviceStatusRef = ref(firebaseClients.db, `trackingSessions/${emergencyId}/serviceStatus`);
+  const publicStatusRef = ref(firebaseClients.db, `trackingSessions/${emergencyId}/publicStatus`);
+  const currentRef = ref(firebaseClients.db, `trackingSessions/${emergencyId}/current`);
+  const samplesRef = ref(firebaseClients.db, `trackingSessions/${emergencyId}/samples`);
+
+  // Passo 1: Validação estrita em serviceStatus antes de inicializar o mapa Leaflet
+  let initialServiceSnap;
+  let initialPublicSnap;
+  try {
+    initialServiceSnap = await get(serviceStatusRef);
+    initialPublicSnap = await get(publicStatusRef);
+  } catch (err) {
+    const isDenied =
+      String(err?.code || '').toUpperCase().includes('PERMISSION_DENIED') ||
+      String(err?.message || '').toLowerCase().includes('permission_denied');
+    showRestrictedGate({
+      badgeText: isDenied ? 'Link inválido ou encerrado' : 'Falha de conexão',
+      title: isDenied
+        ? 'Link privado inválido, expirado ou revogado'
+        : 'Não foi possível consultar a sessão no momento',
+      description: isDenied
+        ? 'Esta sessão SOS não existe, atingiu o tempo máximo de validade ou já foi encerrada pelo usuário da pulseira. Nenhuma localização está disponível.'
+        : 'Verifique sua conexão com a internet e tente validar o link novamente.',
+      allowRetry: !isDenied,
+    });
+    return;
+  }
+
+  const initialServiceStatus = initialServiceSnap?.val();
+  const initialPublicStatus = initialPublicSnap?.val() || {};
+  if (!isServiceStatusSessionActive(initialServiceStatus)) {
+    showRestrictedGate({
+      badgeText: 'Sessão encerrada',
+      title: 'Link privado expirado ou encerrado',
+      description:
+        'O compartilhamento de localização desta sessão SOS já foi encerrado e o acesso por link foi revogado.',
+      allowRetry: false,
+    });
+    return;
+  }
+
+  // Passo 2: Sessão confirmada como ACTIVE -> libera painel e inicializa mapa Leaflet
+  let latestServiceStatus = initialServiceStatus;
+  let latestPublicStatus = initialPublicStatus;
+
+  const syncMergedMetadata = () => {
+    applyLiveSessionMetadata(
+      {
+        emergencyId,
+        deviceId: fallbackDeviceId,
+        deviceName: latestServiceStatus?.deviceName,
+        startedAt: latestServiceStatus?.startedAt,
+        expiresAt: latestServiceStatus?.expiresAt,
+        phoneLocationState: latestPublicStatus?.phoneLocationState || 'WAITING_PROVIDER',
+        batteryPercentage: latestPublicStatus?.batteryPercentage,
+      },
+      fallbackDeviceId,
+    );
+  };
+
+  hasAuthorizedActiveSession = true;
+  eventLogEl.innerHTML = '';
+  logCounterEl.textContent = '0 registros';
+  coordDisplayRow.hidden = false;
+  revokedCoordsNotice.hidden = true;
+  copyCoordsBtn.hidden = false;
+  copyCoordsBtn.disabled = true;
+  portalFeedbackCard.hidden = true;
+  sessionContentWrapper.hidden = false;
+
+  restrictedGateSection.hidden = true;
+  authorizedMainLayout.hidden = false;
+  headerMetadataGroup.hidden = false;
+
+  ensureMapInitialized();
+  startAgeTicker();
+  addLogEvent(
+    `Acompanhamento autorizado para a pulseira ${fallbackDeviceId || 'associada'}.`,
+    initialServiceStatus.startedAt || Date.now(),
+  );
+  syncMergedMetadata();
+
+  // Passo 3: Assinaturas em tempo real exclusivamente em /trackingSessions/{emergencyId}
+  const handleRevocationError = () => {
+    if (hasAuthorizedActiveSession) {
+      transitionActiveSessionToClosed(
+        'A sessão SOS foi encerrada ou expirou e o link privado foi revogado imediatamente.',
+      );
+    }
+  };
+
+  const unsubServiceStatus = onValue(
+    serviceStatusRef,
+    (snapshot) => {
+      const data = snapshot.val();
+      if (!isServiceStatusSessionActive(data)) {
+        if (hasAuthorizedActiveSession) {
+          transitionActiveSessionToClosed('Sessão encerrada — acesso revogado.');
+        }
+        return;
+      }
+      latestServiceStatus = data;
+      syncMergedMetadata();
+    },
+    handleRevocationError,
+  );
+
+  const unsubPublicStatus = onValue(
+    publicStatusRef,
+    (snapshot) => {
+      const data = snapshot.val();
+      if (data && hasAuthorizedActiveSession) {
+        latestPublicStatus = data;
+        syncMergedMetadata();
+      }
+    },
+    handleRevocationError,
+  );
+
+  const unsubCurrent = onValue(
+    currentRef,
+    (snapshot) => {
+      const sample = snapshot.val();
+      if (sample) {
+        applyLiveSample(sample, false);
+      }
+    },
+    handleRevocationError,
+  );
+
+  const unsubSamples = onValue(
+    samplesRef,
+    (snapshot) => {
+      const samplesMap = snapshot.val();
+      if (samplesMap) {
+        applyTrailSamples(samplesMap);
+      }
+    },
+    () => {
+      // Tratado pelos listeners principais
+    },
+  );
+
+  activeListenersCleanup.push(unsubServiceStatus, unsubPublicStatus, unsubCurrent, unsubSamples);
+}
+
+// ============================================================================
+// Modo Demonstração Isolado (acessível APENAS quando solicitado via #demo=1)
+// ============================================================================
 function stopAutoPlay() {
   if (!isAutoWalking) return;
   isAutoWalking = false;
   clearInterval(autoWalkInterval);
   autoWalkInterval = null;
   const btn = document.getElementById('btnToggleAutoWalk');
-  btn.textContent = 'Auto-Play';
-  btn.classList.remove('btn-primary');
-  btn.classList.add('btn-secondary');
+  if (btn) {
+    btn.textContent = 'Auto-Play';
+    btn.classList.remove('btn-primary');
+    btn.classList.add('btn-secondary');
+  }
 }
 
-function setFeedbackView({ show, iconText, title, description, showRetry }) {
-  portalFeedbackCard.hidden = !show;
-  sessionContentWrapper.hidden = show;
-  if (!show) return;
-
-  feedbackIcon.textContent = iconText;
-  feedbackTitle.textContent = title;
-  feedbackDescription.textContent = description;
-  btnFeedbackSecondary.hidden = !showRetry;
-}
-
-function applyPortalState(stateName) {
-  currentState = stateName;
+function applyDemoState(stateName) {
   stateButtons.forEach((btn) => {
     btn.classList.toggle('is-selected', btn.getAttribute('data-state-btn') === stateName);
   });
@@ -173,102 +806,81 @@ function applyPortalState(stateName) {
   revokedCoordsNotice.hidden = true;
   copyCoordsBtn.hidden = false;
 
-  switch (stateName) {
-    case 'loading':
-      alertHeader.className = 'status-header is-neutral';
-      headerStatusText.textContent = 'Carregando acompanhamento';
-      setFeedbackView({
-        show: true,
-        iconText: '...',
-        title: 'Carregando dados da sessão',
-        description: 'Aguarde um momento enquanto verificamos as informações de acompanhamento.',
-        showRetry: false,
-      });
-      break;
-
-    case 'empty':
-      alertHeader.className = 'status-header is-neutral';
-      headerStatusText.textContent = 'Nenhuma sessão ativa';
-      mapRevokedOverlay.hidden = false;
-      setFeedbackView({
-        show: true,
-        iconText: 'SOS',
-        title: 'Nenhuma emergência em exibição',
-        description: 'Quando um link de acompanhamento válido for aberto durante um SOS, o trajeto do smartphone associado aparecerá aqui.',
-        showRetry: false,
-      });
-      break;
-
-    case 'error':
-      alertHeader.className = 'status-header is-warning';
-      headerStatusText.textContent = 'Não foi possível carregar';
-      setFeedbackView({
-        show: true,
-        iconText: '!',
-        title: 'Falha ao consultar a sessão',
-        description: 'Verifique sua conexão com a internet ou confirme se o link de acompanhamento continua ativo.',
-        showRetry: true,
-      });
-      break;
-
-    case 'location_unavailable':
-      setFeedbackView({ show: false });
-      alertHeader.className = 'status-header is-warning';
-      headerStatusText.textContent = 'Aguardando localização do celular';
-      deviceStateBadge.textContent = 'Sem posição atual';
-      deviceStateBadge.className = 'badge badge-warning';
-      locationStatusValue.textContent = 'Indisponível no momento';
-      accuracyValue.textContent = 'Aguardando';
-      linkStatusValue.textContent = 'Ativo (Demo)';
-      sessionSummarySubtitle.textContent = 'Emergência aberta, porém o celular ainda não enviou nova posição';
-      addLogEvent('Aviso: localização temporariamente indisponível no smartphone (Demo)');
-      break;
-
-    case 'closed':
-      setFeedbackView({ show: false });
-      alertHeader.className = 'status-header is-closed';
-      headerStatusText.textContent = 'Sessão encerrada';
-      deviceStateBadge.textContent = 'Encerrada';
-      deviceStateBadge.className = 'badge badge-neutral';
-      locationStatusValue.textContent = 'Captura interrompida';
-      accuracyValue.textContent = 'Encerrada';
-      linkStatusValue.textContent = 'Revogado';
-      sessionSummarySubtitle.textContent = 'Compartilhamento encerrado — retenção de 96 horas aplicada ao histórico';
-      coordDisplayRow.hidden = true;
-      revokedCoordsNotice.hidden = false;
-      copyCoordsBtn.hidden = true;
-      mapRevokedOverlay.hidden = false;
-      updateGoogleMapsLink(currentCoords[0], currentCoords[1], true);
-      addLogEvent('Sessão encerrada: compartilhamento interrompido e link revogado');
-      break;
-
-    case 'active':
-    default:
-      setFeedbackView({ show: false });
-      alertHeader.className = 'status-header is-active';
-      headerStatusText.textContent = 'Emergência simulada ativa';
-      deviceStateBadge.textContent = 'Ativo (Demo)';
-      deviceStateBadge.className = 'badge badge-danger';
-      locationStatusValue.textContent = 'Ativa (simulada)';
-      linkStatusValue.textContent = 'Ativo (Demo)';
-      sessionSummarySubtitle.textContent = 'Acompanhamento em demonstração — sem envio real aos contatos';
-      updateTelemetry(currentCoords[0], currentCoords[1]);
-      break;
+  if (stateName === 'location_unavailable') {
+    alertHeader.className = 'status-header is-warning';
+    headerStatusText.textContent = 'Demo — Aguardando localização';
+    deviceStateBadge.textContent = 'Sem posição (Demo)';
+    deviceStateBadge.className = 'badge badge-warning';
+    locationStatusValue.textContent = 'Indisponível (Demo)';
+    accuracyValue.textContent = 'Aguardando';
+    linkStatusValue.textContent = 'Simulado (Demo)';
+    addLogEvent('Simulação: perda temporária de localização no smartphone (Demo).');
+    return;
   }
+
+  if (stateName === 'closed') {
+    transitionActiveSessionToClosed('Demonstração: sessão simulada encerrada e link revogado.');
+    demoIsolationBar.hidden = false;
+    demoControlsCard.hidden = false;
+    return;
+  }
+
+  hasAuthorizedActiveSession = true;
+  alertHeader.className = 'status-header is-active';
+  headerStatusText.textContent = 'Emergência simulada ativa (Demo)';
+  deviceStateBadge.textContent = 'Ativo (Demo)';
+  deviceStateBadge.className = 'badge badge-danger';
+  locationStatusValue.textContent = 'Simulada (Demo)';
+  linkStatusValue.textContent = 'Ativo (Demo)';
+  const pt = simulatedPath[currentDemoPathIndex];
+  applyLiveSample(
+    {
+      latitude: pt[0],
+      longitude: pt[1],
+      accuracyMeters: 7,
+      capturedAt: Date.now(),
+      sequence: currentDemoPathIndex + 1,
+    },
+    true,
+  );
 }
 
-// Eventos iniciais claros e fiéis à arquitetura vigente
-addLogEvent('Sessão de demonstração aberta (simulação local)');
-addLogEvent('Acionamento recebido da pulseira simulada via transporte isolado');
-addLogEvent('Posição simulada inicial recebida do smartphone Android');
-updateTelemetry(currentCoords[0], currentCoords[1]);
+function startExplicitDemoMode() {
+  cleanupRealtimeSubscriptions();
+  isDemoMode = true;
+  hasAuthorizedActiveSession = true;
+  hasCenteredFirstFix = false;
+  currentDemoPathIndex = 0;
 
-// Botões de ação
-document.getElementById('btnRecenter').addEventListener('click', () => {
-  map.setView(currentCoords, 17, { animate: true });
+  restrictedGateSection.hidden = true;
+  authorizedMainLayout.hidden = false;
+  demoIsolationBar.hidden = false;
+  demoControlsCard.hidden = false;
+  demoControlsCard.open = true;
+  headerMetadataGroup.hidden = false;
+
+  eventLogEl.innerHTML = '';
+  braceletIdLabel.textContent = 'DEMO-WRIST-001';
+  braceletTileValue.textContent = 'Pulseira Simulada (DEMO-WRIST-001)';
+  sessionSummarySubtitle.textContent = 'Ambiente isolado de demonstração — sem conexão com dados reais';
+
+  ensureMapInitialized(simulatedPath[0], 17);
+  polyline.setLatLngs([simulatedPath[0]]);
+  addLogEvent('Modo Demonstração aberto explicitamente (#demo=1).');
+  applyDemoState('active');
+}
+
+// ============================================================================
+// Eventos de interface
+// ============================================================================
+btnRecenter.addEventListener('click', () => {
+  if (map && currentCoords) {
+    map.setView(currentCoords, 17, { animate: true });
+  }
 });
 
 copyCoordsBtn.addEventListener('click', () => {
+  if (!currentCoords) return;
   const text = `${currentCoords[0].toFixed(6)}, ${currentCoords[1].toFixed(6)}`;
   if (navigator.clipboard && navigator.clipboard.writeText) {
     navigator.clipboard.writeText(text).then(() => {
@@ -282,59 +894,85 @@ copyCoordsBtn.addEventListener('click', () => {
   }
 });
 
-document.getElementById('btnSimulateStep').addEventListener('click', () => {
-  if (currentState !== 'active') {
-    applyPortalState('active');
-  }
-  currentPathIndex = (currentPathIndex + 1) % simulatedPath.length;
-  const next = simulatedPath[currentPathIndex];
-  const lat = next[0] + (Math.random() - 0.5) * 0.00008;
-  const lng = next[1] + (Math.random() - 0.5) * 0.00008;
-  setLocation(lat, lng, true);
-  addLogEvent(`Nova posição simulada do smartphone registrada (#${currentPathIndex + 1})`);
+btnRetryTokenCheck.addEventListener('click', () => {
+  routeFromCurrentUrl();
 });
 
-document.getElementById('btnToggleAutoWalk').addEventListener('click', (e) => {
+if (btnFeedbackSecondary) {
+  btnFeedbackSecondary.addEventListener('click', () => {
+    routeFromCurrentUrl();
+  });
+}
+
+document.getElementById('btnSimulateStep')?.addEventListener('click', () => {
+  if (!isDemoMode) return;
+  currentDemoPathIndex = (currentDemoPathIndex + 1) % simulatedPath.length;
+  const next = simulatedPath[currentDemoPathIndex];
+  const lat = next[0] + (Math.random() - 0.5) * 0.00006;
+  const lng = next[1] + (Math.random() - 0.5) * 0.00006;
+  applyDemoState('active');
+  applyLiveSample(
+    {
+      latitude: lat,
+      longitude: lng,
+      accuracyMeters: Math.round(5 + Math.random() * 8),
+      capturedAt: Date.now(),
+      sequence: currentDemoPathIndex + 10,
+    },
+    true,
+  );
+  const currentTrail = polyline ? polyline.getLatLngs() : [];
+  if (polyline) {
+    polyline.setLatLngs([...currentTrail, [lat, lng]]);
+  }
+});
+
+document.getElementById('btnToggleAutoWalk')?.addEventListener('click', (e) => {
+  if (!isDemoMode) return;
   if (isAutoWalking) {
     stopAutoPlay();
     return;
-  }
-  if (currentState !== 'active') {
-    applyPortalState('active');
   }
   isAutoWalking = true;
   e.currentTarget.textContent = 'Parar Auto-Play';
   e.currentTarget.classList.remove('btn-secondary');
   e.currentTarget.classList.add('btn-primary');
   autoWalkInterval = setInterval(() => {
-    document.getElementById('btnSimulateStep').click();
+    document.getElementById('btnSimulateStep')?.click();
   }, 3500);
 });
 
 stateButtons.forEach((btn) => {
   btn.addEventListener('click', () => {
+    if (!isDemoMode) return;
     const nextState = btn.getAttribute('data-state-btn');
-    if (nextState) {
-      applyPortalState(nextState);
-    }
+    if (nextState) applyDemoState(nextState);
   });
 });
 
-btnFeedbackPrimary.addEventListener('click', () => applyPortalState('active'));
-btnFeedbackSecondary.addEventListener('click', () => applyPortalState('active'));
+function routeFromCurrentUrl() {
+  const { token, demoRequested, useEmulator, emulatorNamespace, backendUrlOverride } =
+    parseAccessContextFromUrl();
 
-// Parâmetros de URL (?session=...&state=...)
-const urlParams = new URLSearchParams(window.location.search);
-if (urlParams.has('session')) {
-  const customSession = urlParams.get('session')?.trim();
-  if (customSession) {
-    sessionIdLabel.textContent = customSession;
+  if (token) {
+    startAuthorizedTokenFlow(token, useEmulator, emulatorNamespace, backendUrlOverride);
+    return;
   }
+
+  if (demoRequested) {
+    startExplicitDemoMode();
+    return;
+  }
+
+  // Rota raiz (/) ou URL sem token -> bloqueia mapa e listagem (acesso restrito fail-closed)
+  showRestrictedGate({
+    badgeText: 'Acesso restrito',
+    title: 'Acesso exclusivo por link privado da pulseira',
+    description:
+      'Este portal não lista usuários, pulseiras ou sessões públicas. Abra o link completo enviado pelo contato em emergência (contendo #token=...) para visualizar a localização em tempo real.',
+    allowRetry: false,
+  });
 }
 
-const initialUrlState = urlParams.get('state');
-if (initialUrlState && ['active', 'location_unavailable', 'closed', 'loading', 'empty', 'error'].includes(initialUrlState)) {
-  applyPortalState(initialUrlState);
-} else {
-  applyPortalState('active');
-}
+window.addEventListener('hashchange', routeFromCurrentUrl);
+routeFromCurrentUrl();

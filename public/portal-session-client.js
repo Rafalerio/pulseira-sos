@@ -1,0 +1,96 @@
+// Helpers puros de sessão e troca de token para o Portal Pulseira SOS (v1.2).
+// Totalmente testável em Node.js sem dependência de navegador ou DOM.
+
+export const TOKEN_REGEX = /^[A-Za-z0-9_-]{22,128}$/;
+
+export function parseAccessContextFromLocationLike({ search = '', hash = '', pathname = '/' }, historyLike = null) {
+  const searchParams = new URLSearchParams(search);
+  const queryToken = searchParams.get('token')?.trim() || null;
+  const queryEmulator = searchParams.get('emulator') === '1';
+  const queryNs = searchParams.get('ns')?.trim() || null;
+  const queryBackendUrl = searchParams.get('backend')?.trim() || null;
+
+  if (queryToken && historyLike && typeof historyLike.replaceState === 'function') {
+    searchParams.delete('token');
+    const remainingSearch = searchParams.toString();
+    const nextHashParams = new URLSearchParams(String(hash || '').replace(/^#/, ''));
+    nextHashParams.set('token', queryToken);
+    const cleanUrl =
+      pathname +
+      (remainingSearch ? `?${remainingSearch}` : '') +
+      `#${nextHashParams.toString()}`;
+    historyLike.replaceState(null, '', cleanUrl);
+  }
+
+  const rawHash = String(hash || '').replace(/^#/, '');
+  const hashParams = new URLSearchParams(rawHash);
+  const hashToken = hashParams.get('token')?.trim() || null;
+  const demoRequested = hashParams.get('demo') === '1';
+  const useEmulator = queryEmulator || hashParams.get('emulator') === '1';
+  const emulatorNamespace = hashParams.get('ns')?.trim() || queryNs;
+  const backendUrlOverride = hashParams.get('backend')?.trim() || queryBackendUrl;
+
+  return {
+    token: hashToken || queryToken,
+    demoRequested,
+    useEmulator,
+    emulatorNamespace,
+    backendUrlOverride,
+  };
+}
+
+export function resolveBackendBaseUrl({ explicitGlobalUrl, overrideUrl, hostname = '' } = {}) {
+  const candidate = String(overrideUrl || explicitGlobalUrl || '').trim().replace(/\/+$/, '');
+  if (candidate && (candidate.startsWith('https://') || candidate.startsWith('http://'))) {
+    const isLocal = hostname === 'localhost' || hostname === '127.0.0.1';
+    if (!isLocal && candidate.startsWith('http://')) {
+      return null;
+    }
+    return candidate;
+  }
+  return null;
+}
+
+export async function exchangeTokenForSession(backendBaseUrl, token, fetchImpl = globalThis.fetch) {
+  if (!TOKEN_REGEX.test(String(token || '').trim())) {
+    const err = new Error('Token privado com formato inválido');
+    err.code = 'INVALID_TOKEN_FORMAT';
+    throw err;
+  }
+  const cleanBase = String(backendBaseUrl || '').trim().replace(/\/+$/, '');
+  if (!cleanBase) {
+    const err = new Error('URL do backend confiável não configurada');
+    err.code = 'BACKEND_UNCONFIGURED';
+    throw err;
+  }
+
+  const resp = await fetchImpl(`${cleanBase}/v1/public/tracking/exchange`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ token: token.trim() }),
+  });
+
+  const payload = await resp.json().catch(() => null);
+  if (!resp.ok) {
+    const err = new Error(payload?.message || 'Link privado inválido, expirado ou revogado');
+    err.code = payload?.error || `HTTP_${resp.status}`;
+    err.status = resp.status;
+    throw err;
+  }
+
+  if (!payload?.customToken || !payload?.emergencyId) {
+    const err = new Error('Resposta incompleta do backend confiável ao validar o token');
+    err.code = 'INVALID_EXCHANGE_RESPONSE';
+    throw err;
+  }
+
+  return payload;
+}
+
+export function isServiceStatusSessionActive(serviceStatus, nowMs = Date.now()) {
+  if (!serviceStatus || typeof serviceStatus !== 'object') return false;
+  const activeStatuses = ['CREATED', 'ACTIVE', 'SESSION_CREATED', 'WAITING_LOCATION', 'TRACKING', 'DEGRADED'];
+  if (!activeStatuses.includes(serviceStatus.status)) return false;
+  if (typeof serviceStatus.expiresAt === 'number' && serviceStatus.expiresAt <= nowMs) return false;
+  return true;
+}

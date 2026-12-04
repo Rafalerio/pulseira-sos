@@ -75,6 +75,7 @@ class BleSosCoordinator(
     private val scope: CoroutineScope,
     private val isInternetAvailable: () -> Boolean = { true },
     private val clock: () -> Instant = { Instant.now() },
+    private val allowSimulatedEvents: Boolean = true,
 ) : BleLinkContract {
 
     private val lastAcceptedSequenceByDevice = ConcurrentHashMap<String, Long>()
@@ -167,7 +168,23 @@ class BleSosCoordinator(
         receivedAt: Instant,
         isSimulatedDemo: Boolean,
     ) {
+        if (isSimulatedDemo && !allowSimulatedEvents) {
+            appendDiagnostic(
+                category = BleDiagnosticCategory.VALIDATION_REJECTED,
+                message = "Evento simulado rejeitado nesta variante",
+                isDemo = true,
+            )
+            return
+        }
         val primaryDevice = deviceRepository.observePrimaryDevice().first()
+        if (!isSimulatedDemo && (primaryDevice == null || primaryDevice.isSimulatedDemo)) {
+            appendDiagnostic(
+                category = BleDiagnosticCategory.VALIDATION_REJECTED,
+                message = "Evento BLE rejeitado: nenhuma pulseira física associada",
+                isDemo = false,
+            )
+            return
+        }
         val persistedExisting = historyRepository.getEventById(payload.eventId)
         val alreadyPersisted = persistedExisting != null ||
                 payload.eventId in stateMachine.snapshot.value.processedEventIds
@@ -308,11 +325,14 @@ class BleSosCoordinator(
 
     private suspend fun initiateEmergencySessionFlow(savedEvent: SosEvent, now: Instant) {
         val contactId = contactRepository.observePrimaryContact().first()?.contactId ?: "unconfigured-contact"
+        val primaryDevice = deviceRepository.observePrimaryDevice().first()
         stateMachine.dispatch(SosAction.RequestRemoteSession(savedEvent.eventId))
 
         if (!isInternetAvailable() && !savedEvent.isSimulatedDemo) {
             enqueueOfflineSession(
                 savedEvent = savedEvent,
+                primaryDeviceName = primaryDevice?.displayName,
+                batteryPercentage = primaryDevice?.lastKnownBattery,
                 now = now,
                 reason = "Sem conectividade de internet; evento SOS e sessão local retidos na outbox",
             )
@@ -321,10 +341,12 @@ class BleSosCoordinator(
 
         if (savedEvent.isSimulatedDemo && !backendContract.isRealBackendConfigured) {
             val demoEmergencyId = "demo-session-${savedEvent.eventId}"
+            val demoTrackingUrl = "https://demo.local.invalid/s/$demoEmergencyId"
             stateMachine.dispatch(
                 SosAction.ConfirmSessionCreated(
                     emergencyId = demoEmergencyId,
                     hasPhoneLocation = false,
+                    trackingUrl = demoTrackingUrl,
                 ),
             )
             historyRepository.saveEvent(
@@ -342,7 +364,7 @@ class BleSosCoordinator(
                     sessionState = stateMachine.snapshot.value.state,
                     phoneLocationState = PhoneLocationState.WAITING_PROVIDER,
                     alertState = stateMachine.snapshot.value.alertDeliveryState,
-                    trackingUrl = "https://demo.local.invalid/s/$demoEmergencyId",
+                    trackingUrl = demoTrackingUrl,
                     lastLocationSequence = null,
                     lastPhoneLocationState = PhoneLocationState.WAITING_PROVIDER,
                     expiresAt = now.plusSeconds(3600),
@@ -366,6 +388,8 @@ class BleSosCoordinator(
                     protocolVersion = savedEvent.protocolVersion,
                     deviceSequence = savedEvent.deviceSequence,
                     contactId = contactId,
+                    deviceName = primaryDevice?.displayName,
+                    batteryPercentage = primaryDevice?.lastKnownBattery,
                 ),
             )
         } else {
@@ -378,6 +402,7 @@ class BleSosCoordinator(
                 SosAction.ConfirmSessionCreated(
                     emergencyId = resp.emergencyId,
                     hasPhoneLocation = false,
+                    trackingUrl = resp.trackingUrl,
                 ),
             )
             historyRepository.saveEvent(
@@ -411,6 +436,8 @@ class BleSosCoordinator(
         } else {
             enqueueOfflineSession(
                 savedEvent = savedEvent,
+                primaryDeviceName = primaryDevice?.displayName,
+                batteryPercentage = primaryDevice?.lastKnownBattery,
                 now = now,
                 reason = backendRes.exceptionOrNull()?.message
                     ?: "Backend indisponível; evento SOS preservado na outbox local",
@@ -420,11 +447,29 @@ class BleSosCoordinator(
 
     private suspend fun enqueueOfflineSession(
         savedEvent: SosEvent,
+        primaryDeviceName: String?,
+        batteryPercentage: Int?,
         now: Instant,
         reason: String,
     ) {
         val localEmergencyId = "local-session-${savedEvent.eventId}"
-        stateMachine.dispatch(SosAction.MarkRetryPending(reason = reason, emergencyId = localEmergencyId))
+        val preparedTrackingUrl = if (!savedEvent.isSimulatedDemo) {
+            backendContract.prepareLocalSessionTrackingUrl(
+                eventId = savedEvent.eventId,
+                deviceId = savedEvent.deviceId,
+                deviceName = primaryDeviceName,
+                batteryPercentage = batteryPercentage,
+            )
+        } else {
+            null
+        }
+        stateMachine.dispatch(
+            SosAction.MarkRetryPending(
+                reason = reason,
+                emergencyId = localEmergencyId,
+                trackingUrl = preparedTrackingUrl,
+            ),
+        )
         historyRepository.saveEvent(
             savedEvent.copy(
                 emergencyId = localEmergencyId,
@@ -440,7 +485,7 @@ class BleSosCoordinator(
                 sessionState = stateMachine.snapshot.value.state,
                 phoneLocationState = PhoneLocationState.WAITING_PROVIDER,
                 alertState = AlertDeliveryState.NOT_REQUESTED,
-                trackingUrl = null,
+                trackingUrl = preparedTrackingUrl,
                 lastLocationSequence = null,
                 lastPhoneLocationState = PhoneLocationState.WAITING_PROVIDER,
                 expiresAt = now.plusSeconds(3600),

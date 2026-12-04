@@ -325,9 +325,9 @@ service cloud.firestore {
     function isValidEmergencySession(data, emergencyId) {
       let allowedFields = [
         'emergencyId', 'ownerId', 'eventId', 'deviceId', 'contactId',
-        'sessionState', 'phoneLocationState', 'alertState', 'lastLocationSequence',
-        'lastPhoneLocationState', 'startedAt', 'expiresAt', 'closeRequestedAt',
-        'endedAt', 'coordinateRetentionUntil', 'updatedAt'
+        'sessionState', 'phoneLocationState', 'alertState', 'deliverySummary',
+        'lastLocationSequence', 'lastPhoneLocationState', 'startedAt', 'expiresAt',
+        'closeRequestedAt', 'endedAt', 'coordinateRetentionUntil', 'updatedAt'
       ];
       let requiredFields = [
         'emergencyId', 'ownerId', 'eventId', 'deviceId', 'contactId',
@@ -352,6 +352,7 @@ service cloud.firestore {
         data.alertState in [
           'ALERT_PENDING', 'ALERT_ACCEPTED', 'ALERT_SENT', 'ALERT_DELIVERED', 'FAILED'
         ] &&
+        (!('deliverySummary' in data) || data.deliverySummary is map) &&
         validOptionalInt(data, 'lastLocationSequence', 0, 2147483647) &&
         validOptionalPhoneLocationState(data, 'lastPhoneLocationState') &&
         data.startedAt is timestamp &&
@@ -437,7 +438,11 @@ service cloud.firestore {
           request.resource.data.isVerified == false;
         allow update: if isOwner(userId) &&
           isValidEmergencyContact(request.resource.data, userId, contactId) &&
-          areImmutableFieldsUnchanged(['contactId', 'ownerId', 'isVerified', 'createdAt']);
+          areImmutableFieldsUnchanged(['contactId', 'ownerId', 'createdAt']) &&
+          (
+            request.resource.data.isVerified == false ||
+            (resource.data.isVerified == true && request.resource.data.phoneE164 == resource.data.phoneE164)
+          );
         allow delete: if isOwner(userId);
       }
     }
@@ -489,7 +494,8 @@ service cloud.firestore {
         isValidEmergencySession(request.resource.data, emergencyId) &&
         areImmutableFieldsUnchanged([
           'emergencyId', 'ownerId', 'eventId', 'deviceId', 'contactId',
-          'startedAt', 'expiresAt', 'endedAt', 'coordinateRetentionUntil', 'alertState'
+          'startedAt', 'expiresAt', 'endedAt', 'coordinateRetentionUntil',
+          'alertState', 'deliverySummary'
         ]) &&
         (isValidClientCloseRequest() || isValidClientPhoneLocationTelemetryUpdate());
       allow delete: if false;
@@ -498,6 +504,21 @@ service cloud.firestore {
     // Tokens temporários de rastreamento (armazenados como hash — SEG05)
     // PROIBIDO para qualquer cliente: criação, leitura e revogação exclusivas de serviço confiável.
     match /trackingTokens/{tokenHash} {
+      allow read, write: if false;
+    }
+
+    // Desafios OTP de verificação de telefone dos contatos (exclusivo backend confiável)
+    match /contactVerifications/{verificationId} {
+      allow read, write: if false;
+    }
+
+    // Fila persistente de notificações por contato e tentativa (exclusivo backend confiável)
+    match /notificationTasks/{taskId} {
+      allow read, write: if false;
+    }
+
+    // Eventos de webhook assinados do provedor WhatsApp (deduplicação/replay, exclusivo backend)
+    match /webhookEvents/{eventId} {
       allow read, write: if false;
     }
 
