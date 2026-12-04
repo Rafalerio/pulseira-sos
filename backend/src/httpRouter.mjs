@@ -220,7 +220,7 @@ export function createHttpHandler({
 
       // Consulta pública sanitizada de snapshot da sessão ativa (usada quando portal opera em fallback via backend)
       if (method === 'POST' && pathname === '/v1/public/tracking/snapshot') {
-        enforcePublicRateLimit(req, nowMs);
+        await enforcePublicRateLimit(req, nowMs);
         const rawBuf = await readRawBody(req);
         const body = parseJsonObject(rawBuf);
         const result = await emergencyService.getPublicTrackingSnapshot(body, nowMs);
