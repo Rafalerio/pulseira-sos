@@ -1,7 +1,7 @@
 import { loadBackendConfig, redactSecrets, sha256Hex } from './config.mjs';
 import { createAlertGateway } from './gateways/alertGateway.mjs';
 import { createHttpHandler } from './httpRouter.mjs';
-import { ContactVerificationService } from './services/contactVerificationService.mjs';
+import { ContactVerificationService, ServiceError } from './services/contactVerificationService.mjs';
 import { EmailWebhookService } from './services/emailWebhookService.mjs';
 import { EmergencyService } from './services/emergencyService.mjs';
 import { NotificationQueueService } from './services/notificationQueueService.mjs';
@@ -9,6 +9,7 @@ import { WhatsAppWebhookService } from './services/whatsappWebhookService.mjs';
 import { FirebaseAdminBackendStorage } from './storage/firebaseAdminStorage.mjs';
 import { createFirebaseRestRuntime } from './storage/firebaseRestRuntime.mjs';
 
+const MAX_BODY_BYTES = 1_048_576;
 let applicationPromise = null;
 
 function readConfig(env) {
@@ -72,8 +73,15 @@ function createNodeRequestAdapter(request, context) {
     socket: { remoteAddress: request.headers.get('CF-Connecting-IP') || 'cloudflare' },
     async *[Symbol.asyncIterator]() {
       if (request.method === 'GET' || request.method === 'HEAD' || request.method === 'OPTIONS') return;
+      const contentLength = Number(request.headers.get('Content-Length') || 0);
+      if (contentLength > MAX_BODY_BYTES) {
+        throw new ServiceError(413, 'PAYLOAD_TOO_LARGE', 'Corpo da requisição excedeu o limite permitido');
+      }
       bodyPromise ||= request.arrayBuffer();
       const bytes = new Uint8Array(await bodyPromise);
+      if (bytes.byteLength > MAX_BODY_BYTES) {
+        throw new ServiceError(413, 'PAYLOAD_TOO_LARGE', 'Corpo da requisição excedeu o limite permitido');
+      }
       if (bytes.byteLength) yield bytes;
     },
   };
