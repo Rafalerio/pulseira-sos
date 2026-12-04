@@ -147,7 +147,12 @@ class FirestoreRestCompat {
     const raw = await response.text();
     let body = null;
     if (raw) { try { body = JSON.parse(raw); } catch { body = null; } }
-    if (!response.ok) throw new Error((body && body.error && body.error.message) || ("Firestore REST HTTP " + response.status));
+    if (!response.ok) {
+      const error = new Error((body && body.error && body.error.message) || ("Firestore REST HTTP " + response.status));
+      error.status = response.status;
+      error.firebaseStatus = body && body.error && body.error.status;
+      throw error;
+    }
     return body;
   }
   async getDocument(ref, transaction) {
@@ -215,28 +220,41 @@ class FirestoreRestCompat {
     return data;
   }
   async runTransaction(callback) {
-    const start = await this.request(this.base + ":beginTransaction", {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ options: { readWrite: {} } }),
-    });
-    const transaction = start.transaction;
-    const writes = [];
-    const tx = {
-      get: (ref) => ref instanceof DocumentRef ? this.getDocument(ref, transaction) :
-        ref instanceof QueryRef ? this.getQuery(ref, transaction) : Promise.reject(new Error("Referência Firestore inválida")),
-      set: (ref, data, options) => writes.push(this.makeWrite(ref, data, options || {})),
-    };
-    try {
-      const result = await callback(tx);
-      await this.commit(writes, transaction);
-      return result;
-    } catch (error) {
+    const maxAttempts = 5;
+    for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+      const start = await this.request(this.base + ":beginTransaction", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ options: { readWrite: {} } }),
+      });
+      const transaction = start.transaction;
+      const writes = [];
+      const tx = {
+        get: (ref) => ref instanceof DocumentRef ? this.getDocument(ref, transaction) :
+          ref instanceof QueryRef ? this.getQuery(ref, transaction) : Promise.reject(new Error("Referência Firestore inválida")),
+        set: (ref, data, options) => writes.push(this.makeWrite(ref, data, options || {})),
+      };
       try {
-        await this.request(this.base + ":rollback", {
-          method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ transaction }),
-        });
-      } catch { /* transação já encerrada */ }
-      throw error;
+        const result = await callback(tx);
+        await this.commit(writes, transaction);
+        return result;
+      } catch (error) {
+        try {
+          await this.request(this.base + ":rollback", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ transaction }),
+          });
+        } catch {
+          // A transação pode já ter sido encerrada pelo Firestore.
+        }
+
+        const retryable = error?.firebaseStatus === "ABORTED" || error?.status === 409;
+        if (!retryable || attempt === maxAttempts - 1) throw error;
+        await new Promise((resolve) => setTimeout(resolve, Math.min(40 * (2 ** attempt), 400)));
+      }
     }
+    throw new Error("Não foi possível concluir a transação Firestore após novas tentativas");
   }
 }
 class RtdbSnapshot {
