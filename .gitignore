@@ -46,3 +46,4 @@ android/local.properties
 .DS_Store
 Thumbs.db
 .vscode/
+.secrets.staging
