@@ -55,6 +55,7 @@ export function createHttpHandler({
   contactService,
   emergencyService,
   webhookService,
+  emailWebhookService = null,
   nowProvider = () => Date.now(),
 }) {
   const corsHeaders = {
@@ -62,6 +63,21 @@ export function createHttpHandler({
     'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
     'Access-Control-Allow-Headers': 'Content-Type, Authorization',
   };
+  const publicRateBuckets = new Map();
+
+  function enforcePublicRateLimit(req, nowMs) {
+    const maxPerMinute = config.rateLimit?.publicTrackingMaxPerMinute || 60;
+    const key = String(req.headers?.['x-forwarded-for'] || req.socket?.remoteAddress || 'local')
+      .split(',')[0]
+      .trim();
+    const cutoff = nowMs - 60_000;
+    const prev = (publicRateBuckets.get(key) || []).filter((ts) => ts > cutoff);
+    if (prev.length >= maxPerMinute) {
+      throw new ServiceError(429, 'RATE_LIMIT_EXCEEDED', 'Limite temporário de requisições excedido');
+    }
+    prev.push(nowMs);
+    publicRateBuckets.set(key, prev);
+  }
 
   async function authenticateBearer(req) {
     const authHeader = String(req.headers?.authorization || '');
@@ -125,8 +141,26 @@ export function createHttpHandler({
           ok: true,
           service: 'pulseira-sos-trusted-backend',
           gatewayMode: config.gatewayMode,
+          emailConfigured: config.email?.enabled === true,
+          emailProvider: config.email?.provider || 'resend',
           whatsappConfigured: config.whatsapp?.enabled === true,
         }, corsHeaders);
+        return;
+      }
+
+      // Webhook autenticado de entregas de e-mail
+      if (pathname === '/v1/webhooks/email' && method === 'POST') {
+        if (!emailWebhookService) {
+          throw new ServiceError(503, 'EMAIL_WEBHOOK_UNAVAILABLE', 'Serviço de webhook de e-mail não configurado');
+        }
+        const rawBuf = await readRawBody(req);
+        const signature = req.headers?.['x-email-signature-256'];
+        const result = await emailWebhookService.handleWebhookPost({
+          rawBodyBuffer: rawBuf,
+          signatureHeader: signature,
+          nowMs,
+        });
+        sendJson(res, 200, result);
         return;
       }
 
@@ -158,9 +192,20 @@ export function createHttpHandler({
 
       // Troca pública de link privado por Custom Token do Firebase Auth (sem expor PII)
       if (method === 'POST' && pathname === '/v1/public/tracking/exchange') {
+        enforcePublicRateLimit(req, nowMs);
         const rawBuf = await readRawBody(req);
         const body = parseJsonObject(rawBuf);
         const result = await emergencyService.exchangeTrackingToken(body, nowMs);
+        sendJson(res, 200, result, corsHeaders);
+        return;
+      }
+
+      // Consulta pública sanitizada de snapshot da sessão ativa (usada quando portal opera em fallback via backend)
+      if (method === 'POST' && pathname === '/v1/public/tracking/snapshot') {
+        enforcePublicRateLimit(req, nowMs);
+        const rawBuf = await readRawBody(req);
+        const body = parseJsonObject(rawBuf);
+        const result = await emergencyService.getPublicTrackingSnapshot(body, nowMs);
         sendJson(res, 200, result, corsHeaders);
         return;
       }
@@ -223,6 +268,24 @@ export function createHttpHandler({
         const emergencyId = safeDecodePathParam(closeEmergencyMatch[1]);
         const closed = await emergencyService.closeEmergency(authCtx, emergencyId, nowMs);
         sendJson(res, 200, closed, corsHeaders);
+        return;
+      }
+
+      const publishLocationMatch = pathname.match(/^\/v1\/emergencies\/([^/]+)\/location$/);
+      if (method === 'POST' && publishLocationMatch) {
+        const emergencyId = safeDecodePathParam(publishLocationMatch[1]);
+        const rawBuf = await readRawBody(req);
+        const body = parseJsonObject(rawBuf);
+        const published = await emergencyService.publishLocation(authCtx, emergencyId, body, nowMs);
+        sendJson(res, 200, published, corsHeaders);
+        return;
+      }
+
+      const listNotifMatch = pathname.match(/^\/v1\/emergencies\/([^/]+)\/notifications$/);
+      if (method === 'GET' && listNotifMatch) {
+        const emergencyId = safeDecodePathParam(listNotifMatch[1]);
+        const report = await emergencyService.getEmergencyNotifications(authCtx, emergencyId);
+        sendJson(res, 200, report, corsHeaders);
         return;
       }
 

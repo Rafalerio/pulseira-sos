@@ -1,27 +1,25 @@
 import { E164_REGEX, redactSecrets } from '../config.mjs';
+import {
+  BrevoEmailGateway,
+  ResendEmailGateway,
+  assertNoCoordinatesInMessage,
+  buildEmailVerificationPayload,
+  buildEmergencyEmailPayload,
+  formatEventTimeBr,
+} from './emailGateway.mjs';
 
-const COORDINATE_PAIR_REGEX = /-?\d{1,2}\.\d{4,}\s*,\s*-?\d{1,3}\.\d{4,}/;
-
-export function formatEventTimeBr(timestampMs) {
-  const date = new Date(timestampMs);
-  return new Intl.DateTimeFormat('pt-BR', {
-    dateStyle: 'short',
-    timeStyle: 'medium',
-    timeZone: 'America/Sao_Paulo',
-  }).format(date);
-}
-
-export function assertNoCoordinatesInMessage(text) {
-  if (COORDINATE_PAIR_REGEX.test(String(text || ''))) {
-    throw new Error('Mensagem de notificação não pode conter coordenadas geográficas completas');
-  }
-}
+export {
+  BrevoEmailGateway,
+  ResendEmailGateway,
+  assertNoCoordinatesInMessage,
+  buildEmailVerificationPayload,
+  buildEmergencyEmailPayload,
+  formatEventTimeBr,
+};
 
 /**
- * Constrói mensagem curta e clara de emergência SOS:
- * - Informa acionamento pela pulseira física;
- * - Inclui identificação amigável apenas quando disponível e consentida;
- * - Inclui data/hora e link privado com fragmento `#token=...` (sem coordenadas no texto).
+ * Constrói mensagem curta e clara de emergência SOS (legado / compatibilidade).
+ * Para o canal oficial de e-mail da Tarefa 10, utiliza `buildEmergencyEmailPayload`.
  */
 export function buildEmergencyAlertMessage({
   ownerDisplayName,
@@ -66,12 +64,25 @@ export class DisabledAlertGateway {
     this.isRealProviderConfigured = false;
   }
 
-  async sendEmergencyAlert() {
+  async sendEmergencyEmail() {
     return {
       outcome: 'PERMANENT_FAILURE',
       provider: this.providerName,
       errorCode: 'PROVIDER_NOT_CONFIGURED',
-      sanitizedMessage: 'Provedor externo de notificação (WhatsApp Cloud API) não configurado no ambiente',
+      sanitizedMessage: 'Provedor automático de e-mail não configurado no ambiente do servidor',
+    };
+  }
+
+  async sendEmergencyAlert() {
+    return this.sendEmergencyEmail();
+  }
+
+  async sendEmailVerificationCode() {
+    return {
+      outcome: 'PERMANENT_FAILURE',
+      provider: this.providerName,
+      errorCode: 'PROVIDER_NOT_CONFIGURED',
+      sanitizedMessage: 'Provedor de e-mail não configurado para envio de código OTP',
     };
   }
 
@@ -94,13 +105,20 @@ export class MockAlertGateway {
     this.providerName = 'MOCK_ALERT_GATEWAY';
     this.isRealProviderConfigured = false;
     this.sentAlerts = [];
+    this.sentEmails = [];
     this.sentVerifications = [];
     this.phoneBehaviors = new Map();
+    this.contactBehaviors = new Map();
     this._seq = 0;
   }
 
-  setPhoneBehavior(phoneE164, behavior) {
-    this.phoneBehaviors.set(phoneE164, behavior);
+  setPhoneBehavior(destinationKey, behavior) {
+    this.phoneBehaviors.set(destinationKey, behavior);
+    this.contactBehaviors.set(String(destinationKey || '').trim().toLowerCase(), behavior);
+  }
+
+  setEmailBehavior(email, behavior) {
+    this.contactBehaviors.set(String(email || '').trim().toLowerCase(), behavior);
   }
 
   _nextId(prefix) {
@@ -108,7 +126,16 @@ export class MockAlertGateway {
     return `${prefix}_mock_${this._seq}`;
   }
 
-  async sendEmergencyAlert({ emergencyId, contact, message, idempotencyKey }) {
+  _resolveScripted(contact) {
+    const emailKey = String(contact?.email || '').trim().toLowerCase();
+    const phoneKey = String(contact?.phoneE164 || '').trim();
+    return (
+      (emailKey ? this.contactBehaviors.get(emailKey) : null) ||
+      (phoneKey ? this.phoneBehaviors.get(phoneKey) : null)
+    );
+  }
+
+  async sendEmergencyEmail({ emergencyId, contact, message, idempotencyKey }) {
     if (!this.allowExecution) {
       return {
         outcome: 'PERMANENT_FAILURE',
@@ -117,7 +144,7 @@ export class MockAlertGateway {
         sanitizedMessage: 'MockAlertGateway bloqueado em produção',
       };
     }
-    const behavior = this.phoneBehaviors.get(contact.phoneE164);
+    const behavior = this._resolveScripted(contact);
     const scripted = typeof behavior === 'function' ? behavior({ emergencyId, contact, idempotencyKey }) : behavior;
     if (scripted && scripted.outcome) {
       return {
@@ -126,13 +153,50 @@ export class MockAlertGateway {
       };
     }
 
-    const providerMessageId = this._nextId('wamid');
-    this.sentAlerts.push({
+    const providerMessageId = this._nextId('email');
+    const record = {
       emergencyId,
       contactId: contact.contactId,
-      phoneE164: contact.phoneE164,
+      email: contact.email || null,
+      phoneE164: contact.phoneE164 || null,
       idempotencyKey,
+      subject: message?.subject || 'Alerta de emergência — Pulseira SOS',
       message,
+      providerMessageId,
+    };
+    this.sentEmails.push(record);
+    this.sentAlerts.push(record);
+    return {
+      outcome: 'ACCEPTED',
+      provider: this.providerName,
+      providerMessageId,
+      acceptedAtMs: Date.now(),
+    };
+  }
+
+  async sendEmergencyAlert(args) {
+    return this.sendEmergencyEmail(args);
+  }
+
+  async sendEmailVerificationCode({ verificationId, contact, code, ttlMinutes }) {
+    if (!this.allowExecution) {
+      return {
+        outcome: 'PERMANENT_FAILURE',
+        provider: this.providerName,
+        errorCode: 'MOCK_DISABLED',
+        sanitizedMessage: 'MockAlertGateway bloqueado em produção',
+      };
+    }
+    const providerMessageId = this._nextId('otp_email');
+    const payload = buildEmailVerificationPayload({ code, ttlMinutes });
+    this.sentVerifications.push({
+      verificationId,
+      contactId: contact.contactId,
+      email: contact.email || null,
+      phoneE164: contact.phoneE164 || null,
+      code,
+      subject: payload.subject,
+      bodyText: payload.text,
       providerMessageId,
     });
     return {
@@ -332,6 +396,12 @@ export class WhatsAppCloudApiGateway {
 }
 
 export function createAlertGateway(config, fetchImpl = globalThis.fetch) {
+  if (config.gatewayMode === 'email' && config.email?.enabled) {
+    if (config.email.provider === 'brevo') {
+      return new BrevoEmailGateway(config.email, fetchImpl);
+    }
+    return new ResendEmailGateway(config.email, fetchImpl);
+  }
   if (config.gatewayMode === 'whatsapp' && config.whatsapp?.enabled) {
     return new WhatsAppCloudApiGateway(config.whatsapp, fetchImpl);
   }

@@ -4,6 +4,7 @@ import { loadBackendConfig, redactSecrets } from './config.mjs';
 import { createAlertGateway } from './gateways/alertGateway.mjs';
 import { createHttpHandler } from './httpRouter.mjs';
 import { ContactVerificationService } from './services/contactVerificationService.mjs';
+import { EmailWebhookService } from './services/emailWebhookService.mjs';
 import { EmergencyService } from './services/emergencyService.mjs';
 import { NotificationQueueService } from './services/notificationQueueService.mjs';
 import { WhatsAppWebhookService } from './services/whatsappWebhookService.mjs';
@@ -67,6 +68,11 @@ export async function createBackendApplication({
     notificationQueue,
     config,
   });
+  const emailWebhookService = new EmailWebhookService({
+    storage,
+    notificationQueue,
+    config,
+  });
 
   const handler = createHttpHandler({
     config,
@@ -74,6 +80,7 @@ export async function createBackendApplication({
     contactService,
     emergencyService,
     webhookService,
+    emailWebhookService,
   });
 
   return {
@@ -84,6 +91,7 @@ export async function createBackendApplication({
     contactService,
     emergencyService,
     webhookService,
+    emailWebhookService,
     handler,
     async runMaintenanceCycle(nowMs = Date.now()) {
       await emergencyService.expireOverdueSessions(nowMs);

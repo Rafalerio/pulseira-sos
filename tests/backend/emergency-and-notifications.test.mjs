@@ -378,7 +378,7 @@ describe('Backend Confiável e Serviço de Notificações (Tarefa 08 — Sem Run
       { deviceId: 'PULSEIRA-98D331F512AB', eventId: 'evt-disabled-1', deviceSequence: 1, protocolVersion: 1 },
       1_733_200_200_000,
     );
-    assert.equal(res.alertState, 'FAILED');
+    assert.equal(res.alertState, 'ALERT_FAILED');
     assert.equal(res.deliverySummary.failed, 1);
     assert.equal(res.deliverySummary.delivered, 0);
     storage.close();
@@ -448,7 +448,7 @@ describe('Backend Confiável e Serviço de Notificações (Tarefa 08 — Sem Run
 
     // Encerramento revoga link imediatamente
     const rawToken = created.trackingUrl.split('#token=')[1];
-    await svc2.closeEmergency({ uid: 'owner-1' }, created.emergencyId, baseMs + 20_000);
+    await svc2.closeEmergency({ uid: 'owner-1', signInProvider: 'google.com' }, created.emergencyId, baseMs + 20_000);
     await assert.rejects(
       () => svc2.exchangeTrackingToken({ token: rawToken }, baseMs + 21_000),
       (err) => err.code === 'TOKEN_REVOKED' || err.code === 'SESSION_INACTIVE',

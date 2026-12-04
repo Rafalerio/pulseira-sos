@@ -243,6 +243,15 @@ export class SqliteBackendStorage {
     return this._putDoc('webhookEvents', dedupId, data, data.providerMessageId || null);
   }
 
+  // ---- Audit Events (sem coordenadas ou segredos) ----
+  async saveAuditEvent(auditId, data) {
+    return this._putDoc('auditEvents', auditId, data, data.emergencyId || data.ownerId || null);
+  }
+
+  async listAuditEventsByEmergency(emergencyId) {
+    return this._listDocs('auditEvents', emergencyId);
+  }
+
   // ---- Realtime Database (/trackingSessions/{emergencyId}) ----
   async getTrackingSessionRtdb(emergencyId) {
     const row = this.db

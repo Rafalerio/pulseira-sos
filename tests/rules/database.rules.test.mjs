@@ -31,9 +31,9 @@ const REVOKED_TOKEN_ID = 'sha256-fictitious-revoked-token-id-9999';
 const DEFAULT_EVENT_ID = 'evt-a1';
 
 const ONE_HOUR_MS = 60 * 60_000;
+const TWELVE_HOURS_MS = 12 * ONE_HOUR_MS;
 const TWENTY_FOUR_HOURS_MS = 24 * ONE_HOUR_MS;
-const NINETY_SIX_HOURS_MS = 96 * ONE_HOUR_MS;
-const NINETY_FIVE_HOURS_59_MIN_MS = (95 * 60 + 59) * 60_000;
+const TWENTY_THREE_HOURS_59_MIN_MS = (23 * 60 + 59) * 60_000;
 
 function makeMeta(ownerId, overrides = {}) {
   const startedAt = Date.now() - 10_000;
@@ -441,7 +441,7 @@ describe('Realtime Database Security Rules — Pulseira SOS (Etapa 05.1 — Phon
         startedAt: endedAt - 5 * 60_000,
         expiresAt: Date.now() + 50 * 60_000,
         endedAt,
-        coordinateRetentionUntil: endedAt + NINETY_SIX_HOURS_MS,
+        coordinateRetentionUntil: endedAt + TWENTY_FOUR_HOURS_MS,
       });
       await assertFails(
         set(ref(dbA, 'trackingSessions/em-closed-now/current'), makePhoneSample(2, { receivedAt: Date.now() })),
@@ -454,104 +454,104 @@ describe('Realtime Database Security Rules — Pulseira SOS (Etapa 05.1 — Phon
       );
     });
 
-    it('95h59 após encerramento normal (CLOSED): permite leitura ao proprietário, bloqueia contato externo e bloqueia expurgo físico', async () => {
-      const endedAt = Date.now() - NINETY_FIVE_HOURS_59_MIN_MS;
-      await seedTrackingSession('em-closed-95h59', {
+    it('23h59 após encerramento normal (CLOSED): permite leitura ao proprietário, bloqueia contato externo e bloqueia expurgo físico', async () => {
+      const endedAt = Date.now() - TWENTY_THREE_HOURS_59_MIN_MS;
+      await seedTrackingSession('em-closed-23h59', {
         status: 'CLOSED',
         startedAt: endedAt - 30 * 60_000,
         expiresAt: endedAt + 30 * 60_000,
         endedAt,
-        coordinateRetentionUntil: endedAt + NINETY_SIX_HOURS_MS,
+        coordinateRetentionUntil: endedAt + TWENTY_FOUR_HOURS_MS,
       });
 
       const dbA = testEnv.authenticatedContext(USER_A).database();
       const contactByTokenDb = testEnv
         .authenticatedContext(CONTACT_CUSTOM_UID, {
           role: 'tracking_contact',
-          emergencyId: 'em-closed-95h59',
+          emergencyId: 'em-closed-23h59',
           tokenId: ACTIVE_TOKEN_ID,
         })
         .database();
 
-      // Cenário 13: Proprietário ainda lê em 95h59
-      await assertSucceeds(get(ref(dbA, 'trackingSessions/em-closed-95h59/current')));
-      await assertSucceeds(get(ref(dbA, 'trackingSessions/em-closed-95h59/samples')));
-      await assertSucceeds(get(ref(dbA, 'trackingSessions/em-closed-95h59/meta')));
+      // Cenário 13: Proprietário ainda lê em 23h59
+      await assertSucceeds(get(ref(dbA, 'trackingSessions/em-closed-23h59/current')));
+      await assertSucceeds(get(ref(dbA, 'trackingSessions/em-closed-23h59/samples')));
+      await assertSucceeds(get(ref(dbA, 'trackingSessions/em-closed-23h59/meta')));
 
-      // Contato externo continua bloqueado após encerramento (sem aguardar 96h)
-      await assertFails(get(ref(contactByTokenDb, 'trackingSessions/em-closed-95h59/current')));
-      await assertFails(get(ref(contactByTokenDb, 'trackingSessions/em-closed-95h59/samples')));
+      // Contato externo continua bloqueado após encerramento (sem aguardar 24h)
+      await assertFails(get(ref(contactByTokenDb, 'trackingSessions/em-closed-23h59/current')));
+      await assertFails(get(ref(contactByTokenDb, 'trackingSessions/em-closed-23h59/samples')));
 
-      // Expurgo físico ainda proibido antes de completar 96h
-      await assertFails(remove(ref(dbA, 'trackingSessions/em-closed-95h59/current')));
-      await assertFails(remove(ref(dbA, 'trackingSessions/em-closed-95h59/samples')));
+      // Expurgo físico ainda proibido antes de completar 24h
+      await assertFails(remove(ref(dbA, 'trackingSessions/em-closed-23h59/current')));
+      await assertFails(remove(ref(dbA, 'trackingSessions/em-closed-23h59/samples')));
     });
 
-    it('96h após encerramento normal (CLOSED): bloqueia leitura inclusive ao proprietário e permite expurgo físico de current/samples preservando meta', async () => {
-      const endedAt = Date.now() - (NINETY_SIX_HOURS_MS + 1_000);
-      await seedTrackingSession('em-closed-96h', {
+    it('24h após encerramento normal (CLOSED): bloqueia leitura inclusive ao proprietário e permite expurgo físico de current/samples preservando meta', async () => {
+      const endedAt = Date.now() - (TWENTY_FOUR_HOURS_MS + 1_000);
+      await seedTrackingSession('em-closed-24h', {
         status: 'CLOSED',
         startedAt: endedAt - 30 * 60_000,
         expiresAt: endedAt + 30 * 60_000,
         endedAt,
-        coordinateRetentionUntil: endedAt + NINETY_SIX_HOURS_MS,
+        coordinateRetentionUntil: endedAt + TWENTY_FOUR_HOURS_MS,
       });
 
       const dbA = testEnv.authenticatedContext(USER_A).database();
 
-      // Cenário 14: Leitura bloqueada inclusive para o proprietário após 96h
-      await assertFails(get(ref(dbA, 'trackingSessions/em-closed-96h/current')));
-      await assertFails(get(ref(dbA, 'trackingSessions/em-closed-96h/samples')));
+      // Cenário 14: Leitura bloqueada inclusive para o proprietário após 24h
+      await assertFails(get(ref(dbA, 'trackingSessions/em-closed-24h/current')));
+      await assertFails(get(ref(dbA, 'trackingSessions/em-closed-24h/samples')));
 
       // Metadados da sessão continuam legíveis para auditoria e protegidos contra remoção
-      await assertSucceeds(get(ref(dbA, 'trackingSessions/em-closed-96h/meta')));
-      await assertFails(remove(ref(dbA, 'trackingSessions/em-closed-96h/meta')));
+      await assertSucceeds(get(ref(dbA, 'trackingSessions/em-closed-24h/meta')));
+      await assertFails(remove(ref(dbA, 'trackingSessions/em-closed-24h/meta')));
 
-      // Expurgo físico permitido exclusivamente para current e samples após 96h
-      await assertSucceeds(remove(ref(dbA, 'trackingSessions/em-closed-96h/current')));
-      await assertSucceeds(remove(ref(dbA, 'trackingSessions/em-closed-96h/samples')));
+      // Expurgo físico permitido exclusivamente para current e samples após 24h
+      await assertSucceeds(remove(ref(dbA, 'trackingSessions/em-closed-24h/current')));
+      await assertSucceeds(remove(ref(dbA, 'trackingSessions/em-closed-24h/samples')));
     });
 
-    it('encerramento por expiração (EXPIRED, endedAt == expiresAt): aplica exatamente a janela fixa de 96h (95h59 lê, 96h bloqueia e libera expurgo)', async () => {
-      const expired95h59 = Date.now() - NINETY_FIVE_HOURS_59_MIN_MS;
-      await seedTrackingSession('em-expired-95h59', {
+    it('encerramento por expiração (EXPIRED, endedAt == expiresAt): aplica exatamente a janela fixa de 24h (23h59 lê, 24h bloqueia e libera expurgo)', async () => {
+      const expired23h59 = Date.now() - TWENTY_THREE_HOURS_59_MIN_MS;
+      await seedTrackingSession('em-expired-23h59', {
         status: 'EXPIRED',
-        startedAt: expired95h59 - ONE_HOUR_MS,
-        expiresAt: expired95h59,
-        endedAt: expired95h59,
-        coordinateRetentionUntil: expired95h59 + NINETY_SIX_HOURS_MS,
+        startedAt: expired23h59 - ONE_HOUR_MS,
+        expiresAt: expired23h59,
+        endedAt: expired23h59,
+        coordinateRetentionUntil: expired23h59 + TWENTY_FOUR_HOURS_MS,
       });
 
       const dbA = testEnv.authenticatedContext(USER_A).database();
-      const contactByToken95 = testEnv
+      const contactByToken23 = testEnv
         .authenticatedContext(CONTACT_CUSTOM_UID, {
           role: 'tracking_contact',
-          emergencyId: 'em-expired-95h59',
+          emergencyId: 'em-expired-23h59',
           tokenId: ACTIVE_TOKEN_ID,
         })
         .database();
 
-      await assertSucceeds(get(ref(dbA, 'trackingSessions/em-expired-95h59/current')));
-      await assertSucceeds(get(ref(dbA, 'trackingSessions/em-expired-95h59/samples')));
-      await assertFails(get(ref(contactByToken95, 'trackingSessions/em-expired-95h59/current')));
-      await assertFails(remove(ref(dbA, 'trackingSessions/em-expired-95h59/current')));
-      await assertFails(remove(ref(dbA, 'trackingSessions/em-expired-95h59/samples')));
+      await assertSucceeds(get(ref(dbA, 'trackingSessions/em-expired-23h59/current')));
+      await assertSucceeds(get(ref(dbA, 'trackingSessions/em-expired-23h59/samples')));
+      await assertFails(get(ref(contactByToken23, 'trackingSessions/em-expired-23h59/current')));
+      await assertFails(remove(ref(dbA, 'trackingSessions/em-expired-23h59/current')));
+      await assertFails(remove(ref(dbA, 'trackingSessions/em-expired-23h59/samples')));
 
-      const expired96h = Date.now() - (NINETY_SIX_HOURS_MS + 1_000);
-      await seedTrackingSession('em-expired-96h', {
+      const expired24h = Date.now() - (TWENTY_FOUR_HOURS_MS + 1_000);
+      await seedTrackingSession('em-expired-24h', {
         status: 'EXPIRED',
-        startedAt: expired96h - ONE_HOUR_MS,
-        expiresAt: expired96h,
-        endedAt: expired96h,
-        coordinateRetentionUntil: expired96h + NINETY_SIX_HOURS_MS,
+        startedAt: expired24h - ONE_HOUR_MS,
+        expiresAt: expired24h,
+        endedAt: expired24h,
+        coordinateRetentionUntil: expired24h + TWENTY_FOUR_HOURS_MS,
       });
 
-      await assertFails(get(ref(dbA, 'trackingSessions/em-expired-96h/current')));
-      await assertFails(get(ref(dbA, 'trackingSessions/em-expired-96h/samples')));
-      await assertSucceeds(get(ref(dbA, 'trackingSessions/em-expired-96h/meta')));
-      await assertFails(remove(ref(dbA, 'trackingSessions/em-expired-96h/meta')));
-      await assertSucceeds(remove(ref(dbA, 'trackingSessions/em-expired-96h/current')));
-      await assertSucceeds(remove(ref(dbA, 'trackingSessions/em-expired-96h/samples')));
+      await assertFails(get(ref(dbA, 'trackingSessions/em-expired-24h/current')));
+      await assertFails(get(ref(dbA, 'trackingSessions/em-expired-24h/samples')));
+      await assertSucceeds(get(ref(dbA, 'trackingSessions/em-expired-24h/meta')));
+      await assertFails(remove(ref(dbA, 'trackingSessions/em-expired-24h/meta')));
+      await assertSucceeds(remove(ref(dbA, 'trackingSessions/em-expired-24h/current')));
+      await assertSucceeds(remove(ref(dbA, 'trackingSessions/em-expired-24h/samples')));
     });
 
     it('ausência de coordinateRetentionUntil ou expiresAt vencido sem transição: NUNCA concede acesso indefinido', async () => {
@@ -598,7 +598,7 @@ describe('Realtime Database Security Rules — Pulseira SOS (Etapa 05.1 — Phon
       await assertFails(get(ref(contactByTokenStale, 'trackingSessions/em-active-stale/current')));
     });
 
-    it('rejeita tentativa de reduzir a retenção (fórmula divergente de endedAt + 96h)', async () => {
+    it('rejeita tentativa de reduzir a retenção (fórmula divergente de endedAt + 24h)', async () => {
       const endedAt = Date.now() - 5 * 60_000;
       const dbA = testEnv.authenticatedContext(USER_A).database();
 
@@ -607,18 +607,18 @@ describe('Realtime Database Security Rules — Pulseira SOS (Etapa 05.1 — Phon
         startedAt: endedAt - 30 * 60_000,
         expiresAt: endedAt + 30 * 60_000,
         endedAt,
-        coordinateRetentionUntil: endedAt + TWENTY_FOUR_HOURS_MS,
+        coordinateRetentionUntil: endedAt + TWELVE_HOURS_MS,
       });
       await assertFails(get(ref(dbA, 'trackingSessions/em-reduced-retention/current')));
       await assertFails(get(ref(dbA, 'trackingSessions/em-reduced-retention/samples')));
 
-      const endedTwoDaysAgo = Date.now() - 48 * ONE_HOUR_MS;
+      const endedHalfDayAgo = Date.now() - 12 * ONE_HOUR_MS;
       await seedTrackingSession('em-reduced-past', {
         status: 'CLOSED',
-        startedAt: endedTwoDaysAgo - 30 * 60_000,
-        expiresAt: endedTwoDaysAgo + 30 * 60_000,
-        endedAt: endedTwoDaysAgo,
-        coordinateRetentionUntil: endedTwoDaysAgo + TWENTY_FOUR_HOURS_MS,
+        startedAt: endedHalfDayAgo - 30 * 60_000,
+        expiresAt: endedHalfDayAgo + 30 * 60_000,
+        endedAt: endedHalfDayAgo,
+        coordinateRetentionUntil: endedHalfDayAgo + TWELVE_HOURS_MS,
       });
       await assertFails(remove(ref(dbA, 'trackingSessions/em-reduced-past/current')));
       await assertFails(remove(ref(dbA, 'trackingSessions/em-reduced-past/samples')));
@@ -655,7 +655,7 @@ describe('Realtime Database Security Rules — Pulseira SOS (Etapa 05.1 — Phon
       });
     }
 
-    it('impede que clientes criem ou atualizem /privateSessions e bloqueia leitura pública anônima preservando leitura do dono dentro de 96h', async () => {
+    it('impede que clientes criem ou atualizem /privateSessions e bloqueia leitura pública anônima preservando leitura do dono dentro de 24h', async () => {
       await seedLegacyPrivateSession();
       const dbA = testEnv.authenticatedContext(USER_A).database();
       const dbB = testEnv.authenticatedContext(USER_B).database();

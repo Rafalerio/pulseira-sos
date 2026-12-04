@@ -2,6 +2,7 @@ import { hmacSha256Hex, redactSecrets, safeEqualHex, safeEqualSecret, sha256Hex 
 import { ServiceError } from './contactVerificationService.mjs';
 
 const STATE_RANK = {
+  ALERT_FAILED: 0,
   FAILED: 0,
   ALERT_PENDING: 1,
   ALERT_ACCEPTED: 2,
@@ -161,7 +162,7 @@ export class WhatsAppWebhookService {
         // Preserva distinção entre entrega (ALERT_DELIVERED) e leitura, sem sobrescrever nem confundir os estados
         nextPatch.readAtMs = rawTimestampSec * 1000;
       } else if (rawStatus === 'failed' && freshTask.alertState !== 'ALERT_DELIVERED') {
-        nextPatch.alertState = 'FAILED';
+        nextPatch.alertState = 'ALERT_FAILED';
         nextPatch.queueState = 'FAILED_FINAL';
         nextPatch.lastErrorCode = statusItem?.errors?.[0]?.code ? String(statusItem.errors[0].code) : 'WEBHOOK_FAILED';
         nextPatch.lastErrorMessage = sanitizedErr || 'Falha reportada pelo provedor WhatsApp';

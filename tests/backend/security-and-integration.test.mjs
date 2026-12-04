@@ -268,7 +268,7 @@ describe('Tarefa 09 — Segurança e Testes Integrados (Backend e Notificações
     app.storage.close();
   });
 
-  it('3. Controla ciclo completo: contato elegível vs não autorizado, encerramento, revogação, expiração e expurgo de 96h', async () => {
+  it('3. Controla ciclo completo: contato elegível vs não autorizado, encerramento, revogação, expiração e expurgo de 24h', async () => {
     const { app, storage, invoke } = await createHttpHarness();
     const t0 = 1_733_200_000_000;
 
@@ -455,7 +455,7 @@ describe('Tarefa 09 — Segurança e Testes Integrados (Backend e Notificações
     assert.equal(created.sessionState, 'CLOSED');
     const tasks = await storage.listNotificationTasksByEmergency('sos-evt-race-1');
     assert.equal(tasks[0].queueState, 'CANCELLED_SESSION_ENDED');
-    assert.equal(tasks[0].alertState, 'FAILED');
+    assert.equal(tasks[0].alertState, 'ALERT_FAILED');
     app.storage.close();
 
     // Webhooks concorrentes idênticos (mesmo wamid/status/timestamp): apenas 1 aplica, outro deduplica atomicamente

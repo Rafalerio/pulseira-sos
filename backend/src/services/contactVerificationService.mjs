@@ -2,10 +2,12 @@ import crypto from 'node:crypto';
 import {
   DIGIT_OTP_REGEX,
   E164_REGEX,
+  EMAIL_REGEX,
   SAFE_ID_REGEX,
   generateNumericOtp6,
   hmacSha256Hex,
   safeEqualHex,
+  sha256Hex,
 } from '../config.mjs';
 
 export class ServiceError extends Error {
@@ -29,16 +31,25 @@ export class ContactVerificationService {
     this.config = config;
   }
 
-  _otpHmac(verificationId, phoneE164, code) {
+  _otpHmac(verificationId, destination, code) {
     return hmacSha256Hex(
       this.config.otp.pepper,
-      `${verificationId}:${phoneE164}:${String(code).trim()}`,
+      `${verificationId}:${destination}:${String(code).trim()}`,
     );
+  }
+
+  _primaryDestination(contact) {
+    const cleanEmail = String(contact?.email || '').trim().toLowerCase();
+    if (EMAIL_REGEX.test(cleanEmail)) return cleanEmail;
+    const cleanPhone = String(contact?.phoneE164 || '').trim();
+    if (E164_REGEX.test(cleanPhone)) return cleanPhone;
+    return '';
   }
 
   async upsertContact(uid, input, nowMs = Date.now()) {
     const contactId = String(input?.contactId || '').trim();
     const name = String(input?.name || '').trim();
+    const email = String(input?.email || '').trim().toLowerCase();
     const phoneE164 = String(input?.phoneE164 || '').trim();
     const notificationOptIn = Boolean(input?.notificationOptIn);
     const isPrimary = Boolean(input?.isPrimary);
@@ -49,16 +60,24 @@ export class ContactVerificationService {
     if (!name || name.length > 100) {
       throw new ServiceError(400, 'INVALID_CONTACT_NAME', 'Nome do contato inválido');
     }
-    if (!E164_REGEX.test(phoneE164)) {
+    if (email && (!EMAIL_REGEX.test(email) || email.length > 254)) {
+      throw new ServiceError(400, 'INVALID_CONTACT_EMAIL', 'Endereço de e-mail do contato inválido');
+    }
+    if (phoneE164 && !E164_REGEX.test(phoneE164)) {
       throw new ServiceError(400, 'INVALID_PHONE_E164', 'Telefone deve estar em formato E.164 válido');
+    }
+    if (!email && !phoneE164) {
+      throw new ServiceError(400, 'INVALID_CONTACT_DESTINATION', 'Informe um e-mail válido para o contato de emergência');
     }
 
     return this.storage.runTransaction(async (tx) => {
       const existing = await tx.getContact(uid, contactId);
       const allContacts = await tx.listContacts(uid);
 
-      // Segurança obrigatória: cliente nunca define isVerified = true; alteração de telefone exige nova verificação
-      const keptVerified = Boolean(existing && existing.isVerified === true && existing.phoneE164 === phoneE164);
+      // Segurança obrigatória: cliente nunca define isVerified = true; alterar e-mail ou telefone exige nova verificação
+      const sameEmail = (existing?.email || '') === email;
+      const samePhone = (existing?.phoneE164 || '') === phoneE164;
+      const keptVerified = Boolean(existing && existing.isVerified === true && sameEmail && samePhone);
 
       if (isPrimary) {
         for (const other of allContacts) {
@@ -76,7 +95,8 @@ export class ContactVerificationService {
         contactId,
         ownerId: uid,
         name,
-        phoneE164,
+        ...(email ? { email } : {}),
+        ...(phoneE164 ? { phoneE164 } : {}),
         isVerified: keptVerified,
         notificationOptIn,
         isPrimary,
@@ -103,8 +123,12 @@ export class ContactVerificationService {
         throw new ServiceError(
           400,
           'OPT_IN_REQUIRED',
-          'É necessário consentimento prévio (opt-in) antes de verificar o telefone',
+          'É necessário consentimento prévio (opt-in) antes de verificar o contato',
         );
+      }
+      const destination = this._primaryDestination(contact);
+      if (!destination) {
+        throw new ServiceError(400, 'INVALID_CONTACT_DESTINATION', 'Contato sem e-mail válido para verificação');
       }
       if (contact.isVerified) {
         return { alreadyVerified: true, contact };
@@ -115,7 +139,8 @@ export class ContactVerificationService {
       const sendsLastHour = priorList.filter(
         (v) =>
           v.createdAtMs >= recentWindowStart &&
-          (v.contactId === cleanContactId || v.phoneE164 === contact.phoneE164),
+          (v.contactId === cleanContactId ||
+            (v.destination || v.phoneE164) === destination),
       );
       if (sendsLastHour.length >= this.config.otp.maxSendsPerHour) {
         throw new ServiceError(
@@ -147,12 +172,16 @@ export class ContactVerificationService {
 
       const verificationId = `ver_${crypto.randomBytes(12).toString('hex')}`;
       const code = generateNumericOtp6();
+      const channel = contact.email ? 'EMAIL' : 'WHATSAPP';
       const record = {
         verificationId,
         ownerId: uid,
         contactId: cleanContactId,
-        phoneE164: contact.phoneE164,
-        codeHmac: this._otpHmac(verificationId, contact.phoneE164, code),
+        channel,
+        destination,
+        ...(contact.email ? { email: contact.email } : {}),
+        ...(contact.phoneE164 ? { phoneE164: contact.phoneE164 } : {}),
+        codeHmac: this._otpHmac(verificationId, destination, code),
         status: 'PENDING',
         attemptCount: 0,
         maxAttempts: this.config.otp.maxAttempts,
@@ -162,6 +191,17 @@ export class ContactVerificationService {
         providerMessageId: null,
       };
       await tx.saveContactVerification(verificationId, record);
+      if (typeof tx.saveAuditEvent === 'function') {
+        const auditId = `aud_${sha256Hex(`${verificationId}:req`).slice(0, 20)}`;
+        await tx.saveAuditEvent(auditId, {
+          auditId,
+          ownerId: uid,
+          contactId: cleanContactId,
+          channel,
+          eventType: 'CONTACT_VERIFICATION_REQUESTED',
+          occurredAtMs: nowMs,
+        });
+      }
       return { alreadyVerified: false, contact, record, code };
     });
 
@@ -174,12 +214,20 @@ export class ContactVerificationService {
     }
 
     const ttlMinutes = Math.max(1, Math.round(this.config.otp.ttlMs / 60_000));
-    const gatewayResult = await this.alertGateway.sendPhoneVerificationCode({
-      verificationId: prep.record.verificationId,
-      contact: prep.contact,
-      code: prep.code,
-      ttlMinutes,
-    });
+    const gatewayResult =
+      prep.record.channel === 'EMAIL' && typeof this.alertGateway.sendEmailVerificationCode === 'function'
+        ? await this.alertGateway.sendEmailVerificationCode({
+            verificationId: prep.record.verificationId,
+            contact: prep.contact,
+            code: prep.code,
+            ttlMinutes,
+          })
+        : await this.alertGateway.sendPhoneVerificationCode({
+            verificationId: prep.record.verificationId,
+            contact: prep.contact,
+            code: prep.code,
+            ttlMinutes,
+          });
 
     await this.storage.saveContactVerification(prep.record.verificationId, {
       ...prep.record,
@@ -225,9 +273,11 @@ export class ContactVerificationService {
       if (!record || record.ownerId !== uid || record.contactId !== cleanContactId) {
         throw new ServiceError(404, 'VERIFICATION_NOT_FOUND', 'Desafio de verificação não encontrado');
       }
+      const currentDestination = this._primaryDestination(contact);
+      const recordDestination = record.destination || record.phoneE164 || record.email;
       if (record.status === 'VERIFIED') {
-        if (contact.phoneE164 !== record.phoneE164) {
-          throw new ServiceError(409, 'PHONE_CHANGED', 'O telefone do contato foi alterado. Solicite novo código.');
+        if (currentDestination !== recordDestination) {
+          throw new ServiceError(409, 'DESTINATION_CHANGED', 'O endereço do contato foi alterado. Solicite novo código.');
         }
         return { result: { verified: true, contactId: cleanContactId } };
       }
@@ -245,12 +295,12 @@ export class ContactVerificationService {
         });
         return { error: new ServiceError(410, 'OTP_EXPIRED', 'Código expirado. Solicite um novo código.') };
       }
-      if (contact.phoneE164 !== record.phoneE164) {
-        throw new ServiceError(409, 'PHONE_CHANGED', 'O telefone do contato foi alterado. Solicite novo código.');
+      if (currentDestination !== recordDestination) {
+        throw new ServiceError(409, 'DESTINATION_CHANGED', 'O endereço do contato foi alterado. Solicite novo código.');
       }
 
       const nextAttempts = (record.attemptCount || 0) + 1;
-      const candidateHmac = this._otpHmac(cleanVerificationId, record.phoneE164, cleanCode);
+      const candidateHmac = this._otpHmac(cleanVerificationId, recordDestination, cleanCode);
       const matches = safeEqualHex(candidateHmac, record.codeHmac);
 
       if (!matches) {
@@ -280,6 +330,17 @@ export class ContactVerificationService {
         isVerified: true,
         updatedAtMs: nowMs,
       });
+      if (typeof tx.saveAuditEvent === 'function') {
+        const auditId = `aud_${sha256Hex(`${cleanVerificationId}:ok`).slice(0, 20)}`;
+        await tx.saveAuditEvent(auditId, {
+          auditId,
+          ownerId: uid,
+          contactId: cleanContactId,
+          channel: record.channel || 'EMAIL',
+          eventType: 'CONTACT_VERIFIED',
+          occurredAtMs: nowMs,
+        });
+      }
 
       return {
         result: {

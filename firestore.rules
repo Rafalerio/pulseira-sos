@@ -231,11 +231,11 @@ service cloud.firestore {
 
     function isValidEmergencyContact(data, userId, contactId) {
       let allowedFields = [
-        'contactId', 'ownerId', 'name', 'phoneE164',
+        'contactId', 'ownerId', 'name', 'email', 'phoneE164',
         'isVerified', 'notificationOptIn', 'isPrimary', 'createdAt', 'updatedAt'
       ];
       let requiredFields = [
-        'contactId', 'ownerId', 'name', 'phoneE164',
+        'contactId', 'ownerId', 'name',
         'isVerified', 'notificationOptIn', 'isPrimary', 'createdAt', 'updatedAt'
       ];
 
@@ -247,7 +247,9 @@ service cloud.firestore {
         data.ownerId == userId &&
         data.ownerId == request.auth.uid &&
         validString(data.name, 1, 100) &&
-        isValidPhoneE164(data.phoneE164) &&
+        (('email' in data && isValidEmail(data.email)) || ('phoneE164' in data && isValidPhoneE164(data.phoneE164))) &&
+        (!('email' in data) || isValidEmail(data.email)) &&
+        (!('phoneE164' in data) || isValidPhoneE164(data.phoneE164)) &&
         data.isVerified is bool &&
         data.notificationOptIn is bool &&
         data.isPrimary is bool &&
@@ -363,7 +365,7 @@ service cloud.firestore {
         ] &&
         isValidPhoneLocationState(data.phoneLocationState) &&
         data.alertState in [
-          'ALERT_PENDING', 'ALERT_ACCEPTED', 'ALERT_SENT', 'ALERT_DELIVERED', 'FAILED'
+          'ALERT_PENDING', 'ALERT_ACCEPTED', 'ALERT_SENT', 'ALERT_DELIVERED', 'ALERT_FAILED', 'FAILED'
         ] &&
         (!('deliverySummary' in data) || data.deliverySummary is map) &&
         validOptionalInt(data, 'lastLocationSequence', 0, 2147483647) &&
@@ -381,7 +383,7 @@ service cloud.firestore {
           !('coordinateRetentionUntil' in data) ||
           (data.coordinateRetentionUntil is timestamp &&
            'endedAt' in data &&
-           data.coordinateRetentionUntil == data.endedAt + duration.value(96, 'h'))
+           data.coordinateRetentionUntil == data.endedAt + duration.value(24, 'h'))
         );
     }
 
@@ -454,7 +456,11 @@ service cloud.firestore {
           areImmutableFieldsUnchanged(['contactId', 'ownerId', 'createdAt']) &&
           (
             request.resource.data.isVerified == false ||
-            (resource.data.isVerified == true && request.resource.data.phoneE164 == resource.data.phoneE164)
+            (
+              resource.data.isVerified == true &&
+              (!('email' in resource.data) ? !('email' in request.resource.data) : ('email' in request.resource.data && request.resource.data.email == resource.data.email)) &&
+              (!('phoneE164' in resource.data) ? !('phoneE164' in request.resource.data) : ('phoneE164' in request.resource.data && request.resource.data.phoneE164 == resource.data.phoneE164))
+            )
           );
         allow delete: if isOwner(userId);
       }
@@ -530,8 +536,13 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
-    // Eventos de webhook assinados do provedor WhatsApp (deduplicação/replay, exclusivo backend)
+    // Eventos de webhook assinados (deduplicação/replay, exclusivo backend)
     match /webhookEvents/{eventId} {
+      allow read, write: if false;
+    }
+
+    // Eventos sanitizados de auditoria (sem coordenadas ou tokens, exclusivo backend)
+    match /auditEvents/{auditId} {
       allow read, write: if false;
     }
 

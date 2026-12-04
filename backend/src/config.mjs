@@ -1,9 +1,10 @@
 import crypto from 'node:crypto';
 
-export const FIXED_COORDINATE_RETENTION_MS = 96 * 60 * 60 * 1000;
+export const FIXED_COORDINATE_RETENTION_MS = 24 * 60 * 60 * 1000;
 export const MAX_SESSION_DURATION_MS = 60 * 60 * 1000;
 export const TOKEN_REGEX = /^[A-Za-z0-9_-]{22,128}$/;
 export const E164_REGEX = /^\+[1-9]\d{7,14}$/;
+export const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 export const DIGIT_OTP_REGEX = /^\d{6}$/;
 export const SAFE_ID_REGEX = /^[A-Za-z0-9_-]{1,64}$/;
 export const SAFE_EMERGENCY_ID_REGEX = /^[A-Za-z0-9_-]{1,80}$/;
@@ -26,6 +27,28 @@ export function loadBackendConfig(env = process.env) {
   const rawGatewayMode = String(env.ALERT_GATEWAY_MODE || 'disabled').trim().toLowerCase();
   if (isProduction && rawGatewayMode === 'mock') {
     throw new Error('ALERT_GATEWAY_MODE=mock é proibido quando NODE_ENV=production');
+  }
+
+  const emailEnabled = parseBool(env.EMAIL_ENABLED, false);
+  const emailConfig = {
+    enabled: emailEnabled && rawGatewayMode === 'email',
+    provider: String(env.EMAIL_PROVIDER || 'resend').trim().toLowerCase(),
+    apiKey: String(env.EMAIL_API_KEY || '').trim(),
+    fromAddress: String(env.EMAIL_FROM_ADDRESS || '').trim(),
+    fromName: String(env.EMAIL_FROM_NAME || 'Pulseira SOS').trim(),
+    webhookSecret: String(env.EMAIL_WEBHOOK_SECRET || '').trim(),
+    requestTimeoutMs: parsePositiveInt(env.EMAIL_REQUEST_TIMEOUT_MS, 10_000, 100),
+  };
+
+  if (rawGatewayMode === 'email' && emailEnabled) {
+    if (!['resend', 'brevo'].includes(emailConfig.provider)) {
+      throw new Error('EMAIL_PROVIDER deve ser "resend" ou "brevo"');
+    }
+    if (!emailConfig.apiKey || !EMAIL_REGEX.test(emailConfig.fromAddress)) {
+      throw new Error(
+        'EMAIL_API_KEY e EMAIL_FROM_ADDRESS válido são obrigatórios quando ALERT_GATEWAY_MODE=email e EMAIL_ENABLED=true',
+      );
+    }
   }
 
   const whatsappEnabled = parseBool(env.WHATSAPP_ENABLED, false);
@@ -80,8 +103,13 @@ export function loadBackendConfig(env = process.env) {
       maxSendsPerHour: parsePositiveInt(env.OTP_MAX_SENDS_PER_HOUR, 5, 1),
     },
     gatewayMode: rawGatewayMode,
+    email: emailConfig,
     whatsapp: whatsappConfig,
     webhookMaxAgeSeconds: parsePositiveInt(env.WEBHOOK_MAX_AGE_SECONDS, 900, 30),
+    rateLimit: {
+      publicTrackingMaxPerMinute: parsePositiveInt(env.RATE_LIMIT_PUBLIC_MAX_PER_MIN, 60, 1),
+      ownerMaxPerMinute: parsePositiveInt(env.RATE_LIMIT_OWNER_MAX_PER_MIN, 120, 1),
+    },
     queue: {
       baseDelayMs: parsePositiveInt(env.QUEUE_BASE_DELAY_MS, 2000, 10),
       maxDelayMs: parsePositiveInt(env.QUEUE_MAX_DELAY_MS, 60000, 100),
@@ -132,10 +160,21 @@ export function maskPhoneE164(phone) {
   return `${clean.slice(0, 5)}***${clean.slice(-4)}`;
 }
 
+export function maskEmail(email) {
+  const clean = String(email || '').trim().toLowerCase();
+  const atIdx = clean.indexOf('@');
+  if (atIdx <= 0) return '***';
+  const local = clean.slice(0, atIdx);
+  const domain = clean.slice(atIdx + 1);
+  const visibleLocal = local.length <= 2 ? local[0] : local.slice(0, 2);
+  return `${visibleLocal}***@${domain}`;
+}
+
 export function redactSecrets(message) {
   return String(message || '')
     .replace(/(#token=|\?token=)([A-Za-z0-9_-]+)/gi, '$1[REDACTED]')
     .replace(/(Bearer\s+)[A-Za-z0-9._-]+/gi, '$1[REDACTED]')
+    .replace(/(api[-_]?key\s*[:=]\s*)[A-Za-z0-9._-]+/gi, '$1[REDACTED]')
     .replace(/(access_token=)[^&\s]+/gi, '$1[REDACTED]')
     .replace(/("customToken"\s*:\s*")[^"]+(")/gi, '$1[REDACTED]$2')
     .replace(/(sha256=)[0-9a-f]{16,}/gi, '$1[REDACTED]')

@@ -280,6 +280,16 @@ export class FirebaseAdminBackendStorage {
     return data;
   }
 
+  async saveAuditEvent(auditId, data) {
+    await this.firestore.collection('auditEvents').doc(auditId).set(data, { merge: true });
+    return data;
+  }
+
+  async listAuditEventsByEmergency(emergencyId) {
+    const snap = await this.firestore.collection('auditEvents').where('emergencyId', '==', emergencyId).get();
+    return snap.docs.map((d) => d.data());
+  }
+
   async getTrackingSessionRtdb(emergencyId) {
     const snap = await this.database.ref(`trackingSessions/${emergencyId}`).get();
     return snap.exists() ? snap.val() : null;

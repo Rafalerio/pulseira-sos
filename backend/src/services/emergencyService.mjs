@@ -5,6 +5,8 @@ import {
   SAFE_ID_REGEX,
   TOKEN_REGEX,
   generateAccessToken256,
+  maskEmail,
+  maskPhoneE164,
   sha256Hex,
 } from '../config.mjs';
 import { ServiceError } from './contactVerificationService.mjs';
@@ -172,7 +174,7 @@ export class EmergencyService {
       const tokenHash = sha256Hex(rawToken);
       const expiresAtMs = nowMs + MAX_SESSION_DURATION_MS;
       const trackingUrl = `${this.config.portalBaseUrl}/#token=${rawToken}`;
-      const initialAlertState = eligibleContacts.length > 0 ? 'ALERT_PENDING' : 'FAILED';
+      const initialAlertState = eligibleContacts.length > 0 ? 'ALERT_PENDING' : 'ALERT_FAILED';
 
       const sosEventDoc = {
         eventId,
@@ -261,6 +263,19 @@ export class EmergencyService {
         },
       };
       await tx.saveTrackingSessionRtdb(emergencyId, rtdbDoc);
+      if (typeof tx.saveAuditEvent === 'function') {
+        const auditId = `aud_${sha256Hex(`${emergencyId}:created`).slice(0, 20)}`;
+        await tx.saveAuditEvent(auditId, {
+          auditId,
+          emergencyId,
+          ownerId: uid,
+          deviceId,
+          eventId,
+          eventType: 'EMERGENCY_CREATED',
+          eligibleContactsCount: eligibleContacts.length,
+          occurredAtMs: nowMs,
+        });
+      }
 
       return {
         reused: false,
@@ -327,7 +342,157 @@ export class EmergencyService {
     return session;
   }
 
-  async exchangeTrackingToken({ token }, nowMs = Date.now()) {
+  async publishLocation(authContext, emergencyId, input, nowMs = Date.now()) {
+    this._assertOwnerAuth(authContext);
+    const cleanEmergencyId = String(emergencyId || '').trim();
+    if (!SAFE_EMERGENCY_ID_REGEX.test(cleanEmergencyId)) {
+      throw new ServiceError(400, 'INVALID_EMERGENCY_ID', 'Identificador de emergência inválido');
+    }
+
+    const lat = Number(input?.latitude);
+    const lng = Number(input?.longitude);
+    const accuracyMeters =
+      input?.accuracyMeters !== undefined && input?.accuracyMeters !== null
+        ? Number(input.accuracyMeters)
+        : null;
+    const isMock = Boolean(input?.isMock);
+    const origin = String(input?.origin || 'PHONE').trim();
+    const sequence = Number(input?.sequence);
+    const provider = input?.provider ? String(input.provider).trim().slice(0, 64) : null;
+    const batteryPercentage =
+      typeof input?.batteryPercentage === 'number' &&
+      Number.isFinite(input.batteryPercentage) &&
+      input.batteryPercentage >= 0 &&
+      input.batteryPercentage <= 100
+        ? Math.round(input.batteryPercentage)
+        : null;
+
+    if (!Number.isFinite(lat) || lat < -90 || lat > 90 || !Number.isFinite(lng) || lng < -180 || lng > 180) {
+      throw new ServiceError(400, 'INVALID_COORDINATES', 'Coordenadas geográficas inválidas');
+    }
+    if (accuracyMeters !== null && (!Number.isFinite(accuracyMeters) || accuracyMeters <= 0 || accuracyMeters > 50_000)) {
+      throw new ServiceError(400, 'INVALID_ACCURACY', 'Precisão estimada inválida');
+    }
+    if (isMock) {
+      throw new ServiceError(400, 'MOCK_LOCATION_FORBIDDEN', 'Coordenada simulada não autorizada em sessão real');
+    }
+    if (origin !== 'PHONE') {
+      throw new ServiceError(400, 'INVALID_LOCATION_ORIGIN', 'A localização deve ter origem exclusiva no smartphone (PHONE)');
+    }
+    if (!Number.isInteger(sequence) || sequence < 0) {
+      throw new ServiceError(400, 'INVALID_LOCATION_SEQUENCE', 'Sequência de localização inválida');
+    }
+
+    return this.storage.runTransaction(async (tx) => {
+      const session = await tx.getEmergencySession(cleanEmergencyId);
+      if (!session || session.ownerId !== authContext.uid) {
+        throw new ServiceError(404, 'SESSION_NOT_FOUND', 'Sessão de emergência não encontrada');
+      }
+      if (
+        session.endedAtMs ||
+        ['CLOSING', 'CLOSED', 'EXPIRED', 'FAILED'].includes(session.sessionState) ||
+        (typeof session.expiresAtMs === 'number' && nowMs >= session.expiresAtMs)
+      ) {
+        throw new ServiceError(409, 'SESSION_NOT_ACTIVE', 'Sessão SOS já encerrada ou expirada');
+      }
+      const prevSeq = Number(session.lastLocationSequence || 0);
+      if (sequence <= prevSeq && prevSeq > 0) {
+        throw new ServiceError(
+          409,
+          'NON_MONOTONIC_SEQUENCE',
+          `Sequência de localização regressiva ou repetida (${sequence} <= ${prevSeq})`,
+        );
+      }
+
+      const rawCapturedAt = Number(input?.capturedAt ?? input?.capturedAtEpochMs ?? nowMs);
+      const rawReceivedAt = Number(input?.receivedAt ?? input?.receivedAtEpochMs ?? nowMs);
+      const receivedAt = Number.isFinite(rawReceivedAt) && rawReceivedAt > 0
+        ? Math.min(rawReceivedAt, session.expiresAtMs || nowMs)
+        : nowMs;
+      const capturedAt = Number.isFinite(rawCapturedAt) && rawCapturedAt > 0
+        ? Math.min(rawCapturedAt, receivedAt + 60_000)
+        : receivedAt;
+
+      const sample = {
+        latitude: lat,
+        longitude: lng,
+        ...(accuracyMeters !== null ? { accuracyMeters } : {}),
+        capturedAt,
+        receivedAt,
+        ...(provider ? { provider } : {}),
+        isMock: false,
+        origin: 'PHONE',
+        sequence,
+        sessionEventId: session.eventId,
+      };
+
+      const nextUpdatedAt = Math.min(Math.max(nowMs, receivedAt, session.startedAtMs), session.expiresAtMs || nowMs);
+      await tx.patchTrackingSessionRtdb(cleanEmergencyId, (rtdb) => ({
+        ...rtdb,
+        current: sample,
+        samples: {
+          ...(rtdb.samples || {}),
+          [String(sequence)]: sample,
+        },
+        publicStatus: {
+          ...(rtdb.publicStatus || {}),
+          phoneLocationState: 'VALID',
+          ...(batteryPercentage !== null ? { batteryPercentage } : {}),
+          lastUpdatedAt: nextUpdatedAt,
+        },
+      }));
+
+      const nextSession = {
+        ...session,
+        sessionState: 'TRACKING',
+        phoneLocationState: 'VALID',
+        lastPhoneLocationState: 'VALID',
+        lastLocationSequence: sequence,
+        updatedAtMs: nextUpdatedAt,
+      };
+      await tx.saveEmergencySession(cleanEmergencyId, nextSession);
+      return {
+        emergencyId: cleanEmergencyId,
+        sequence,
+        phoneLocationState: 'VALID',
+        updatedAtMs: nextUpdatedAt,
+      };
+    });
+  }
+
+  async getEmergencyNotifications(authContext, emergencyId) {
+    this._assertOwnerAuth(authContext);
+    const cleanEmergencyId = String(emergencyId || '').trim();
+    if (!SAFE_EMERGENCY_ID_REGEX.test(cleanEmergencyId)) {
+      throw new ServiceError(400, 'INVALID_EMERGENCY_ID', 'Identificador de emergência inválido');
+    }
+    const session = await this.storage.getEmergencySession(cleanEmergencyId);
+    if (!session || session.ownerId !== authContext.uid) {
+      throw new ServiceError(404, 'SESSION_NOT_FOUND', 'Sessão de emergência não encontrada');
+    }
+    const tasks = await this.storage.listNotificationTasksByEmergency(cleanEmergencyId);
+    return {
+      emergencyId: cleanEmergencyId,
+      alertState: session.alertState,
+      deliverySummary: session.deliverySummary,
+      notifications: tasks.map((t) => ({
+        contactId: t.contactId,
+        contactName: t.contactName,
+        maskedDestination: t.contactEmail ? maskEmail(t.contactEmail) : maskPhoneE164(t.phoneE164),
+        channel: t.channel || (t.contactEmail ? 'EMAIL' : 'WHATSAPP'),
+        alertState: t.alertState,
+        queueState: t.queueState,
+        attemptCount: t.attemptCount || 0,
+        acceptedAtMs: t.acceptedAtMs || null,
+        sentAtMs: t.sentAtMs || null,
+        deliveredAtMs: t.deliveredAtMs || null,
+        openedAtMs: t.openedAtMs || null,
+        lastErrorCode: t.lastErrorCode || null,
+      })),
+    };
+  }
+
+  async _validateActiveTokenAndSession(token, nowMs) {
     const cleanToken = String(token || '').trim();
     if (!TOKEN_REGEX.test(cleanToken)) {
       throw new ServiceError(400, 'INVALID_TOKEN_FORMAT', 'Token de acompanhamento inválido');
@@ -361,6 +526,32 @@ export class EmergencyService {
       throw new ServiceError(403, 'SESSION_INACTIVE', 'Esta sessão SOS já foi encerrada e o acesso foi revogado');
     }
 
+    return { tokenHash, tokenDoc, session };
+  }
+
+  async getPublicTrackingSnapshot({ token }, nowMs = Date.now()) {
+    const { session } = await this._validateActiveTokenAndSession(token, nowMs);
+    const rtdb = (await this.storage.getTrackingSessionRtdb(session.emergencyId)) || {};
+    const serviceStatus = rtdb.serviceStatus || {};
+    const publicStatus = rtdb.publicStatus || {};
+
+    return {
+      status: serviceStatus.status || session.sessionState,
+      deviceLabel: session.deviceName || 'Pulseira SOS',
+      startedAtMs: serviceStatus.startedAt || session.startedAtMs,
+      expiresAtMs: serviceStatus.expiresAt || session.expiresAtMs,
+      phoneLocationState: publicStatus.phoneLocationState || session.phoneLocationState || 'WAITING_PROVIDER',
+      batteryPercentage:
+        typeof publicStatus.batteryPercentage === 'number' ? publicStatus.batteryPercentage : null,
+      lastUpdatedAtMs: publicStatus.lastUpdatedAt || session.updatedAtMs || session.startedAtMs,
+      current: rtdb.current || null,
+      samples: rtdb.samples || null,
+    };
+  }
+
+  async exchangeTrackingToken({ token }, nowMs = Date.now()) {
+    const { tokenHash, tokenDoc, session } = await this._validateActiveTokenAndSession(token, nowMs);
+
     const customToken = await this.customTokenSigner(
       `contact-token-${tokenDoc.emergencyId}-${tokenHash.slice(0, 12)}`,
       {
@@ -370,11 +561,22 @@ export class EmergencyService {
       },
     );
 
-    // Zero PII cadastral do proprietário na resposta pública
+    if (typeof this.storage.saveAuditEvent === 'function') {
+      const auditId = `aud_${sha256Hex(`${tokenHash}:${nowMs}:ex`).slice(0, 20)}`;
+      await this.storage.saveAuditEvent(auditId, {
+        auditId,
+        emergencyId: tokenDoc.emergencyId,
+        ownerId: session.ownerId,
+        eventType: 'PORTAL_TOKEN_EXCHANGED',
+        occurredAtMs: nowMs,
+      });
+    }
+
+    // Zero PII cadastral ou identificador interno bruto da pulseira na resposta pública
     return {
       customToken,
       emergencyId: tokenDoc.emergencyId,
-      deviceId: session.deviceId,
+      deviceLabel: session.deviceName || 'Pulseira SOS',
       expiresAtMs: session.expiresAtMs,
     };
   }
@@ -429,6 +631,16 @@ export class EmergencyService {
         coordinatesPurgedAtMs: nowMs,
         updatedAtMs: nowMs,
       });
+      if (typeof this.storage.saveAuditEvent === 'function') {
+        const auditId = `aud_${sha256Hex(`${session.emergencyId}:purge:${nowMs}`).slice(0, 20)}`;
+        await this.storage.saveAuditEvent(auditId, {
+          auditId,
+          emergencyId: session.emergencyId,
+          ownerId: session.ownerId,
+          eventType: 'COORDINATES_PURGED_24H',
+          occurredAtMs: nowMs,
+        });
+      }
       purgedIds.push(session.emergencyId);
     }
     return purgedIds;
@@ -482,6 +694,17 @@ export class EmergencyService {
           lastUpdatedAt: Math.min(Math.max(nowMs, session.startedAtMs), session.expiresAtMs || nowMs),
         },
       }));
+
+      if (typeof tx.saveAuditEvent === 'function') {
+        const auditId = `aud_${sha256Hex(`${emergencyId}:finalize:${terminalStatus}`).slice(0, 20)}`;
+        await tx.saveAuditEvent(auditId, {
+          auditId,
+          emergencyId,
+          ownerId: session.ownerId,
+          eventType: terminalStatus === 'EXPIRED' ? 'EMERGENCY_EXPIRED' : 'EMERGENCY_CLOSED',
+          occurredAtMs: nowMs,
+        });
+      }
     });
 
     await this.notificationQueue.cancelPendingForEmergency(

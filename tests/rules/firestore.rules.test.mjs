@@ -29,8 +29,8 @@ const USER_B = 'user-b-test';
 const EMAIL_A = 'user-a@example.test';
 const EMAIL_B = 'user-b@example.test';
 
-const NINETY_SIX_HOURS_MS = 96 * 60 * 60_000;
 const TWENTY_FOUR_HOURS_MS = 24 * 60 * 60_000;
+const TWELVE_HOURS_MS = 12 * 60 * 60_000;
 const ts = (offsetMs = 0) => Timestamp.fromMillis(Date.now() + offsetMs);
 
 function makeUserDoc(uid, email, overrides = {}) {
@@ -64,6 +64,7 @@ function makeContactDoc(ownerId, contactId, overrides = {}) {
     contactId,
     ownerId,
     name: 'Contato de Segurança Fictício',
+    email: 'contato-a1@example.test',
     phoneE164: '+5511999990001',
     isVerified: false,
     notificationOptIn: true,
@@ -79,6 +80,7 @@ function makeSeededContactDoc(ownerId, contactId, overrides = {}) {
     contactId,
     ownerId,
     name: 'Contato de Segurança Fictício',
+    email: 'contato-a1@example.test',
     phoneE164: '+5511999990001',
     isVerified: false,
     notificationOptIn: true,
@@ -536,8 +538,10 @@ describe('Cloud Firestore Security Rules — Pulseira SOS (Etapa 05.1 — Contra
       await assertFails(setDoc(doc(dbA, 'notificationTasks', 'task-1'), { alertState: 'ALERT_DELIVERED' }));
       await assertFails(getDoc(doc(dbA, 'webhookEvents', 'evt-1')));
       await assertFails(setDoc(doc(dbA, 'webhookEvents', 'evt-1'), { applied: true }));
+      await assertFails(getDoc(doc(dbA, 'auditEvents', 'aud-1')));
+      await assertFails(setDoc(doc(dbA, 'auditEvents', 'aud-1'), { eventType: 'FORGED' }));
 
-      // Se contato verificado tentar alterar telefone para outro número mantendo isVerified=true, regra rejeita
+      // Se contato verificado tentar alterar e-mail ou telefone mantendo isVerified=true, regra rejeita
       await testEnv.withSecurityRulesDisabled(async (ctx) => {
         await updateDoc(doc(ctx.firestore(), 'users', USER_A, 'contacts', 'contact-a1'), {
           isVerified: true,
@@ -545,14 +549,14 @@ describe('Cloud Firestore Security Rules — Pulseira SOS (Etapa 05.1 — Contra
       });
       await assertFails(
         updateDoc(doc(dbA, 'users', USER_A, 'contacts', 'contact-a1'), {
-          phoneE164: '+5511977776666',
+          email: 'novo-email@example.test',
           isVerified: true,
           updatedAt: serverTimestamp(),
         }),
       );
       await assertSucceeds(
         updateDoc(doc(dbA, 'users', USER_A, 'contacts', 'contact-a1'), {
-          phoneE164: '+5511977776666',
+          email: 'novo-email@example.test',
           isVerified: false,
           updatedAt: serverTimestamp(),
         }),
@@ -641,13 +645,13 @@ describe('Cloud Firestore Security Rules — Pulseira SOS (Etapa 05.1 — Contra
       await assertFails(
         updateDoc(doc(dbA, 'emergencySessions', 'em-a1'), {
           endedAt: serverTimestamp(),
-          coordinateRetentionUntil: ts(NINETY_SIX_HOURS_MS),
+          coordinateRetentionUntil: ts(TWENTY_FOUR_HOURS_MS),
           updatedAt: serverTimestamp(),
         }),
       );
       await assertFails(
         updateDoc(doc(dbA, 'emergencySessions', 'em-a1'), {
-          coordinateRetentionUntil: ts(TWENTY_FOUR_HOURS_MS),
+          coordinateRetentionUntil: ts(TWELVE_HOURS_MS),
           updatedAt: serverTimestamp(),
         }),
       );

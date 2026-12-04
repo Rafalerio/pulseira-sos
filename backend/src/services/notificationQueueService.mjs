@@ -1,5 +1,5 @@
 import { redactSecrets, sha256Hex } from '../config.mjs';
-import { buildEmergencyAlertMessage } from '../gateways/alertGateway.mjs';
+import { buildEmergencyAlertMessage, buildEmergencyEmailPayload } from '../gateways/alertGateway.mjs';
 
 export const NOTIFICATION_TYPE_EMERGENCY_SOS = 'EMERGENCY_SOS';
 
@@ -32,6 +32,7 @@ export function computeDeliverySummary(tasks) {
       case 'ALERT_ACCEPTED':
         accepted += 1;
         break;
+      case 'ALERT_FAILED':
       case 'FAILED':
         failed += 1;
         break;
@@ -46,7 +47,7 @@ export function computeDeliverySummary(tasks) {
 
   let aggregateAlertState = 'ALERT_PENDING';
   if (list.length === 0) {
-    aggregateAlertState = 'FAILED';
+    aggregateAlertState = 'ALERT_FAILED';
   } else if (delivered > 0) {
     aggregateAlertState = 'ALERT_DELIVERED';
   } else if (sent > 0) {
@@ -54,7 +55,7 @@ export function computeDeliverySummary(tasks) {
   } else if (accepted > 0) {
     aggregateAlertState = 'ALERT_ACCEPTED';
   } else if (failed === list.length || cancelled === list.length || (failed + cancelled === list.length && pending === 0)) {
-    aggregateAlertState = 'FAILED';
+    aggregateAlertState = 'ALERT_FAILED';
   }
 
   return {
@@ -96,7 +97,11 @@ export class NotificationQueueService {
     eligibleContacts,
     nowMs = Date.now(),
   }) {
-    const messagePayload = buildEmergencyAlertMessage({
+    const emailPayload = buildEmergencyEmailPayload({
+      triggeredAtMs,
+      trackingUrl,
+    });
+    const legacyAlertPayload = buildEmergencyAlertMessage({
       ownerDisplayName,
       ownerConsentGiven,
       triggeredAtMs,
@@ -117,6 +122,7 @@ export class NotificationQueueService {
           createdOrExistingTasks.push(existing);
           continue;
         }
+        const channel = contact.email ? 'EMAIL' : 'WHATSAPP';
         const task = {
           taskId,
           idempotencyKey,
@@ -124,7 +130,9 @@ export class NotificationQueueService {
           ownerId,
           contactId: contact.contactId,
           contactName: contact.name,
-          phoneE164: contact.phoneE164,
+          channel,
+          contactEmail: contact.email || null,
+          phoneE164: contact.phoneE164 || null,
           isPrimary: Boolean(contact.isPrimary),
           notificationType: NOTIFICATION_TYPE_EMERGENCY_SOS,
           queueState: 'PENDING',
@@ -139,14 +147,29 @@ export class NotificationQueueService {
           lastErrorCode: null,
           lastErrorMessage: null,
           messageContext: {
-            ownerLabel: messagePayload.ownerLabel,
-            formattedTime: messagePayload.formattedTime,
+            subject: emailPayload.subject,
+            ownerLabel: legacyAlertPayload.ownerLabel,
+            formattedTime: emailPayload.formattedTime,
             trackingUrl,
-            bodyText: messagePayload.bodyText,
+            text: emailPayload.text,
+            bodyText: channel === 'EMAIL' ? emailPayload.text : legacyAlertPayload.bodyText,
+            html: emailPayload.html,
           },
           attempts: [],
         };
         await tx.saveNotificationTask(taskId, task);
+        if (typeof tx.saveAuditEvent === 'function') {
+          const auditId = `aud_${sha256Hex(`${taskId}:enqueue`).slice(0, 20)}`;
+          await tx.saveAuditEvent(auditId, {
+            auditId,
+            emergencyId,
+            ownerId,
+            eventType: 'NOTIFICATION_ENQUEUED',
+            channel,
+            contactId: contact.contactId,
+            occurredAtMs: nowMs,
+          });
+        }
         createdOrExistingTasks.push(task);
       }
     });
@@ -195,7 +218,7 @@ export class NotificationQueueService {
         const cancelled = {
           ...task,
           queueState: 'CANCELLED_SESSION_ENDED',
-          alertState: task.alertState === 'ALERT_PENDING' ? 'FAILED' : task.alertState,
+          alertState: task.alertState === 'ALERT_PENDING' ? 'ALERT_FAILED' : task.alertState,
           lastErrorCode: 'SESSION_INACTIVE',
           lastErrorMessage: sessionCheck.reason,
           updatedAtMs: nowMs,
@@ -224,17 +247,23 @@ export class NotificationQueueService {
     const task = claimed.task;
     const attemptNumber = (task.attemptCount || 0) + 1;
 
-    const gatewayRes = await this.alertGateway.sendEmergencyAlert({
+    const dispatchPayload = {
       emergencyId: task.emergencyId,
       contact: {
         contactId: task.contactId,
         name: task.contactName,
-        phoneE164: task.phoneE164,
+        email: task.contactEmail || null,
+        phoneE164: task.phoneE164 || null,
         isPrimary: task.isPrimary,
       },
       message: task.messageContext,
       idempotencyKey: task.idempotencyKey,
-    });
+    };
+
+    const gatewayRes =
+      task.channel === 'EMAIL' && typeof this.alertGateway.sendEmergencyEmail === 'function'
+        ? await this.alertGateway.sendEmergencyEmail(dispatchPayload)
+        : await this.alertGateway.sendEmergencyAlert(dispatchPayload);
 
     const sanitizedMsg = gatewayRes.sanitizedMessage ? redactSecrets(gatewayRes.sanitizedMessage) : null;
     const attemptRecord = {
@@ -280,7 +309,7 @@ export class NotificationQueueService {
         const cancelledDoc = {
           ...latest,
           queueState: 'CANCELLED_SESSION_ENDED',
-          alertState: latest.alertState === 'ALERT_PENDING' ? 'FAILED' : latest.alertState,
+          alertState: latest.alertState === 'ALERT_PENDING' ? 'ALERT_FAILED' : latest.alertState,
           provider: gatewayRes.provider || this.alertGateway.providerName,
           attemptCount: attemptNumber,
           nextAttemptAtMs: null,
@@ -300,7 +329,7 @@ export class NotificationQueueService {
       const failedOrRetryDoc = {
         ...latest,
         queueState: canRetry ? 'RETRY_SCHEDULED' : 'FAILED_FINAL',
-        alertState: canRetry ? latest.alertState : 'FAILED',
+        alertState: canRetry ? latest.alertState : 'ALERT_FAILED',
         provider: gatewayRes.provider || this.alertGateway.providerName,
         attemptCount: attemptNumber,
         nextAttemptAtMs: nextRetryMs,
@@ -375,7 +404,7 @@ export class NotificationQueueService {
         await this.storage.saveNotificationTask(task.taskId, {
           ...task,
           queueState: 'CANCELLED_SESSION_ENDED',
-          alertState: task.alertState === 'ALERT_PENDING' ? 'FAILED' : task.alertState,
+          alertState: task.alertState === 'ALERT_PENDING' ? 'ALERT_FAILED' : task.alertState,
           lastErrorCode: 'SESSION_ENDED',
           lastErrorMessage: reason || 'Sessão encerrada antes do envio',
           nextAttemptAtMs: null,
