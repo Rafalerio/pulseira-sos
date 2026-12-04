@@ -103,6 +103,21 @@ function normalizePath(path) {
   return String(path || '').split('/').filter(Boolean).join('/');
 }
 
+function collectUpdateFieldPaths(value, prefix = '') {
+  if (
+    value &&
+    typeof value === 'object' &&
+    !Array.isArray(value) &&
+    !(value instanceof RestTimestamp) &&
+    !(value instanceof Date)
+  ) {
+    const entries = Object.entries(value).filter(([, item]) => item !== undefined);
+    if (entries.length === 0 && prefix) return [prefix];
+    return entries.flatMap(([key, item]) => collectUpdateFieldPaths(item, prefix ? prefix + '.' + key : key));
+  }
+  return prefix ? [prefix] : [];
+}
+
 function queryParentAndCollection(projectId, path) {
   const segments = normalizePath(path).split('/');
   const collectionId = segments.pop();
@@ -311,7 +326,7 @@ class RestFirestoreFacade {
             name: makeDocumentName(this.projectId, write.path),
             fields,
           },
-          updateMask: { fieldPaths: Object.keys(fields) },
+          updateMask: { fieldPaths: collectUpdateFieldPaths(write.data || {}) },
         };
       }),
     };
