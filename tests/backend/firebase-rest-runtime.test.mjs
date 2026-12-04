@@ -73,6 +73,12 @@ test('Firebase REST runtime validates ID tokens and signs Firebase Custom Tokens
     if (target.includes('/documents:beginTransaction')) {
       return makeResponse({ transaction: 'transaction-test' });
     }
+    if (target.includes('/documents/users/user-test-123:runQuery')) {
+      assert.match(target, /^https:\/\/firestore\.googleapis\.com\/v1\//);
+      const query = JSON.parse(init.body);
+      assert.equal(query.structuredQuery.from[0].collectionId, 'contacts');
+      return makeResponse([]);
+    }
     if (target.includes('/documents:commit')) {
       return makeResponse({ writeResults: [] });
     }
@@ -133,6 +139,8 @@ test('Firebase REST runtime validates ID tokens and signs Firebase Custom Tokens
   const user = await storage.getUser('user-test-123');
   assert.equal(user.uid, 'user-test-123');
   assert.equal(user.displayName, 'Usuário de teste');
+  const contacts = await storage.runTransaction(async (tx) => tx.listContacts('user-test-123'));
+  assert.deepEqual(contacts, []);
 
   await storage.saveTrackingSessionRtdb('emergency-test', {
     current: { latitude: -23.5, longitude: -46.6 },
