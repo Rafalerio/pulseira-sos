@@ -59,7 +59,9 @@ test('Firebase REST runtime validates ID tokens and signs Firebase Custom Tokens
     if (target === 'https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com') {
       return makeResponse({ keys: [publicJwk] }, 200, { 'Cache-Control': 'public, max-age=3600' });
     }
-    if (target.startsWith('https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=')) {
+    if (target === 'https://identitytoolkit.googleapis.com/v1/projects/pulseira-sos-test/accounts:lookup') {
+      assert.deepEqual(JSON.parse(init.body), { localId: ['user-test-123'] });
+      assert.equal(new Headers(init.headers).get('Authorization'), 'Bearer test-google-access-token');
       return makeResponse({
         users: [{
           localId: 'user-test-123',
@@ -94,7 +96,6 @@ test('Firebase REST runtime validates ID tokens and signs Firebase Custom Tokens
     serviceAccountJson: JSON.stringify(account),
     projectId: account.project_id,
     databaseUrl: 'https://pulseira-sos-test-default-rtdb.firebaseio.com',
-    webApiKey: 'test-web-api-key',
     fetchImpl,
   });
 
