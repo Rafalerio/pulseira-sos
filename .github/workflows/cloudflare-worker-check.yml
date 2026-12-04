@@ -36,5 +36,8 @@ jobs:
           node --check backend/src/storage/firebaseRestRuntime.mjs
           node --check backend/src/httpRouter.mjs
 
+      - name: Run backend tests
+        run: npm run test:backend
+
       - name: Bundle Worker with Wrangler
         run: npx --yes wrangler@4 deploy --dry-run
