@@ -71,6 +71,19 @@ async function createApp(env) {
     emergencyService,
     webhookService,
     emailWebhookService,
+    publicRateLimiter: env.PUBLIC_RATE_LIMITER
+      ? async ({ key, maxPerMinute }) => {
+          const id = env.PUBLIC_RATE_LIMITER.idFromName(key);
+          const stub = env.PUBLIC_RATE_LIMITER.get(id);
+          const response = await stub.fetch("https://rate-limit.internal/check", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ maxPerMinute }),
+          });
+          if (!response.ok) throw new Error("Falha no serviço distribuído de rate limit");
+          return (await response.json()).allowed === true;
+        }
+      : async () => false,
   });
   return {
     handler,
@@ -125,3 +138,30 @@ export default {
     }));
   },
 };
+
+export class PublicTrackingRateLimiter {
+  constructor(ctx) {
+    this.ctx = ctx;
+  }
+
+  async fetch(request) {
+    if (request.method !== "POST") return new Response("Method Not Allowed", { status: 405 });
+    let input;
+    try { input = await request.json(); }
+    catch { return Response.json({ error: "INVALID_REQUEST" }, { status: 400 }); }
+    const maxPerMinute = Math.max(1, Math.min(1000, Number(input.maxPerMinute) || 60));
+    const now = Date.now();
+    const allowed = await this.ctx.storage.transaction(async (txn) => {
+      const prior = await txn.get("requests");
+      const active = (Array.isArray(prior) ? prior : []).filter((timestamp) => timestamp > now - 60_000);
+      if (active.length >= maxPerMinute) {
+        await txn.put("requests", active);
+        return false;
+      }
+      active.push(now);
+      await txn.put("requests", active);
+      return true;
+    });
+    return Response.json({ allowed });
+  }
+}
