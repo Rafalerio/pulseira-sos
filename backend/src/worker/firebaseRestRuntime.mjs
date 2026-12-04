@@ -31,7 +31,7 @@ export async function createFirebaseWorkerRuntime(env) {
     serviceAccountJson,
     projectId,
     databaseUrl,
-    fetchImpl: fetch,
+    fetchImpl: (input, init) => globalThis.fetch(input, init),
   });
 
   const storage = new FirebaseAdminBackendStorage(runtime);
