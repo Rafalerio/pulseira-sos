@@ -9,6 +9,14 @@
     "binding": "ASSETS",
     "run_worker_first": ["/health", "/v1/*"]
   },
+  "durable_objects": {
+    "bindings": [
+      { "name": "PUBLIC_RATE_LIMITER", "class_name": "PublicTrackingRateLimiter" }
+    ]
+  },
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["PublicTrackingRateLimiter"] }
+  ],
   "triggers": {
     "crons": ["* * * * *"]
   },
