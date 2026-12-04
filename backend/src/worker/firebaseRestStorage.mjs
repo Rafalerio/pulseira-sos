@@ -1,3 +1,17 @@
+export class FirebaseWorkerTimestamp {
+  constructor(milliseconds) {
+    this.milliseconds = Number(milliseconds);
+  }
+
+  static fromMillis(milliseconds) {
+    return new FirebaseWorkerTimestamp(milliseconds);
+  }
+
+  toMillis() {
+    return this.milliseconds;
+  }
+}
+
 const ACTIVE_SESSION_STATES = [
   'CREATED',
   'ACTIVE',
