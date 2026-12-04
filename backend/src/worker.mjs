@@ -65,24 +65,32 @@ function readConfig(env) {
 function createNodeRequestAdapter(request, context) {
   const headerObject = {};
   for (const [key, value] of request.headers.entries()) headerObject[key.toLowerCase()] = value;
-  let bodyPromise = null;
   const req = {
     url: request.url,
     method: request.method,
     headers: headerObject,
     socket: { remoteAddress: request.headers.get('CF-Connecting-IP') || 'cloudflare' },
     async *[Symbol.asyncIterator]() {
-      if (request.method === 'GET' || request.method === 'HEAD' || request.method === 'OPTIONS') return;
+      if (request.method === 'GET' || request.method === 'HEAD' || request.method === 'OPTIONS' || !request.body) return;
       const contentLength = Number(request.headers.get('Content-Length') || 0);
       if (contentLength > MAX_BODY_BYTES) {
         throw new ServiceError(413, 'PAYLOAD_TOO_LARGE', 'Corpo da requisição excedeu o limite permitido');
       }
-      bodyPromise ||= request.arrayBuffer();
-      const bytes = new Uint8Array(await bodyPromise);
-      if (bytes.byteLength > MAX_BODY_BYTES) {
-        throw new ServiceError(413, 'PAYLOAD_TOO_LARGE', 'Corpo da requisição excedeu o limite permitido');
+      const reader = request.body.getReader();
+      let total = 0;
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          total += value.byteLength;
+          if (total > MAX_BODY_BYTES) {
+            throw new ServiceError(413, 'PAYLOAD_TOO_LARGE', 'Corpo da requisição excedeu o limite permitido');
+          }
+          yield value;
+        }
+      } finally {
+        reader.releaseLock();
       }
-      if (bytes.byteLength) yield bytes;
     },
   };
   return { req, context };
