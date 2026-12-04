@@ -538,6 +538,7 @@ export async function createFirebaseRestRuntime({
         'https://www.googleapis.com/auth/datastore',
         'https://www.googleapis.com/auth/firebase.database',
         'https://www.googleapis.com/auth/identitytoolkit',
+        'https://www.googleapis.com/auth/userinfo.email',
       ].join(' '),
       aud: GOOGLE_TOKEN_ENDPOINT,
       iat: nowSec,
