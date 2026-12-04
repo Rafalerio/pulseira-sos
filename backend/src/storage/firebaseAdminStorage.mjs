@@ -1,5 +1,3 @@
-import fs from 'node:fs';
-
 const ACTIVE_SESSION_STATES = [
   'CREATED',
   'ACTIVE',
@@ -88,6 +86,8 @@ export async function createFirebaseAdminRuntime(config) {
       databaseURL,
     };
     if (config.firebaseServiceAccountPath) {
+      const fsModuleName = 'node:fs';
+      const fs = await import(fsModuleName);
       const rawJson = fs.readFileSync(config.firebaseServiceAccountPath, 'utf8');
       options.credential = adminModule.cert(JSON.parse(rawJson));
     } else {
