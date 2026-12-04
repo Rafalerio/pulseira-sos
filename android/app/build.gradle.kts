@@ -1,4 +1,6 @@
+import java.io.File
 import java.util.Properties
+import org.gradle.api.GradleException
 
 plugins {
     alias(libs.plugins.android.application)
@@ -44,6 +46,34 @@ val configuredFirebaseAppId = readConfigProp("pulseiraSos.firebase.appId", "")
 val configuredFirebaseApiKey = readConfigProp("pulseiraSos.firebase.apiKey", "")
 val configuredFirebaseEmulatorHost = readConfigProp("pulseiraSos.firebase.emulatorHost", "")
 
+val keystoreProps = Properties().apply {
+    val keystoreFile = rootProject.file("keystore.properties")
+    if (keystoreFile.exists()) {
+        keystoreFile.inputStream().use(::load)
+    }
+}
+
+fun readSigningValue(envName: String, propName: String): String? =
+    System.getenv(envName)?.trim()?.takeIf { it.isNotEmpty() }
+        ?: keystoreProps.getProperty(propName)?.trim()?.takeIf { it.isNotEmpty() }
+
+val releaseStoreFilePath = readSigningValue("PULSEIRA_SOS_KEYSTORE_FILE", "storeFile")
+val releaseStorePassword = readSigningValue("PULSEIRA_SOS_KEYSTORE_PASSWORD", "storePassword")
+val releaseKeyAlias = readSigningValue("PULSEIRA_SOS_KEY_ALIAS", "keyAlias")
+val releaseKeyPassword = readSigningValue("PULSEIRA_SOS_KEY_PASSWORD", "keyPassword")
+
+val releaseKeystoreFile: File? = releaseStoreFilePath?.let { rawPath ->
+    val candidate = File(rawPath)
+    if (candidate.isAbsolute) candidate else rootProject.file(rawPath)
+}
+
+val hasReleaseSigningConfig: Boolean =
+    releaseKeystoreFile != null &&
+        releaseKeystoreFile.isFile &&
+        !releaseStorePassword.isNullOrBlank() &&
+        !releaseKeyAlias.isNullOrBlank() &&
+        !releaseKeyPassword.isNullOrBlank()
+
 android {
     namespace = "br.edu.pulseirasos.android"
     compileSdk = 35
@@ -58,6 +88,17 @@ android {
         versionName = "0.3.0-etapa04"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    signingConfigs {
+        create("release") {
+            if (hasReleaseSigningConfig) {
+                storeFile = releaseKeystoreFile
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
     }
 
     buildTypes {
@@ -103,6 +144,9 @@ android {
         }
         release {
             isMinifyEnabled = false
+            if (hasReleaseSigningConfig) {
+                signingConfig = signingConfigs.getByName("release")
+            }
             buildConfigField("boolean", "IS_DEMO_MODE", "false")
             buildConfigField("String", "BUILD_MODE_LABEL", "\"RELEASE\"")
             buildConfigField("String", "BLE_SERVICE_UUID", "\"UNCONFIGURED\"")
@@ -149,6 +193,31 @@ ksp {
     arg("room.schemaLocation", "$projectDir/schemas")
 }
 
+tasks.register("verifyReleaseSigningConfig") {
+    group = "verification"
+    description = "Verifica se a keystore e as credenciais de assinatura Release estão configuradas fora do Git."
+    doFirst {
+        if (hasReleaseSigningConfig) return@doFirst
+        val missing = buildList {
+            if (releaseStoreFilePath.isNullOrBlank()) {
+                add("storeFile / PULSEIRA_SOS_KEYSTORE_FILE")
+            } else if (releaseKeystoreFile == null || !releaseKeystoreFile.isFile) {
+                add("arquivo keystore inexistente em '$releaseStoreFilePath'")
+            }
+            if (releaseStorePassword.isNullOrBlank()) add("storePassword / PULSEIRA_SOS_KEYSTORE_PASSWORD")
+            if (releaseKeyAlias.isNullOrBlank()) add("keyAlias / PULSEIRA_SOS_KEY_ALIAS")
+            if (releaseKeyPassword.isNullOrBlank()) add("keyPassword / PULSEIRA_SOS_KEY_PASSWORD")
+        }
+        throw GradleException(
+            "Assinatura Release não configurada (${missing.joinToString(", ")}). " +
+                "Copie android/keystore.properties.example para android/keystore.properties (ignorado pelo Git) " +
+                "ou defina as variáveis de ambiente PULSEIRA_SOS_KEYSTORE_FILE, " +
+                "PULSEIRA_SOS_KEYSTORE_PASSWORD, PULSEIRA_SOS_KEY_ALIAS e PULSEIRA_SOS_KEY_PASSWORD. " +
+                "Consulte Docs/RELEASE_SIGNING_AND_ENV_GUIDE.md.",
+        )
+    }
+}
+
 // Impede condição de corrida no arquivo compartilhado de schema do Room (schemas/.../3.json)
 // quando múltiplas variantes (debug, demo, release) executam KSP na mesma invocação Gradle.
 tasks.configureEach {
@@ -157,6 +226,9 @@ tasks.configureEach {
     }
     if (name == "kspReleaseKotlin") {
         mustRunAfter("kspDebugKotlin", "kspDemoKotlin")
+    }
+    if (name in setOf("packageRelease", "assembleRelease", "bundleRelease", "signReleaseBundle")) {
+        dependsOn("verifyReleaseSigningConfig")
     }
 }
 

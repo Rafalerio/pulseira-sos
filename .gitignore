@@ -26,6 +26,10 @@ serviceAccountKey*.json
 *.p12
 *.jks
 *.keystore
+keystore.properties
+android/keystore.properties
+*.keystore.properties
+!android/keystore.properties.example
 
 # Android / Gradle
 android/.gradle/
