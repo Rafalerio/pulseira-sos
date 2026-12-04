@@ -270,7 +270,12 @@ class AndroidFirebaseRealtimeSessionClient(
                 .await()
                 .getValue(String::class.java)
         }.getOrNull() ?: return null
-        return AlertDeliveryState.entries.firstOrNull { it.name == raw }
+        val clean = raw.trim().uppercase()
+        return if (clean == "FAILED" || clean == "ALERT_FAILED") {
+            AlertDeliveryState.ALERT_FAILED
+        } else {
+            AlertDeliveryState.entries.firstOrNull { it.name == clean }
+        }
     }
 
     companion object {
@@ -523,17 +528,32 @@ class FirebaseEmergencyBackendRepository(
                 sessionEventId = binding.eventId,
             )
 
-            val publishRes = remoteClient.publishSampleAtomic(
+            val directRes = remoteClient.publishSampleAtomic(
                 emergencyId = binding.emergencyId,
                 sample = payload,
                 updatedAtEpochMs = updatedAtMs,
                 batteryPercentage = binding.batteryPercentage,
             )
-            if (publishRes.isSuccess) {
+            val finalRes = if (directRes.isSuccess) {
+                directRes
+            } else {
+                val idToken = remoteClient.currentOwnerIdToken().getOrNull()
+                if (idToken != null) {
+                    trustedApiClient.publishLocation(
+                        idToken = idToken,
+                        emergencyId = binding.emergencyId,
+                        sample = sample.copy(isMock = false, provider = cleanProvider),
+                        batteryPercentage = binding.batteryPercentage,
+                    )
+                } else {
+                    directRes
+                }
+            }
+            if (finalRes.isSuccess) {
                 binding.lastPublishedSample = sample
                 binding.lastPublicStatusUpdatedAtMs = updatedAtMs
             }
-            publishRes
+            finalRes
         }
     }
 

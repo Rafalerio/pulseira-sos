@@ -335,7 +335,7 @@ class Tarefa09SecurityAndIntegrationTest {
             assertNotNull(stateMachine.snapshot.value.activeTrackingUrl)
             assertEquals(listOf("sos-evt-t09-1" to -23.55052), publishedLocations)
 
-            // 4. Encerramento -> notifica backend, revoga link local e aplica retenção de 96h
+            // 4. Encerramento -> notifica backend, revoga link local e aplica retenção de 24h
             now = now.plusSeconds(30)
             assertTrue(locCoordinator.requestCloseActiveSession().isSuccess)
             assertFalse(stateMachine.snapshot.value.isEmergencyActive)

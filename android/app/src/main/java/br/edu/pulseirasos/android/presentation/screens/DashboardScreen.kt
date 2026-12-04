@@ -41,6 +41,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import br.edu.pulseirasos.android.domain.model.ConnectionState
 import br.edu.pulseirasos.android.domain.model.ReadinessStatus
+import br.edu.pulseirasos.android.domain.model.SosState
 import br.edu.pulseirasos.android.platform.EmergencyChannelState
 import br.edu.pulseirasos.android.presentation.theme.SosAmber
 import br.edu.pulseirasos.android.presentation.theme.SosAmberBorder
@@ -249,7 +250,20 @@ fun DashboardScreen(
         ) {
             if (contact != null) {
                 InfoRow("Nome", contact.name)
-                InfoRow("Telefone", contact.phoneE164)
+                if (contact.email.isNotBlank()) {
+                    InfoRow("E-mail", contact.email)
+                }
+                if (contact.phoneE164.isNotBlank()) {
+                    InfoRow("Telefone", contact.phoneE164)
+                }
+                InfoRow(
+                    "Status de alerta",
+                    when {
+                        contact.isVerified && contact.notificationOptIn -> "Autorizado e verificado"
+                        !contact.notificationOptIn -> "Aguardando autorização"
+                        else -> "Aguardando verificação de código"
+                    },
+                )
             } else {
                 Text(
                     text = "Cadastre quem deve ser avisado em caso de emergência.",
@@ -319,6 +333,12 @@ fun DashboardScreen(
                 status = if (uiState.connectivity.internetAvailable) "Conectada" else "Sem internet",
                 ok = uiState.connectivity.internetAvailable,
             )
+            ReadinessCheckRow(
+                icon = Icons.Rounded.Shield,
+                label = "Monitoramento",
+                status = SosFormatters.sosStateLabel(uiState.sosSnapshot.state),
+                ok = uiState.sosSnapshot.state != SosState.IDLE,
+            )
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -331,12 +351,17 @@ fun DashboardScreen(
                     modifier = Modifier.weight(1f),
                 )
                 SecondaryActionButton(
-                    text = "Verificar GPS",
-                    icon = Icons.Rounded.LocationOn,
-                    onClick = onOpenEmergency,
+                    text = "Histórico",
+                    icon = Icons.Rounded.History,
+                    onClick = onOpenHistory,
                     modifier = Modifier.weight(1f),
                 )
             }
+            SecondaryActionButton(
+                text = "Verificar GPS do celular",
+                icon = Icons.Rounded.LocationOn,
+                onClick = onOpenEmergency,
+            )
         }
 
         // Cartão de Demonstração restrito exclusivamente à variante DEMO

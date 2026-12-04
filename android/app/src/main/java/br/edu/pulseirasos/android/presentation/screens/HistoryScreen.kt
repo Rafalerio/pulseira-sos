@@ -115,6 +115,11 @@ fun HistoryScreen(
                             InfoRow("Encerramento", SosFormatters.formatTimestampPtBr(ended))
                         }
                         InfoRow(
+                            "Duração",
+                            SosFormatters.formatDurationPtBr(session.startedAt, session.endedAt),
+                        )
+                        InfoRow("Situação final", SosFormatters.sosStateLabel(session.sessionState))
+                        InfoRow(
                             "Localização do celular",
                             SosFormatters.phoneLocationStateLabel(
                                 state = session.phoneLocationState,
@@ -127,7 +132,7 @@ fun HistoryScreen(
                                 alertState = session.alertState,
                                 confirmationLevel = null,
                                 isSimulatedSession = session.isSimulatedDemo,
-                                isRealBackendConfigured = false,
+                                isRealBackendConfigured = uiState.isRealBackendConfigured,
                             ),
                         )
                     }

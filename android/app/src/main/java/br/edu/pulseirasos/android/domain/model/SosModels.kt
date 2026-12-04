@@ -4,8 +4,8 @@ import kotlinx.coroutines.flow.Flow
 import java.time.Instant
 
 object CoordinateRetentionPolicy {
-    const val FIXED_RETENTION_HOURS: Long = 96L
-    const val FIXED_RETENTION_MS: Long = FIXED_RETENTION_HOURS * 60L * 60L * 1000L // 345_600_000L
+    const val FIXED_RETENTION_HOURS: Long = 24L
+    const val FIXED_RETENTION_MS: Long = FIXED_RETENTION_HOURS * 60L * 60L * 1000L // 86_400_000L
     const val MAX_FRESH_SAMPLE_AGE_MS: Long = 120_000L
     const val MAX_FUTURE_CLOCK_SKEW_MS: Long = 60_000L
 
@@ -109,6 +109,7 @@ enum class AlertDeliveryState {
     ALERT_ACCEPTED,
     ALERT_SENT,
     ALERT_DELIVERED,
+    ALERT_FAILED,
     FAILED,
 }
 
@@ -280,15 +281,25 @@ data class PairedDevice(
 data class EmergencyContact(
     val contactId: String,
     val name: String,
-    val phoneE164: String,
+    val phoneE164: String = "",
     val isVerified: Boolean,
     val notificationOptIn: Boolean,
     val isPrimary: Boolean,
+    val email: String = "",
 ) {
+    val primaryChannelAddress: String
+        get() = email.trim().ifBlank { phoneE164.trim() }
+
     companion object {
         private val E164_REGEX = Regex("^\\+[1-9]\\d{7,14}$")
+        private val EMAIL_REGEX = Regex("^[^\\s@]+@[^\\s@]+\\.[^\\s@]{2,}$")
 
         fun isValidE164(phone: String): Boolean = E164_REGEX.matches(phone.trim())
+
+        fun isValidEmail(email: String): Boolean {
+            val clean = email.trim()
+            return clean.length in 5..254 && EMAIL_REGEX.matches(clean)
+        }
     }
 }
 

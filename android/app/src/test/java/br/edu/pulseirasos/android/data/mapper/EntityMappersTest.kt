@@ -49,11 +49,13 @@ class EntityMappersTest {
             contactId = "c-1",
             name = "Contato Teste",
             phoneE164 = "+5511999990001",
-            isVerified = false,
+            isVerified = true,
             notificationOptIn = true,
             isPrimary = true,
+            email = "contato.teste@example.com",
         )
         assertEquals(contact, contact.toEntity().toDomain())
+        assertEquals("contato.teste@example.com", contact.toEntity().toDomain().email)
 
         val event = SosEvent(
             eventId = "evt-1",

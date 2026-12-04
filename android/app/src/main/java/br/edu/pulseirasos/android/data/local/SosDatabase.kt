@@ -30,7 +30,7 @@ import br.edu.pulseirasos.android.data.local.entity.SosEventEntity
         SessionLocationSampleEntity::class,
         PendingOperationEntity::class,
     ],
-    version = 3,
+    version = 4,
     exportSchema = true,
 )
 abstract class SosDatabase : RoomDatabase() {
@@ -173,12 +173,52 @@ abstract class SosDatabase : RoomDatabase() {
             "CREATE INDEX IF NOT EXISTS `index_session_location_samples_retainUntilEpochMs` ON `session_location_samples` (`retainUntilEpochMs`)",
         )
 
+        private val MIGRATION_3_4_SQL = listOf(
+            "ALTER TABLE `emergency_contacts` ADD COLUMN `email` TEXT NOT NULL DEFAULT ''",
+            // Atualiza retenção fixa de coordenadas de sessões encerradas da política anterior (96h) para 24h (86_400_000 ms)
+            """
+            UPDATE `emergency_sessions`
+            SET `coordinateRetentionUntilEpochMs` = `endedAtEpochMs` + 86400000
+            WHERE `endedAtEpochMs` IS NOT NULL
+              AND (
+                  `coordinateRetentionUntilEpochMs` IS NULL
+                  OR `coordinateRetentionUntilEpochMs` > (`endedAtEpochMs` + 86400000)
+              )
+            """.trimIndent(),
+            """
+            UPDATE `session_location_samples`
+            SET `retainUntilEpochMs` = (
+                SELECT `endedAtEpochMs` + 86400000
+                FROM `emergency_sessions`
+                WHERE `emergency_sessions`.`emergencyId` = `session_location_samples`.`emergencyId`
+            )
+            WHERE EXISTS (
+                SELECT 1
+                FROM `emergency_sessions`
+                WHERE `emergency_sessions`.`emergencyId` = `session_location_samples`.`emergencyId`
+                  AND `emergency_sessions`.`endedAtEpochMs` IS NOT NULL
+            )
+              AND (
+                  `retainUntilEpochMs` IS NULL
+                  OR `retainUntilEpochMs` > (
+                      SELECT `endedAtEpochMs` + 86400000
+                      FROM `emergency_sessions`
+                      WHERE `emergency_sessions`.`emergencyId` = `session_location_samples`.`emergencyId`
+                  )
+              )
+            """.trimIndent(),
+        )
+
         internal fun applyMigration1To2(exec: (String) -> Unit) {
             MIGRATION_1_2_SQL.forEach(exec)
         }
 
         internal fun applyMigration2To3(exec: (String) -> Unit) {
             MIGRATION_2_3_SQL.forEach(exec)
+        }
+
+        internal fun applyMigration3To4(exec: (String) -> Unit) {
+            MIGRATION_3_4_SQL.forEach(exec)
         }
 
         val MIGRATION_1_2: Migration = object : Migration(1, 2) {
@@ -191,13 +231,18 @@ abstract class SosDatabase : RoomDatabase() {
             override fun migrate(connection: SQLiteConnection) = applyMigration2To3(connection::execSQL)
         }
 
+        val MIGRATION_3_4: Migration = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) = applyMigration3To4(db::execSQL)
+            override fun migrate(connection: SQLiteConnection) = applyMigration3To4(connection::execSQL)
+        }
+
         fun build(context: Context): SosDatabase =
             Room.databaseBuilder(
                 context.applicationContext,
                 SosDatabase::class.java,
                 "pulseira_sos_local.db",
             )
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                 .build()
     }
 }

@@ -294,7 +294,7 @@ class SppAppIntegrationTest {
             versionName = "0.3.0-etapa04",
             applicationId = "br.edu.pulseirasos.android.dev.debug",
             protocolVersion = 1,
-            coordinateRetentionHours = 96,
+            coordinateRetentionHours = 24,
             classicSppConfig = ClassicSppConfig(),
             bleContractConfigured = true,
             backendConfigured = false,

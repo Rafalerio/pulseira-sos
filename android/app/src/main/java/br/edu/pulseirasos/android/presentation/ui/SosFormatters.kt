@@ -84,6 +84,23 @@ object SosFormatters {
         return shortTimeFormatter.format(instant.atZone(zoneId))
     }
 
+    fun formatDurationPtBr(
+        startedAt: Instant,
+        endedAt: Instant?,
+        now: Instant = Instant.now(),
+    ): String {
+        val end = endedAt ?: now
+        val totalSeconds = ((end.toEpochMilli() - startedAt.toEpochMilli()) / 1000L).coerceAtLeast(0L)
+        val hours = totalSeconds / 3600L
+        val minutes = (totalSeconds % 3600L) / 60L
+        val seconds = totalSeconds % 60L
+        return when {
+            hours > 0L -> "${hours} h ${minutes.toString().padStart(2, '0')} min"
+            minutes > 0L -> "${minutes} min ${seconds.toString().padStart(2, '0')} s"
+            else -> "${seconds} s"
+        }
+    }
+
     fun readinessTitle(
         status: ReadinessStatus,
         isSimulation: Boolean,
@@ -175,10 +192,10 @@ object SosFormatters {
         isRealBackendConfigured: Boolean = false,
     ): String {
         if (isSimulatedSession) {
-            return "Simulação local: nenhuma mensagem real foi enviada aos contatos"
+            return "Simulação local: nenhum e-mail real foi enviado aos contatos"
         }
         if (!isRealBackendConfigured) {
-            return "Salvo somente no celular — envio externo aos contatos aguardando integração do servidor"
+            return "Salvo somente no celular — envio de e-mail aos contatos aguardando integração do servidor"
         }
         return when (alertState) {
             AlertDeliveryState.NOT_REQUESTED -> {
@@ -186,17 +203,19 @@ object SosFormatters {
                     confirmationLevel == ConfirmationLevel.BLE_RECEIVED ||
                     confirmationLevel == ConfirmationLevel.BUTTON_TRIGGERED
                 ) {
-                    "Salvo no celular — ainda não enviado aos contatos"
+                    "Salvo no celular — ainda não enviado por e-mail aos contatos"
                 } else {
-                    "Envio não solicitado"
+                    "Envio de e-mail não solicitado"
                 }
             }
 
-            AlertDeliveryState.ALERT_PENDING -> "Registrado para envio ao contato pelo servidor"
-            AlertDeliveryState.ALERT_ACCEPTED -> "Aceito pelo serviço de mensagens"
-            AlertDeliveryState.ALERT_SENT -> "Mensagem encaminhada ao contato"
-            AlertDeliveryState.ALERT_DELIVERED -> "Mensagem entregue ao contato"
-            AlertDeliveryState.FAILED -> "Não foi possível enviar a notificação externa"
+            AlertDeliveryState.ALERT_PENDING -> "Registrado no servidor — aguardando envio de e-mail ao contato"
+            AlertDeliveryState.ALERT_ACCEPTED -> "Aceito pelo serviço de e-mail"
+            AlertDeliveryState.ALERT_SENT -> "E-mail encaminhado ao provedor do contato"
+            AlertDeliveryState.ALERT_DELIVERED -> "E-mail entregue ao contato de emergência"
+            AlertDeliveryState.ALERT_FAILED,
+            AlertDeliveryState.FAILED,
+                -> "Falha ao enviar o e-mail de alerta ao contato"
         }
     }
 

@@ -125,6 +125,13 @@ class FirebaseBackendAndTokenTest {
             closedEmergencyIds += emergencyId
             return Result.success(Unit)
         }
+
+        override suspend fun publishLocation(
+            idToken: String,
+            emergencyId: String,
+            sample: PhoneLocationSample,
+            batteryPercentage: Int?,
+        ): Result<Unit> = Result.success(Unit)
     }
 
     @Test

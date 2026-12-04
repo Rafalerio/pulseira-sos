@@ -166,7 +166,7 @@ class ConnectivityAndSettingsStartupTest {
         versionName = "0.3.0-etapa04-demo",
         applicationId = "br.edu.pulseirasos.android.dev.demo",
         protocolVersion = 1,
-        coordinateRetentionHours = 96,
+        coordinateRetentionHours = 24,
         classicSppConfig = ClassicSppConfig(),
         bleContractConfigured = true,
         backendConfigured = false,

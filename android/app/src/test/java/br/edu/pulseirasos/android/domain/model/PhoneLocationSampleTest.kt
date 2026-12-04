@@ -81,17 +81,17 @@ class PhoneLocationSampleTest {
     }
 
     @Test
-    fun `enforces fixed 96h retention calculation and fail-closed read checks`() {
+    fun `enforces fixed 24h retention calculation and fail-closed read checks`() {
         val endedAt = Instant.parse("2026-11-24T06:00:00Z")
         val retainUntil = CoordinateRetentionPolicy.computeRetentionUntil(endedAt)
-        assertEquals(endedAt.plusSeconds(96L * 3600L), retainUntil)
+        assertEquals(endedAt.plusSeconds(24L * 3600L), retainUntil)
 
-        // 95h59: legível e não elegível para expurgo
-        val at95h59 = endedAt.plusSeconds(96L * 3600L - 60L)
-        assertTrue(CoordinateRetentionPolicy.isReadableAt(retainUntil, isSessionClosedOrExpired = true, now = at95h59))
-        assertFalse(CoordinateRetentionPolicy.isEligibleForPurge(retainUntil, isSessionClosedOrExpired = true, now = at95h59))
+        // 23h59: legível e não elegível para expurgo
+        val at23h59 = endedAt.plusSeconds(24L * 3600L - 60L)
+        assertTrue(CoordinateRetentionPolicy.isReadableAt(retainUntil, isSessionClosedOrExpired = true, now = at23h59))
+        assertFalse(CoordinateRetentionPolicy.isEligibleForPurge(retainUntil, isSessionClosedOrExpired = true, now = at23h59))
 
-        // Exatamente 96h: leitura bloqueada e elegível para expurgo
+        // Exatamente 24h: leitura bloqueada e elegível para expurgo
         assertFalse(CoordinateRetentionPolicy.isReadableAt(retainUntil, isSessionClosedOrExpired = true, now = retainUntil))
         assertTrue(CoordinateRetentionPolicy.isEligibleForPurge(retainUntil, isSessionClosedOrExpired = true, now = retainUntil))
 

@@ -424,7 +424,7 @@ class PresentationRedesignAndDemoTest {
             isRealBackendConfigured = true,
         )
         assertTrue(demoText.contains("Simulação", ignoreCase = true))
-        assertTrue(demoText.contains("nenhuma mensagem real", ignoreCase = true))
+        assertTrue(demoText.contains("nenhum e-mail real", ignoreCase = true))
 
         val localOnlyText = SosFormatters.alertStateHonestSummary(
             alertState = AlertDeliveryState.ALERT_SENT,
@@ -647,6 +647,13 @@ class PresentationRedesignAndDemoTest {
                     Result.failure<TrustedEmergencyStatusResult>(UnsupportedOperationException())
 
                 override suspend fun closeEmergency(idToken: String, emergencyId: String) = Result.success(Unit)
+
+                override suspend fun publishLocation(
+                    idToken: String,
+                    emergencyId: String,
+                    sample: PhoneLocationSample,
+                    batteryPercentage: Int?,
+                ) = Result.success(Unit)
             }
 
             val firebaseBackend = FirebaseEmergencyBackendRepository(
@@ -743,6 +750,63 @@ class PresentationRedesignAndDemoTest {
             assertNull(vm.uiState.value.activeTrackingUrl)
         }
 
+    @Test
+    fun `ContactsViewModel saves primary e-mail contact, resets verification when e-mail changes, and formatters cover ALERT_FAILED and duration`() =
+        runTest {
+            val contactRepo = InMemoryContactRepo()
+            val runtime = debugRuntimeConfig().copy(backendConfigured = true)
+            val vm = br.edu.pulseirasos.android.presentation.viewmodel.ContactsViewModel(
+                contactRepository = contactRepo,
+                runtimeConfig = runtime,
+            )
+            vm.saveContact(
+                name = "Ana Souza",
+                phoneE164 = "",
+                optIn = true,
+                isPrimary = true,
+                existingContactId = null,
+                email = "Ana.Souza@Example.COM",
+            )
+            kotlinx.coroutines.delay(50)
+            val saved = contactRepo.observeContacts().first().single()
+            assertEquals("ana.souza@example.com", saved.email)
+            assertFalse(saved.isVerified)
+
+            // Simula contato já verificado e confirma perda de verificação ao alterar o e-mail
+            contactRepo.saveContact(saved.copy(isVerified = true))
+            vm.saveContact(
+                name = "Ana Souza",
+                phoneE164 = "",
+                optIn = true,
+                isPrimary = true,
+                existingContactId = saved.contactId,
+                email = "ana.novo@example.com",
+            )
+            kotlinx.coroutines.delay(50)
+            val updated = contactRepo.observeContacts().first().single()
+            assertEquals("ana.novo@example.com", updated.email)
+            assertFalse(updated.isVerified)
+
+            val failedSummary = br.edu.pulseirasos.android.presentation.ui.SosFormatters.alertStateHonestSummary(
+                alertState = AlertDeliveryState.ALERT_FAILED,
+                confirmationLevel = ConfirmationLevel.BACKEND_REGISTERED,
+                isSimulatedSession = false,
+                isRealBackendConfigured = true,
+            )
+            assertTrue(failedSummary.contains("e-mail", ignoreCase = true))
+            assertTrue(failedSummary.contains("falha", ignoreCase = true))
+
+            val t0 = Instant.parse("2026-12-01T10:00:00Z")
+            assertEquals(
+                "2 min 05 s",
+                br.edu.pulseirasos.android.presentation.ui.SosFormatters.formatDurationPtBr(t0, t0.plusSeconds(125)),
+            )
+            assertEquals(
+                "1 h 05 min",
+                br.edu.pulseirasos.android.presentation.ui.SosFormatters.formatDurationPtBr(t0, t0.plusSeconds(3900)),
+            )
+        }
+
     private fun debugRuntimeConfig() = AppRuntimeConfig(
         buildModeLabel = "DEBUG",
         isDemoMode = false,
@@ -750,7 +814,7 @@ class PresentationRedesignAndDemoTest {
         versionName = "0.3.0-etapa04-debug",
         applicationId = "br.edu.pulseirasos.android.dev.debug",
         protocolVersion = 1,
-        coordinateRetentionHours = 96,
+        coordinateRetentionHours = 24,
         classicSppConfig = ClassicSppConfig(),
         bleContractConfigured = true,
         backendConfigured = false,
@@ -763,7 +827,7 @@ class PresentationRedesignAndDemoTest {
         versionName = "0.3.0-etapa04-demo",
         applicationId = "br.edu.pulseirasos.android.dev.demo",
         protocolVersion = 1,
-        coordinateRetentionHours = 96,
+        coordinateRetentionHours = 24,
         classicSppConfig = ClassicSppConfig(),
         bleContractConfigured = true,
         backendConfigured = false,

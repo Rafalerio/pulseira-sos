@@ -4,6 +4,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -54,6 +55,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import br.edu.pulseirasos.android.core.notification.SosNotificationMode
+import br.edu.pulseirasos.android.domain.model.PhoneLocationState
 import br.edu.pulseirasos.android.presentation.theme.SosAmber
 import br.edu.pulseirasos.android.presentation.theme.SosAmberBorder
 import br.edu.pulseirasos.android.presentation.theme.SosAmberLight
@@ -362,6 +364,15 @@ fun EmergencyScreen(
             },
         ) {
             InfoRow(
+                "Servidor de alertas",
+                when {
+                    uiState.allowSimulation -> "Simulação local (Demo)"
+                    !uiState.isRealBackendConfigured -> "Pendente de configuração"
+                    uiState.connectivity.internetAvailable -> "Conectado"
+                    else -> "Sem internet no celular"
+                },
+            )
+            InfoRow(
                 "Notificação aos contatos",
                 SosFormatters.alertStateHonestSummary(
                     alertState = snap.alertDeliveryState,
@@ -387,6 +398,9 @@ fun EmergencyScreen(
         }
 
         // Localização real do smartphone + verificação pontual sem sessão SOS
+        val sampleIsStale = sample != null && !sample.isMock &&
+            (sample.isStale(referenceTime = java.time.Instant.now()) ||
+                snap.phoneLocationState == PhoneLocationState.STALE)
         SectionCard(
             title = "Localização do celular",
             subtitle = "Coletada apenas durante emergência ativa",
@@ -394,12 +408,14 @@ fun EmergencyScreen(
             badge = {
                 val label = when {
                     sample?.isMock == true -> "Simulada (Demo)"
+                    sampleIsStale -> "Desatualizada"
                     snap.hasValidPhoneLocation -> "Ativa"
                     !snap.isEmergencyActive -> "Inativa fora do SOS"
                     else -> "Aguardando sinal"
                 }
                 val tone = when {
                     sample?.isMock == true -> BadgeTone.DEMO
+                    sampleIsStale -> BadgeTone.WARNING
                     snap.hasValidPhoneLocation -> BadgeTone.OK
                     !snap.isEmergencyActive -> BadgeTone.NEUTRAL
                     else -> BadgeTone.WARNING
@@ -411,7 +427,7 @@ fun EmergencyScreen(
                 InfoRow(
                     "Estado",
                     SosFormatters.phoneLocationStateLabel(
-                        state = snap.phoneLocationState,
+                        state = if (sampleIsStale) PhoneLocationState.STALE else snap.phoneLocationState,
                         isMock = sample?.isMock == true,
                     ),
                 )
@@ -423,6 +439,21 @@ fun EmergencyScreen(
                 if (sample != null) {
                     InfoRow("Latitude", "%.6f".format(sample.latitude))
                     InfoRow("Longitude", "%.6f".format(sample.longitude))
+                    SecondaryActionButton(
+                        text = "Abrir mapa",
+                        icon = Icons.Rounded.LocationOn,
+                        onClick = {
+                            runCatching {
+                                val uri = Uri.parse(
+                                    "https://www.google.com/maps/search/?api=1&query=${sample.latitude},${sample.longitude}",
+                                )
+                                context.startActivity(
+                                    Intent(Intent.ACTION_VIEW, uri)
+                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                                )
+                            }
+                        },
+                    )
                 }
             } else {
                 InfoRow(
@@ -494,6 +525,21 @@ fun EmergencyScreen(
                                     text = "Verificação pontual concluída. Nenhuma sessão de emergência foi iniciada ou salva.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = SosTextSecondary,
+                                )
+                                SecondaryActionButton(
+                                    text = "Abrir mapa",
+                                    icon = Icons.Rounded.LocationOn,
+                                    onClick = {
+                                        runCatching {
+                                            val uri = Uri.parse(
+                                                "https://www.google.com/maps/search/?api=1&query=${checkState.latitude},${checkState.longitude}",
+                                            )
+                                            context.startActivity(
+                                                Intent(Intent.ACTION_VIEW, uri)
+                                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                                            )
+                                        }
+                                    },
                                 )
                             }
                         }

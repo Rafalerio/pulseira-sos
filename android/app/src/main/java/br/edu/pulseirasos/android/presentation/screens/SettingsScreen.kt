@@ -19,11 +19,13 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import br.edu.pulseirasos.android.BuildConfig
 import br.edu.pulseirasos.android.domain.model.PairedDevice
 import br.edu.pulseirasos.android.platform.EmergencyChannelState
 import br.edu.pulseirasos.android.presentation.theme.SosTextPrimary
 import br.edu.pulseirasos.android.presentation.theme.SosTextSecondary
 import br.edu.pulseirasos.android.presentation.ui.BadgeTone
+import br.edu.pulseirasos.android.presentation.ui.ExpandableTechnicalSection
 import br.edu.pulseirasos.android.presentation.ui.FeedbackBanner
 import br.edu.pulseirasos.android.presentation.ui.InfoRow
 import br.edu.pulseirasos.android.presentation.ui.SecondaryActionButton
@@ -201,6 +203,18 @@ fun SettingsScreen(
             InfoRow("Versão", cfg.versionName)
             InfoRow("Privacidade", "Localização lida somente durante emergência ativa")
             InfoRow("Retenção de histórico", "${cfg.coordinateRetentionHours} horas após o encerramento")
+        }
+
+        if (BuildConfig.DEBUG || cfg.isDemoMode) {
+            ExpandableTechnicalSection(
+                title = "Diagnóstico técnico (Debug/Demo)",
+                subtitle = "Informações internas ocultas na versão de produção",
+            ) {
+                InfoRow("Variante", cfg.buildModeLabel)
+                InfoRow("Protocolo serial", "v${cfg.protocolVersion}")
+                InfoRow("Backend confiável", if (cfg.backendConfigured) "Configurado" else "Pendente")
+                InfoRow("Firebase RTDB", if (cfg.firebaseDatabaseUrl.isNotBlank()) "Configurado" else "Pendente")
+            }
         }
     }
 }

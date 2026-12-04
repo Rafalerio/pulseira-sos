@@ -356,6 +356,11 @@ fun DeviceScreen(
                     color = SosTextSecondary,
                 )
             }
+            Text(
+                text = "Dica: primeiro faça o pareamento da pulseira (Bluetooth Clássico / HC-06) nas configurações do Android e depois selecione o dispositivo abaixo.",
+                style = MaterialTheme.typography.bodySmall,
+                color = SosTextSecondary,
+            )
 
             if (uiState.bondedDevices.isEmpty()) {
                 if (!uiState.isBluetoothPermissionMissing && !uiState.isBluetoothDisabled) {

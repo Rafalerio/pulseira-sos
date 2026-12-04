@@ -3,6 +3,7 @@ package br.edu.pulseirasos.android.data.remote
 import br.edu.pulseirasos.android.domain.model.AlertDeliveryState
 import br.edu.pulseirasos.android.domain.model.EmergencyContact
 import br.edu.pulseirasos.android.domain.model.PairedDevice
+import br.edu.pulseirasos.android.domain.model.PhoneLocationSample
 import br.edu.pulseirasos.android.domain.repository.BackendCreateSessionRequest
 import br.edu.pulseirasos.android.domain.repository.ContactVerificationRequestOutcome
 import kotlinx.coroutines.Dispatchers
@@ -58,6 +59,13 @@ interface TrustedBackendApiClient {
         idToken: String,
         emergencyId: String,
     ): Result<Unit>
+
+    suspend fun publishLocation(
+        idToken: String,
+        emergencyId: String,
+        sample: PhoneLocationSample,
+        batteryPercentage: Int? = null,
+    ): Result<Unit>
 }
 
 object UnconfiguredTrustedBackendApiClient : TrustedBackendApiClient {
@@ -91,6 +99,12 @@ object UnconfiguredTrustedBackendApiClient : TrustedBackendApiClient {
     ): Result<TrustedEmergencyStatusResult> = fail()
 
     override suspend fun closeEmergency(idToken: String, emergencyId: String): Result<Unit> = fail()
+    override suspend fun publishLocation(
+        idToken: String,
+        emergencyId: String,
+        sample: PhoneLocationSample,
+        batteryPercentage: Int?,
+    ): Result<Unit> = fail()
 }
 
 class HttpUrlConnectionTrustedBackendApiClient(
@@ -119,15 +133,20 @@ class HttpUrlConnectionTrustedBackendApiClient(
     }
 
     override suspend fun upsertContact(idToken: String, contact: EmergencyContact): Result<EmergencyContact> {
+        val cleanEmail = contact.email.trim().lowercase()
+        val cleanPhone = contact.phoneE164.trim()
         val body = JSONObject().apply {
             put("contactId", contact.contactId)
             put("name", contact.name)
-            put("phoneE164", contact.phoneE164)
+            if (cleanEmail.isNotEmpty()) put("email", cleanEmail)
+            if (cleanPhone.isNotEmpty()) put("phoneE164", cleanPhone)
             put("notificationOptIn", contact.notificationOptIn)
             put("isPrimary", contact.isPrimary)
         }
         return requestJson("POST", "/v1/contacts", idToken, body).map { json ->
             contact.copy(
+                email = cleanEmail,
+                phoneE164 = cleanPhone,
                 isVerified = json.optBoolean("isVerified", false),
             )
         }
@@ -215,6 +234,38 @@ class HttpUrlConnectionTrustedBackendApiClient(
         return requestJson("POST", "/v1/emergencies/$safeId/close", idToken, JSONObject()).map { }
     }
 
+    override suspend fun publishLocation(
+        idToken: String,
+        emergencyId: String,
+        sample: PhoneLocationSample,
+        batteryPercentage: Int?,
+    ): Result<Unit> {
+        val safeId = encodePathSegment(emergencyId)
+            ?: return Result.failure(IllegalArgumentException("emergencyId inválido"))
+        val body = JSONObject().apply {
+            put("latitude", sample.latitude)
+            put("longitude", sample.longitude)
+            put("capturedAt", sample.capturedAt.toEpochMilli())
+            put("receivedAt", sample.receivedAt.toEpochMilli())
+            put("sequence", sample.sequence)
+            put("origin", "PHONE")
+            put("isMock", false)
+            sample.accuracyMeters?.takeIf { it.isFinite() && it > 0f }?.let {
+                put("accuracyMeters", it.toDouble())
+            }
+            sample.provider?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                put("provider", it)
+            }
+            sample.sessionEventId?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                put("sessionEventId", it)
+            }
+            batteryPercentage?.takeIf { it in 0..100 }?.let {
+                put("batteryPercentage", it)
+            }
+        }
+        return requestJson("POST", "/v1/emergencies/$safeId/location", idToken, body).map { }
+    }
+
     private suspend fun requestJson(
         method: String,
         path: String,
@@ -272,8 +323,11 @@ class HttpUrlConnectionTrustedBackendApiClient(
             return URLEncoder.encode(clean, "UTF-8")
         }
 
-        private fun parseAlertState(raw: String): AlertDeliveryState =
-            AlertDeliveryState.entries.firstOrNull { it.name == raw } ?: AlertDeliveryState.ALERT_PENDING
+        private fun parseAlertState(raw: String): AlertDeliveryState = when (raw.trim().uppercase()) {
+            "FAILED", "ALERT_FAILED" -> AlertDeliveryState.ALERT_FAILED
+            else -> AlertDeliveryState.entries.firstOrNull { it.name == raw.trim().uppercase() }
+                ?: AlertDeliveryState.ALERT_PENDING
+        }
 
         fun normalizeBaseUrl(raw: String?, allowHttpLocalDev: Boolean): String? {
             val clean = raw?.trim()?.trimEnd('/') ?: return null

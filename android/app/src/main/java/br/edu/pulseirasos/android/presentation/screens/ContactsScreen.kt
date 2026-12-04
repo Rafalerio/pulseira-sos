@@ -63,6 +63,7 @@ fun ContactsScreen(
         optIn: Boolean,
         isPrimary: Boolean,
         existingContactId: String?,
+        email: String,
     ) -> Unit,
     onSetPrimary: (contactId: String) -> Unit,
     onRemoveContact: (contactId: String) -> Unit,
@@ -73,7 +74,8 @@ fun ContactsScreen(
 ) {
     var editingContactId by remember { mutableStateOf<String?>(null) }
     var nameInput by remember { mutableStateOf("") }
-    var phoneInput by remember { mutableStateOf("+55") }
+    var emailInput by remember { mutableStateOf("") }
+    var phoneInput by remember { mutableStateOf("") }
     var optIn by remember { mutableStateOf(true) }
     var primary by remember { mutableStateOf(true) }
     var contactPendingRemoval by remember { mutableStateOf<EmergencyContact?>(null) }
@@ -83,7 +85,8 @@ fun ContactsScreen(
     fun resetForm() {
         editingContactId = null
         nameInput = ""
-        phoneInput = "+55"
+        emailInput = ""
+        phoneInput = ""
         optIn = true
         primary = uiState.contacts.isEmpty()
     }
@@ -133,7 +136,7 @@ fun ContactsScreen(
             },
         ) {
             Text(
-                text = "Somente contatos autorizados com telefone verificado por código recebem os avisos reais de emergência pela pulseira.",
+                text = "Somente contatos autorizados com e-mail verificado por código recebem os alertas reais de emergência pela pulseira.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = SosTextSecondary,
             )
@@ -151,14 +154,21 @@ fun ContactsScreen(
                 modifier = Modifier.fillMaxWidth(),
             )
             OutlinedTextField(
+                value = emailInput,
+                onValueChange = { emailInput = it },
+                label = { Text("E-mail para alertas *") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
                 value = phoneInput,
                 onValueChange = { phoneInput = it },
-                label = { Text("Telefone com +55 e DDD *") },
+                label = { Text("Telefone opcional (+55 e DDD)") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
             )
             Text(
-                text = "Exemplo: +5511999990001 (sem espaços ou parênteses).",
+                text = "O alerta de emergência e o link privado são enviados automaticamente para o e-mail verificado do contato.",
                 style = MaterialTheme.typography.bodySmall,
                 color = SosTextSecondary,
             )
@@ -188,9 +198,13 @@ fun ContactsScreen(
                 text = if (isEditing) "Salvar alterações" else "Salvar contato",
                 onClick = {
                     val trimmedName = nameInput.trim()
+                    val trimmedEmail = emailInput.trim().lowercase()
                     val trimmedPhone = phoneInput.trim()
-                    val validBeforeSubmit = trimmedName.isNotBlank() && EmergencyContact.isValidE164(trimmedPhone)
-                    onSaveContact(nameInput, phoneInput, optIn, primary, editingContactId)
+                    val validEmailOrLegacyPhone = EmergencyContact.isValidEmail(trimmedEmail) ||
+                        (trimmedEmail.isEmpty() && EmergencyContact.isValidE164(trimmedPhone))
+                    val validOptionalPhone = trimmedPhone.isEmpty() || EmergencyContact.isValidE164(trimmedPhone)
+                    val validBeforeSubmit = trimmedName.isNotBlank() && validEmailOrLegacyPhone && validOptionalPhone
+                    onSaveContact(nameInput, phoneInput, optIn, primary, editingContactId, emailInput)
                     if (validBeforeSubmit) {
                         resetForm()
                     }
@@ -246,13 +260,18 @@ fun ContactsScreen(
                                     icon = if (contact.isPrimary) Icons.Rounded.Star else Icons.Rounded.Contacts,
                                 )
                             }
-                            InfoRow("Telefone", contact.phoneE164)
+                            if (contact.email.isNotBlank()) {
+                                InfoRow("E-mail", contact.email)
+                            }
+                            if (contact.phoneE164.isNotBlank()) {
+                                InfoRow("Telefone", contact.phoneE164)
+                            }
                             InfoRow(
                                 "Autorização",
                                 if (contact.notificationOptIn) "Confirmada" else "Pendente",
                             )
                             InfoRow(
-                                "Verificação do número",
+                                "Verificação do e-mail",
                                 when {
                                     contact.isVerified -> "Verificado"
                                     !contact.notificationOptIn -> "Requer autorização acima"
@@ -296,9 +315,9 @@ fun ContactsScreen(
                                 } else {
                                     SecondaryActionButton(
                                         text = if (uiState.isRealBackendConfigured) {
-                                            "Enviar código por WhatsApp"
+                                            "Enviar código por e-mail"
                                         } else {
-                                            "Verificar telefone (requer servidor)"
+                                            "Verificar e-mail (requer servidor)"
                                         },
                                         enabled = !uiState.isVerificationBusy,
                                         onClick = { onRequestPhoneVerification(contact.contactId) },
@@ -313,6 +332,7 @@ fun ContactsScreen(
                                     onClick = {
                                         editingContactId = contact.contactId
                                         nameInput = contact.name
+                                        emailInput = contact.email
                                         phoneInput = contact.phoneE164
                                         optIn = contact.notificationOptIn
                                         primary = contact.isPrimary

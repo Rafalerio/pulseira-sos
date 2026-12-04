@@ -764,28 +764,38 @@ class ContactsViewModel(
 
     fun saveContact(
         name: String,
-        phoneE164: String,
+        phoneE164: String = "",
         optIn: Boolean,
         isPrimary: Boolean,
         existingContactId: String? = null,
+        email: String = "",
     ) {
         val cleanName = name.trim()
+        val cleanEmail = email.trim().lowercase()
         val cleanPhone = phoneE164.trim()
         if (cleanName.isBlank()) {
             _feedback.value = "Informe o nome da pessoa de confiança."
             return
         }
-        if (!EmergencyContact.isValidE164(cleanPhone)) {
-            _feedback.value = "Informe o telefone com código do país e DDD (exemplo: +5511999990001)."
+        if (cleanEmail.isNotEmpty() && !EmergencyContact.isValidEmail(cleanEmail)) {
+            _feedback.value = "Informe um e-mail válido para avisos de emergência (exemplo: nome@dominio.com)."
+            return
+        }
+        if (cleanEmail.isEmpty() && cleanPhone.isEmpty()) {
+            _feedback.value = "Informe um e-mail válido para receber os avisos de emergência."
+            return
+        }
+        if (cleanPhone.isNotEmpty() && !EmergencyContact.isValidE164(cleanPhone)) {
+            _feedback.value = "Telefone opcional deve seguir o padrão +5511999990001."
             return
         }
         val existing = existingContactId?.let { targetId ->
             uiState.value.contacts.firstOrNull { it.contactId == targetId }
         }
-        // Segurança: o aplicativo nunca auto-verifica um telefone; alterar o número exige nova verificação
-        val preservedVerified = existing != null &&
-            existing.isVerified &&
-            existing.phoneE164 == cleanPhone
+        // Segurança: alterar e-mail ou telefone exige nova verificação no servidor
+        val channelChanged = existing != null &&
+            (existing.email.lowercase() != cleanEmail || existing.phoneE164 != cleanPhone)
+        val preservedVerified = existing != null && existing.isVerified && !channelChanged
 
         viewModelScope.launch {
             val contact = EmergencyContact(
@@ -796,22 +806,23 @@ class ContactsViewModel(
                 isVerified = preservedVerified,
                 notificationOptIn = optIn,
                 isPrimary = isPrimary,
+                email = cleanEmail,
             )
             contactRepository.saveContact(contact)
-            if (existing != null && existing.phoneE164 != cleanPhone) {
+            if (channelChanged) {
                 _pendingVerifications.value -= contact.contactId
             }
             if (!runtimeConfig.isDemoMode && runtimeConfig.backendConfigured) {
                 contactVerificationContract?.syncContactToBackend(contact)
             }
             _feedback.value = if (existingContactId != null) {
-                if (existing != null && existing.phoneE164 != cleanPhone) {
-                    "Contato \"$cleanName\" atualizado. Confirme o novo telefone por código."
+                if (channelChanged) {
+                    "Contato \"$cleanName\" atualizado. Confirme o novo e-mail com o código de verificação."
                 } else {
                     "Contato \"$cleanName\" atualizado."
                 }
             } else {
-                "Contato \"$cleanName\" salvo. Solicite a verificação por código para habilitar avisos."
+                "Contato \"$cleanName\" salvo. Solicite a verificação por e-mail para habilitar avisos."
             }
         }
     }
@@ -831,9 +842,9 @@ class ContactsViewModel(
         }
     }
 
-    fun requestPhoneVerification(contactId: String) {
+    fun requestEmailVerification(contactId: String) {
         if (runtimeConfig.isDemoMode) {
-            _feedback.value = "No Modo Demonstração não são enviados códigos reais por WhatsApp."
+            _feedback.value = "No Modo Demonstração não são enviados códigos reais por e-mail."
             return
         }
         val contact = uiState.value.contacts.firstOrNull { it.contactId == contactId } ?: return
@@ -844,10 +855,11 @@ class ContactsViewModel(
         val verifier = contactVerificationContract
         if (verifier == null || !runtimeConfig.backendConfigured) {
             _feedback.value =
-                "Serviço de envio ainda não configurado. A verificação será habilitada quando o backend e o WhatsApp estiverem ativos."
+                "Serviço de e-mail ainda não configurado. A verificação será habilitada quando o backend confiável e o envio de e-mail estiverem ativos."
             return
         }
 
+        val targetDestination = contact.primaryChannelAddress.ifBlank { contact.name }
         viewModelScope.launch {
             _verificationBusy.value = true
             try {
@@ -864,7 +876,7 @@ class ContactsViewModel(
                                 maxAttempts = outcome.maxAttempts,
                             )
                             )
-                        _feedback.value = "Código de 6 dígitos enviado para ${contact.phoneE164}."
+                        _feedback.value = "Código de 6 dígitos enviado para $targetDestination."
                     },
                     onFailure = { err ->
                         _feedback.value = err.message ?: "Não foi possível enviar o código de verificação."
@@ -876,11 +888,13 @@ class ContactsViewModel(
         }
     }
 
-    fun confirmPhoneVerification(contactId: String, rawCode: String) {
+    fun requestPhoneVerification(contactId: String) = requestEmailVerification(contactId)
+
+    fun confirmEmailVerification(contactId: String, rawCode: String) {
         if (runtimeConfig.isDemoMode) return
         val cleanCode = rawCode.trim()
         if (!Regex("^\\d{6}$").matches(cleanCode)) {
-            _feedback.value = "Informe os 6 dígitos do código enviado ao contato."
+            _feedback.value = "Informe os 6 dígitos do código enviado por e-mail."
             return
         }
         val pending = _pendingVerifications.value[contactId]
@@ -907,7 +921,7 @@ class ContactsViewModel(
                         if (verified) {
                             contactRepository.saveContact(contact.copy(isVerified = true))
                             _pendingVerifications.value -= contactId
-                            _feedback.value = "Telefone de \"${contact.name}\" verificado com sucesso."
+                            _feedback.value = "E-mail de \"${contact.name}\" verificado com sucesso."
                         } else {
                             _feedback.value = "Código incorreto. Confira e tente novamente."
                         }
@@ -921,6 +935,8 @@ class ContactsViewModel(
             }
         }
     }
+
+    fun confirmPhoneVerification(contactId: String, rawCode: String) = confirmEmailVerification(contactId, rawCode)
 
     fun testMockGateway() {
         if (!runtimeConfig.allowInteractiveBleSimulator) return
@@ -1246,10 +1262,12 @@ data class HistoryUiState(
     val events: List<SosEvent> = emptyList(),
     val sessions: List<EmergencySession> = emptyList(),
     val pendingOperations: List<PendingOperation> = emptyList(),
+    val isRealBackendConfigured: Boolean = false,
 )
 
 class HistoryViewModel(
     historyRepository: SosHistoryRepository,
+    isRealBackendConfigured: Boolean = false,
 ) : ViewModel() {
     val uiState: StateFlow<HistoryUiState> = combine(
         historyRepository.observeEvents(),
@@ -1260,11 +1278,12 @@ class HistoryViewModel(
             events = events,
             sessions = sessions,
             pendingOperations = pending,
+            isRealBackendConfigured = isRealBackendConfigured,
         )
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
-        initialValue = HistoryUiState(),
+        initialValue = HistoryUiState(isRealBackendConfigured = isRealBackendConfigured),
     )
 }
 

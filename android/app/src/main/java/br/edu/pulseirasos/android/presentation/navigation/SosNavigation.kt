@@ -265,12 +265,14 @@ fun SosRootApp(container: AppContainer) {
                     val state by vm.uiState.collectAsStateWithLifecycle()
                     ContactsScreen(
                         uiState = state,
-                        onSaveContact = vm::saveContact,
+                        onSaveContact = { name, phone, optIn, primary, existingId, email ->
+                            vm.saveContact(name, phone, optIn, primary, existingId, email)
+                        },
                         onSetPrimary = vm::setPrimary,
                         onRemoveContact = vm::removeContact,
                         onTestMockGateway = vm::testMockGateway,
-                        onRequestPhoneVerification = vm::requestPhoneVerification,
-                        onConfirmPhoneVerification = vm::confirmPhoneVerification,
+                        onRequestPhoneVerification = vm::requestEmailVerification,
+                        onConfirmPhoneVerification = vm::confirmEmailVerification,
                     )
                 }
 
@@ -312,7 +314,11 @@ fun SosRootApp(container: AppContainer) {
                 composable(SosDestination.HISTORY.route) {
                     val vm: HistoryViewModel = viewModel(
                         factory = viewModelFactory {
-                            HistoryViewModel(container.historyRepository)
+                            HistoryViewModel(
+                                historyRepository = container.historyRepository,
+                                isRealBackendConfigured = container.runtimeConfig.backendConfigured &&
+                                    !container.runtimeConfig.isDemoMode,
+                            )
                         },
                     )
                     val state by vm.uiState.collectAsStateWithLifecycle()

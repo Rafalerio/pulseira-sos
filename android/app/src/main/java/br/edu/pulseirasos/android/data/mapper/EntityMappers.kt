@@ -62,6 +62,7 @@ fun EmergencyContactEntity.toDomain(): EmergencyContact = EmergencyContact(
     isVerified = isVerified,
     notificationOptIn = notificationOptIn,
     isPrimary = isPrimary,
+    email = email,
 )
 
 fun EmergencyContact.toEntity(): EmergencyContactEntity = EmergencyContactEntity(
@@ -71,6 +72,7 @@ fun EmergencyContact.toEntity(): EmergencyContactEntity = EmergencyContactEntity
     isVerified = isVerified,
     notificationOptIn = notificationOptIn,
     isPrimary = isPrimary,
+    email = email,
 )
 
 fun SosEventEntity.toDomain(): SosEvent = SosEvent(

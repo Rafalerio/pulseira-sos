@@ -360,7 +360,7 @@ class SosSessionRecoveryAndLifecycleTest {
     }
 
     @Test
-    fun `test 3 - expired session in Room is finalized as EXPIRED on recovery with endedAt equal expiresAt and 96h retention`() = runTest(UnconfinedTestDispatcher()) {
+    fun `test 3 - expired session in Room is finalized as EXPIRED on recovery with endedAt equal expiresAt and 24h retention`() = runTest(UnconfinedTestDispatcher()) {
         val env = RecoveryEnv(initialForeground = true)
         val started = env.now.minusSeconds(7200)
         val expiresAt = env.now.minusSeconds(60) // já expirou

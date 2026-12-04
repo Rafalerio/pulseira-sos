@@ -32,10 +32,12 @@ data class EmergencyContactEntity(
     @PrimaryKey
     val contactId: String,
     val name: String,
-    val phoneE164: String,
+    val phoneE164: String = "",
     val isVerified: Boolean,
     val notificationOptIn: Boolean,
     val isPrimary: Boolean,
+    @androidx.room.ColumnInfo(defaultValue = "")
+    val email: String = "",
 )
 
 @Entity(tableName = "sos_events")

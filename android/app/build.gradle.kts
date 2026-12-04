@@ -118,7 +118,7 @@ android {
             buildConfigField("String", "FIREBASE_APP_ID", escapeBuildConfigString(configuredFirebaseAppId))
             buildConfigField("String", "FIREBASE_API_KEY", escapeBuildConfigString(configuredFirebaseApiKey))
             buildConfigField("String", "FIREBASE_EMULATOR_HOST", escapeBuildConfigString(configuredFirebaseEmulatorHost))
-            buildConfigField("int", "COORDINATE_RETENTION_HOURS", "96")
+            buildConfigField("int", "COORDINATE_RETENTION_HOURS", "24")
             buildConfigField("int", "PROTOCOL_VERSION", "1")
         }
         create("demo") {
@@ -139,7 +139,7 @@ android {
             buildConfigField("String", "FIREBASE_APP_ID", "\"\"")
             buildConfigField("String", "FIREBASE_API_KEY", "\"\"")
             buildConfigField("String", "FIREBASE_EMULATOR_HOST", "\"\"")
-            buildConfigField("int", "COORDINATE_RETENTION_HOURS", "96")
+            buildConfigField("int", "COORDINATE_RETENTION_HOURS", "24")
             buildConfigField("int", "PROTOCOL_VERSION", "1")
         }
         release {
@@ -160,7 +160,7 @@ android {
             buildConfigField("String", "FIREBASE_APP_ID", escapeBuildConfigString(configuredFirebaseAppId))
             buildConfigField("String", "FIREBASE_API_KEY", escapeBuildConfigString(configuredFirebaseApiKey))
             buildConfigField("String", "FIREBASE_EMULATOR_HOST", "\"\"")
-            buildConfigField("int", "COORDINATE_RETENTION_HOURS", "96")
+            buildConfigField("int", "COORDINATE_RETENTION_HOURS", "24")
             buildConfigField("int", "PROTOCOL_VERSION", "1")
         }
     }

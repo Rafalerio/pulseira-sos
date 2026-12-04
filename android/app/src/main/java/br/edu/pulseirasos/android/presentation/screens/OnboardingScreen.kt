@@ -252,6 +252,16 @@ fun OnboardingScreen(
             FeedbackBanner(message = requestNote, tone = BadgeTone.OK)
         }
 
+        SectionCard(
+            title = "Checklist inicial de preparação",
+            icon = Icons.Rounded.CheckCircle,
+        ) {
+            InfoRow("1. Bluetooth e notificações", if (permissions.allBleAndNotificationPermissionsGranted) "Liberados" else "Pendente")
+            InfoRow("2. Localização em SOS", if (permissions.anyLocationPermissionGranted) "Liberada" else "Pendente")
+            InfoRow("3. Pulseira pareada", "Configurar na aba Pulseira (Bluetooth do Android)")
+            InfoRow("4. Contato de emergência", "Cadastrar e verificar e-mail na aba Contatos")
+        }
+
         Spacer(modifier = Modifier.height(4.dp))
 
         PrimaryActionButton(

@@ -113,7 +113,39 @@ class SosDatabaseMigrationAndRetentionTest {
     }
 
     @Test
-    fun `enforces immediate link revocation, endedAt equals expiresAt on expiration, and exact 96h SQLite coordinate purge`() = runTest {
+    fun `migrates from v3 to v4 adding email column and clamping 96h retention to 24h`() {
+        DriverManager.getConnection("jdbc:sqlite::memory:").use { conn ->
+            val exec: (String) -> Unit = { sql ->
+                conn.createStatement().use { st -> st.execute(sql) }
+            }
+            exec("CREATE TABLE `emergency_contacts` (`contactId` TEXT NOT NULL, `name` TEXT NOT NULL, `phoneE164` TEXT NOT NULL, `isVerified` INTEGER NOT NULL, `notificationOptIn` INTEGER NOT NULL, `isPrimary` INTEGER NOT NULL, PRIMARY KEY(`contactId`))")
+            initV3Tables(conn)
+            exec("INSERT INTO `emergency_contacts` VALUES ('c-v3', 'Maria', '+5511988887777', 1, 1, 1)")
+            val endedAtMs = 1_700_000_610_000L
+            exec("INSERT INTO `emergency_sessions` VALUES ('em-v3', 'evt-v3', 1700000010000, $endedAtMs, 'CLOSED', 'VALID', 'ALERT_DELIVERED', NULL, 1, 'VALID', 1700003610000, ${endedAtMs + 345_600_000L}, 0)")
+            exec("INSERT INTO `session_location_samples` VALUES ('em-v3:1', 'em-v3', 'evt-v3', 1, -23.55, -46.63, 5.0, 1700000020000, 1700000021000, 'gps', 0, 'PHONE', 'SYNCED', ${endedAtMs + 345_600_000L})")
+
+            SosDatabase.applyMigration3To4(exec)
+
+            conn.createStatement().use { st ->
+                st.executeQuery("SELECT email FROM emergency_contacts WHERE contactId = 'c-v3'").use { rs ->
+                    assertTrue(rs.next())
+                    assertEquals("", rs.getString("email"))
+                }
+                st.executeQuery("SELECT coordinateRetentionUntilEpochMs FROM emergency_sessions WHERE emergencyId = 'em-v3'").use { rs ->
+                    assertTrue(rs.next())
+                    assertEquals(endedAtMs + 86_400_000L, rs.getLong("coordinateRetentionUntilEpochMs"))
+                }
+                st.executeQuery("SELECT retainUntilEpochMs FROM session_location_samples WHERE sampleId = 'em-v3:1'").use { rs ->
+                    assertTrue(rs.next())
+                    assertEquals(endedAtMs + 86_400_000L, rs.getLong("retainUntilEpochMs"))
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `enforces immediate link revocation, endedAt equals expiresAt on expiration, and exact 24h SQLite coordinate purge`() = runTest {
         DriverManager.getConnection("jdbc:sqlite::memory:").use { conn ->
             initV3Tables(conn)
             val repo = createJdbcBackedHistoryRepository(conn)
@@ -176,20 +208,20 @@ class SosDatabaseMigrationAndRetentionTest {
                 expiredByTimeout = false,
             )!!
             assertNull("trackingUrl deve ser revogado imediatamente no encerramento", finalizedClose.trackingUrl)
-            assertEquals(closedAt.plusSeconds(96L * 3600L), finalizedClose.coordinateRetentionUntil)
+            assertEquals(closedAt.plusSeconds(24L * 3600L), finalizedClose.coordinateRetentionUntil)
 
             val cancelledOp = repo.observePendingOperations().first().first { it.operationId == "op-loc-close-1" }
             assertEquals(PendingOperationStatus.CANCELLED, cancelledOp.status)
 
-            // 95h59: amostra ainda legível e expurgo físico remove 0 linhas no SQLite
-            val at95h59 = closedAt.plusSeconds(96L * 3600L - 60L)
-            assertEquals(1, repo.getReadableLocationSamples("em-close", at95h59).size)
-            assertEquals(0, repo.purgeExpiredCoordinates(at95h59))
+            // 23h59: amostra ainda legível e expurgo físico remove 0 linhas no SQLite
+            val at23h59 = closedAt.plusSeconds(24L * 3600L - 60L)
+            assertEquals(1, repo.getReadableLocationSamples("em-close", at23h59).size)
+            assertEquals(0, repo.purgeExpiredCoordinates(at23h59))
 
-            // 96h00: leitura bloqueada imediatamente e expurgo físico apaga a linha no SQLite
-            val at96h00 = closedAt.plusSeconds(96L * 3600L)
-            assertTrue(repo.getReadableLocationSamples("em-close", at96h00).isEmpty())
-            assertEquals(1, repo.purgeExpiredCoordinates(at96h00))
+            // 24h00: leitura bloqueada imediatamente e expurgo físico apaga a linha no SQLite
+            val at24h00 = closedAt.plusSeconds(24L * 3600L)
+            assertTrue(repo.getReadableLocationSamples("em-close", at24h00).isEmpty())
+            assertEquals(1, repo.purgeExpiredCoordinates(at24h00))
 
             conn.createStatement().use { st ->
                 st.executeQuery("SELECT COUNT(*) FROM session_location_samples WHERE emergencyId = 'em-close'").use { rs ->
@@ -198,7 +230,7 @@ class SosDatabaseMigrationAndRetentionTest {
                 }
             }
 
-            // Expiração: endedAt = expiresAt e retenção = expiresAt + 96h
+            // Expiração: endedAt = expiresAt e retenção = expiresAt + 24h
             repo.saveSession(
                 EmergencySession(
                     emergencyId = "em-exp",
@@ -223,7 +255,7 @@ class SosDatabaseMigrationAndRetentionTest {
             )!!
             assertEquals(SosState.EXPIRED, finalizedExp.sessionState)
             assertEquals(expiresAt, finalizedExp.endedAt)
-            assertEquals(expiresAt.plusSeconds(96L * 3600L), finalizedExp.coordinateRetentionUntil)
+            assertEquals(expiresAt.plusSeconds(24L * 3600L), finalizedExp.coordinateRetentionUntil)
             assertNull(finalizedExp.trackingUrl)
             assertFalse(finalizedExp.isSimulatedDemo)
         }

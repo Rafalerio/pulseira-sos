@@ -19,4 +19,13 @@ class EmergencyContactTest {
         assertFalse(EmergencyContact.isValidE164("+55 11 99999-0001"))
         assertFalse(EmergencyContact.isValidE164("+1234"))
     }
+
+    @Test
+    fun `validates primary e-mail channel cleanly`() {
+        assertTrue(EmergencyContact.isValidEmail("ana.souza@example.com"))
+        assertTrue(EmergencyContact.isValidEmail(" contato+sos@dominio.edu.br "))
+        assertFalse(EmergencyContact.isValidEmail(""))
+        assertFalse(EmergencyContact.isValidEmail("sem-arroba.com"))
+        assertFalse(EmergencyContact.isValidEmail("usuario@localhost"))
+    }
 }
