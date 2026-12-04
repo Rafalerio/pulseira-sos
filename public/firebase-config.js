@@ -24,4 +24,4 @@
 // };
 
 window.PULSEIRA_FIREBASE_CONFIG = window.PULSEIRA_FIREBASE_CONFIG || null;
-window.PULSEIRA_BACKEND_BASE_URL = "pulseira-sos.rafael-avalerio001.workers.dev";
+window.PULSEIRA_BACKEND_BASE_URL = window.PULSEIRA_BACKEND_BASE_URL || null;
