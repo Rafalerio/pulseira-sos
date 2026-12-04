@@ -10,7 +10,10 @@
     "test:rules": "npx -y firebase-tools@latest emulators:exec --project demo-pulseira-sos --only auth,firestore,database \"npm run test:rules:raw\"",
     "test:backend": "node --test tests/backend/*.test.mjs",
     "backend:check": "node --check backend/src/server.mjs",
-    "test": "npm run test:backend && npm run test:rules"
+    "test": "npm run test:backend && npm run test:rules",
+    "worker:dev": "npx wrangler dev",
+    "worker:dry-run": "npx wrangler deploy --dry-run",
+    "worker:deploy": "npx wrangler deploy"
   },
   "devDependencies": {
     "@firebase/rules-unit-testing": "^5.0.0",
