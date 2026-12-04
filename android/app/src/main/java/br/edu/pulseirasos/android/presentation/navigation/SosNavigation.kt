@@ -225,6 +225,7 @@ fun SosRootApp(container: AppContainer) {
                                 permissionStatusProvider = container.permissionStatusProvider,
                                 connectivityStatusProvider = container.connectivityStatusProvider,
                                 bondedDevicesProvider = container.bondedDevicesProvider,
+                                backendContract = container.backendContract,
                             )
                         },
                     )
@@ -257,6 +258,7 @@ fun SosRootApp(container: AppContainer) {
                             ContactsViewModel(
                                 contactRepository = container.contactRepository,
                                 runtimeConfig = container.runtimeConfig,
+                                contactVerificationContract = container.contactVerificationContract,
                             )
                         },
                     )
@@ -267,6 +269,8 @@ fun SosRootApp(container: AppContainer) {
                         onSetPrimary = vm::setPrimary,
                         onRemoveContact = vm::removeContact,
                         onTestMockGateway = vm::testMockGateway,
+                        onRequestPhoneVerification = vm::requestPhoneVerification,
+                        onConfirmPhoneVerification = vm::confirmPhoneVerification,
                     )
                 }
 
@@ -286,7 +290,6 @@ fun SosRootApp(container: AppContainer) {
                                 connectivityStatusProvider = container.connectivityStatusProvider,
                                 runtimeConfig = container.runtimeConfig,
                                 realLocationProvider = container.phoneLocationProvider,
-                                bleSosCoordinator = container.bleCoordinator,
                                 contactRepository = container.contactRepository,
                             )
                         },
@@ -297,7 +300,6 @@ fun SosRootApp(container: AppContainer) {
                         missingLocationPermissions = container.permissionStatusProvider.missingLocationPermissions(),
                         onVerifyRealLocation = vm::verifyRealPhoneLocation,
                         onRefreshDiagnostics = vm::refreshDiagnostics,
-                        onTriggerRealSos = vm::triggerRealAppSos,
                         onTrackingLinkCopied = vm::onTrackingLinkCopied,
                         shareMessageProvider = vm::buildEmergencyShareMessage,
                         onTriggerSimulatedBleSos = vm::triggerSimulatedBleSos,

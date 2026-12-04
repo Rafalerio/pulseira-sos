@@ -14,6 +14,10 @@ emulator-data/
 .env
 .env.*
 !.env.example
+!backend/.env.example
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
 google-services.json
 GoogleService-Info.plist
 serviceAccountKey*.json

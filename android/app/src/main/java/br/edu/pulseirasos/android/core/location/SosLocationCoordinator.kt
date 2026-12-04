@@ -3,6 +3,7 @@ package br.edu.pulseirasos.android.core.location
 import br.edu.pulseirasos.android.core.notification.NoOpSosNotificationController
 import br.edu.pulseirasos.android.core.notification.SosNotificationController
 import br.edu.pulseirasos.android.core.notification.SosNotificationMode
+import br.edu.pulseirasos.android.domain.model.AlertDeliveryState
 import br.edu.pulseirasos.android.domain.model.LocationCaptureState
 import br.edu.pulseirasos.android.domain.model.LocationOrigin
 import br.edu.pulseirasos.android.domain.model.LocationProviderDisabledException
@@ -18,6 +19,8 @@ import br.edu.pulseirasos.android.domain.model.PhoneLocationProvider
 import br.edu.pulseirasos.android.domain.model.PhoneLocationSample
 import br.edu.pulseirasos.android.domain.model.PhoneLocationState
 import br.edu.pulseirasos.android.domain.model.SosState
+import br.edu.pulseirasos.android.domain.repository.BackendCreateSessionRequest
+import br.edu.pulseirasos.android.domain.repository.ContactRepository
 import br.edu.pulseirasos.android.domain.repository.DeviceRepository
 import br.edu.pulseirasos.android.domain.repository.EmergencyBackendContract
 import br.edu.pulseirasos.android.domain.repository.SosHistoryRepository
@@ -102,6 +105,8 @@ class SosLocationCoordinator(
     private val scope: CoroutineScope,
     private val requestConfig: LocationRequestConfig = LocationRequestConfig(),
     private val clock: () -> Instant = { Instant.now() },
+    private val contactRepository: ContactRepository? = null,
+    private val isInternetAvailable: () -> Boolean = { true },
 ) {
     private val _captureSnapshot = MutableStateFlow(SosLocationCaptureSnapshot())
     val captureSnapshot: StateFlow<SosLocationCaptureSnapshot> = _captureSnapshot.asStateFlow()
@@ -128,12 +133,12 @@ class SosLocationCoordinator(
                     val primaryDevice = runCatching {
                         deviceRepository.observePrimaryDevice().first()
                     }.getOrNull()
-                    if (restoredSession != null) {
+                    val resolvedDeviceId = (restoredSnap.armedDeviceId ?: primaryDevice?.deviceId)
+                        ?.takeIf { it.isNotBlank() && !it.equals("PULSEIRA-SMARTPHONE", ignoreCase = true) }
+                    if (restoredSession != null && resolvedDeviceId != null) {
                         backendContract.restoreActiveSessionContext(
                             session = restoredSession,
-                            deviceId = restoredSnap.armedDeviceId
-                                ?: primaryDevice?.deviceId
-                                ?: "PULSEIRA-ASSOCIADA",
+                            deviceId = resolvedDeviceId,
                             deviceName = primaryDevice?.displayName,
                             batteryPercentage = primaryDevice?.lastKnownBattery,
                         )
@@ -254,6 +259,115 @@ class SosLocationCoordinator(
                 providerAvailability = PhoneLocationAvailability.AVAILABLE,
             )
         }
+        scope.launch {
+            syncOfflineSessionIfOnline()
+        }
+    }
+
+    /**
+     * Quando a internet retorna durante uma sessão SOS ativa e ainda não expirada:
+     * 1) Promove a sessão local (`local-session-*`) criando a sessão oficial no backend confiável;
+     * 2) Drena amostras `PENDING_BACKEND` da outbox em ordem estrita de `sequence`;
+     * 3) Atualiza o estado autoritativo de notificação (`alertState`) retornado pelo backend.
+     */
+    suspend fun syncOfflineSessionIfOnline(now: Instant = clock()): Boolean {
+        val snap = stateMachine.snapshot.value
+        val eventId = snap.activeEventId ?: return false
+        if (!snap.isEmergencyActive || snap.isSimulatedSession || eventId in closedEventIds) return false
+        if (!backendContract.isRealBackendConfigured || !isInternetAvailable()) return false
+
+        var emergencyId = snap.activeEmergencyId ?: "local-session-$eventId"
+        val persistedSession = historyRepository.getSessionById(emergencyId)
+        val expiresAt = persistedSession?.expiresAt
+        if (expiresAt != null && !now.isBefore(expiresAt)) {
+            markActiveSessionExpired()
+            return false
+        }
+
+        if (emergencyId.startsWith("local-session-") || snap.state == SosState.RETRY_PENDING) {
+            val event = historyRepository.getEventById(eventId) ?: return false
+            val primaryDevice = deviceRepository.observePrimaryDevice().first()
+            val contactId = contactRepository?.observePrimaryContact()?.first()?.contactId ?: "unconfigured-contact"
+
+            val createRes = backendContract.createEmergency(
+                BackendCreateSessionRequest(
+                    deviceId = event.deviceId,
+                    eventId = event.eventId,
+                    protocolVersion = event.protocolVersion,
+                    deviceSequence = event.deviceSequence,
+                    contactId = contactId,
+                    deviceName = primaryDevice?.displayName,
+                    batteryPercentage = primaryDevice?.lastKnownBattery,
+                    existingTrackingUrl = persistedSession?.trackingUrl,
+                ),
+            )
+            if (createRes.isFailure) return false
+
+            val created = createRes.getOrThrow()
+            val oldEmergencyId = emergencyId
+            emergencyId = created.emergencyId
+            stateMachine.dispatch(
+                SosAction.PromoteOfflineSessionToRemote(
+                    eventId = eventId,
+                    emergencyId = emergencyId,
+                    trackingUrl = created.trackingUrl,
+                    alertState = created.alertState,
+                ),
+            )
+            historyRepository.promoteOfflineSessionToRemote(
+                eventId = eventId,
+                localEmergencyId = oldEmergencyId,
+                remoteEmergencyId = emergencyId,
+                trackingUrl = created.trackingUrl,
+                alertState = created.alertState,
+            )
+        }
+
+        val pendingSamples = historyRepository.getPendingSamplesForEvent(eventId)
+            .sortedBy { it.sequence }
+        for (pending in pendingSamples) {
+            val latestSnap = stateMachine.snapshot.value
+            if (!latestSnap.isEmergencyActive || eventId in closedEventIds) break
+            val latestSession = historyRepository.getSessionById(emergencyId)
+            val currentClock = clock()
+            if (latestSession?.expiresAt != null && !currentClock.isBefore(latestSession.expiresAt)) {
+                markActiveSessionExpired()
+                return false
+            }
+
+            val sample = PhoneLocationSample(
+                latitude = pending.latitude,
+                longitude = pending.longitude,
+                accuracyMeters = pending.accuracyMeters,
+                capturedAt = pending.capturedAt,
+                receivedAt = pending.receivedAt,
+                provider = pending.provider,
+                isMock = pending.isMock,
+                origin = pending.origin,
+                sequence = pending.sequence,
+                sessionEventId = pending.eventId,
+            )
+            val pubRes = backendContract.publishLocation(emergencyId, sample)
+            if (pubRes.isSuccess) {
+                historyRepository.updateLocationSampleSyncStatus(
+                    sampleId = pending.sampleId,
+                    syncStatus = LocationSyncStatus.PUBLISHED_REMOTE,
+                )
+                historyRepository.completePendingOperationsByIdempotencyKey("loc:${pending.emergencyId}:${pending.sequence}")
+                historyRepository.completePendingOperationsByIdempotencyKey("loc:$emergencyId:${pending.sequence}")
+            } else {
+                break
+            }
+        }
+
+        val serverAlertState = backendContract.fetchAuthoritativeAlertState(emergencyId)
+        if (serverAlertState != null && serverAlertState != stateMachine.snapshot.value.alertDeliveryState) {
+            stateMachine.dispatch(SosAction.UpdateAlertState(serverAlertState))
+            historyRepository.getSessionById(emergencyId)?.let { currentSession ->
+                historyRepository.saveSession(currentSession.copy(alertState = serverAlertState))
+            }
+        }
+        return true
     }
 
     fun refreshAvailabilityOutsideSos() = refreshAvailability()
@@ -622,7 +736,20 @@ class SosLocationCoordinator(
             return
         }
 
-        val emergencyId = currentSnap.activeEmergencyId ?: "local-session-$expectedEventId"
+        if (!allowDemoMock && currentSnap.state == SosState.RETRY_PENDING &&
+            backendContract.isRealBackendConfigured && isInternetAvailable()
+        ) {
+            syncOfflineSessionIfOnline(clock())
+        }
+
+        val updatedSnap = stateMachine.snapshot.value
+        if (updatedSnap.state !in SosStateSnapshot.LOCATION_ACCEPTING_STATES ||
+            updatedSnap.activeEventId != expectedEventId
+        ) {
+            return
+        }
+
+        val emergencyId = updatedSnap.activeEmergencyId ?: "local-session-$expectedEventId"
         val nextSeq = sequenceGenerator.incrementAndGet()
         val taggedSample = rawSample.copy(
             origin = LocationOrigin.PHONE,
@@ -664,7 +791,11 @@ class SosLocationCoordinator(
             return
         }
 
-        val publishRes = backendContract.publishLocation(emergencyId, taggedSample)
+        val publishRes = if (!allowDemoMock && (!isInternetAvailable() || emergencyId.startsWith("local-session-"))) {
+            Result.failure(IllegalStateException("Sem conectividade ou sessão remota ainda pendente"))
+        } else {
+            backendContract.publishLocation(emergencyId, taggedSample)
+        }
         val syncStatus = when {
             backendContract.isRealBackendConfigured && publishRes.isSuccess -> LocationSyncStatus.PUBLISHED_REMOTE
             allowDemoMock && publishRes.isSuccess -> LocationSyncStatus.PUBLISHED_DEMO_MOCK

@@ -1,0 +1,404 @@
+import { redactSecrets, sha256Hex } from '../config.mjs';
+import { buildEmergencyAlertMessage } from '../gateways/alertGateway.mjs';
+
+export const NOTIFICATION_TYPE_EMERGENCY_SOS = 'EMERGENCY_SOS';
+
+const ACTIVE_SESSION_STATES = new Set([
+  'CREATED',
+  'ACTIVE',
+  'SESSION_CREATED',
+  'WAITING_LOCATION',
+  'TRACKING',
+  'DEGRADED',
+]);
+
+export function computeDeliverySummary(tasks) {
+  const list = Array.isArray(tasks) ? tasks : [];
+  let pending = 0;
+  let accepted = 0;
+  let sent = 0;
+  let delivered = 0;
+  let failed = 0;
+  let cancelled = 0;
+
+  for (const task of list) {
+    switch (task.alertState) {
+      case 'ALERT_DELIVERED':
+        delivered += 1;
+        break;
+      case 'ALERT_SENT':
+        sent += 1;
+        break;
+      case 'ALERT_ACCEPTED':
+        accepted += 1;
+        break;
+      case 'FAILED':
+        failed += 1;
+        break;
+      case 'CANCELLED_SESSION_ENDED':
+        cancelled += 1;
+        break;
+      default:
+        pending += 1;
+        break;
+    }
+  }
+
+  let aggregateAlertState = 'ALERT_PENDING';
+  if (list.length === 0) {
+    aggregateAlertState = 'FAILED';
+  } else if (delivered > 0) {
+    aggregateAlertState = 'ALERT_DELIVERED';
+  } else if (sent > 0) {
+    aggregateAlertState = 'ALERT_SENT';
+  } else if (accepted > 0) {
+    aggregateAlertState = 'ALERT_ACCEPTED';
+  } else if (failed === list.length || cancelled === list.length || (failed + cancelled === list.length && pending === 0)) {
+    aggregateAlertState = 'FAILED';
+  }
+
+  return {
+    totalEligible: list.length,
+    pending,
+    accepted,
+    sent,
+    delivered,
+    failed,
+    cancelled,
+    hasPartialFailure: failed > 0 && (delivered > 0 || sent > 0 || accepted > 0 || pending > 0),
+    aggregateAlertState,
+  };
+}
+
+/**
+ * Fila persistente e idempotente de notificações por contato e por tentativa.
+ * Todos os registros de tarefas, tentativas e estado agregado são persistidos em disco/Admin SDK
+ * para sobreviver a reinicializações sem gerar mensagens duplicadas.
+ */
+export class NotificationQueueService {
+  constructor({ storage, alertGateway, config }) {
+    this.storage = storage;
+    this.alertGateway = alertGateway;
+    this.config = config;
+  }
+
+  buildIdempotencyKey(emergencyId, contactId, notificationType = NOTIFICATION_TYPE_EMERGENCY_SOS) {
+    return `${emergencyId}:${contactId}:${notificationType}`;
+  }
+
+  async enqueueEmergencyNotifications({
+    emergencyId,
+    ownerId,
+    ownerDisplayName,
+    ownerConsentGiven,
+    triggeredAtMs,
+    trackingUrl,
+    eligibleContacts,
+    nowMs = Date.now(),
+  }) {
+    const messagePayload = buildEmergencyAlertMessage({
+      ownerDisplayName,
+      ownerConsentGiven,
+      triggeredAtMs,
+      trackingUrl,
+    });
+
+    const createdOrExistingTasks = [];
+    await this.storage.runTransaction(async (tx) => {
+      for (const contact of eligibleContacts) {
+        const idempotencyKey = this.buildIdempotencyKey(
+          emergencyId,
+          contact.contactId,
+          NOTIFICATION_TYPE_EMERGENCY_SOS,
+        );
+        const taskId = sha256Hex(idempotencyKey);
+        const existing = await tx.getNotificationTask(taskId);
+        if (existing) {
+          createdOrExistingTasks.push(existing);
+          continue;
+        }
+        const task = {
+          taskId,
+          idempotencyKey,
+          emergencyId,
+          ownerId,
+          contactId: contact.contactId,
+          contactName: contact.name,
+          phoneE164: contact.phoneE164,
+          isPrimary: Boolean(contact.isPrimary),
+          notificationType: NOTIFICATION_TYPE_EMERGENCY_SOS,
+          queueState: 'PENDING',
+          alertState: 'ALERT_PENDING',
+          provider: null,
+          providerMessageId: null,
+          attemptCount: 0,
+          maxAttempts: this.config.queue.maxAttempts,
+          nextAttemptAtMs: nowMs,
+          createdAtMs: nowMs,
+          updatedAtMs: nowMs,
+          lastErrorCode: null,
+          lastErrorMessage: null,
+          messageContext: {
+            ownerLabel: messagePayload.ownerLabel,
+            formattedTime: messagePayload.formattedTime,
+            trackingUrl,
+            bodyText: messagePayload.bodyText,
+          },
+          attempts: [],
+        };
+        await tx.saveNotificationTask(taskId, task);
+        createdOrExistingTasks.push(task);
+      }
+    });
+
+    await this.syncSessionAggregateAlertState(emergencyId, nowMs);
+    return createdOrExistingTasks;
+  }
+
+  _canDispatchForSession(session, nowMs) {
+    if (!session) return { allowed: false, reason: 'Sessão inexistente' };
+    if (session.endedAtMs || session.sessionState === 'CLOSED' || session.sessionState === 'EXPIRED' || session.sessionState === 'CLOSING') {
+      return { allowed: false, reason: 'Sessão já encerrada ou em encerramento' };
+    }
+    if (!ACTIVE_SESSION_STATES.has(session.sessionState)) {
+      return { allowed: false, reason: `Estado da sessão não permite envio (${session.sessionState})` };
+    }
+    if (typeof session.expiresAtMs === 'number' && nowMs >= session.expiresAtMs) {
+      return { allowed: false, reason: 'Sessão expirada pelo tempo limite' };
+    }
+    return { allowed: true };
+  }
+
+  _computeBackoffDelayMs(attemptNumber) {
+    const exp = Math.pow(2, Math.max(0, attemptNumber - 1));
+    return Math.min(this.config.queue.maxDelayMs, this.config.queue.baseDelayMs * exp);
+  }
+
+  async processTask(taskId, nowMs = Date.now()) {
+    const claimed = await this.storage.runTransaction(async (tx) => {
+      const task = await tx.getNotificationTask(taskId);
+      if (!task) return { skip: true };
+      if (!['PENDING', 'RETRY_SCHEDULED'].includes(task.queueState)) {
+        return { skip: true, task };
+      }
+      if (typeof task.nextAttemptAtMs === 'number' && nowMs < task.nextAttemptAtMs) {
+        return { skip: true, task };
+      }
+      // Garantia extra de idempotência: se já há providerMessageId aceito, nunca reenvia
+      if (task.providerMessageId && ['ALERT_ACCEPTED', 'ALERT_SENT', 'ALERT_DELIVERED'].includes(task.alertState)) {
+        return { skip: true, task };
+      }
+
+      const session = await tx.getEmergencySession(task.emergencyId);
+      const sessionCheck = this._canDispatchForSession(session, nowMs);
+      if (!sessionCheck.allowed) {
+        const cancelled = {
+          ...task,
+          queueState: 'CANCELLED_SESSION_ENDED',
+          alertState: task.alertState === 'ALERT_PENDING' ? 'FAILED' : task.alertState,
+          lastErrorCode: 'SESSION_INACTIVE',
+          lastErrorMessage: sessionCheck.reason,
+          updatedAtMs: nowMs,
+        };
+        await tx.saveNotificationTask(taskId, cancelled);
+        return { skip: true, cancelled: true, task: cancelled };
+      }
+
+      const inProgress = {
+        ...task,
+        queueState: 'IN_PROGRESS',
+        updatedAtMs: nowMs,
+      };
+      await tx.saveNotificationTask(taskId, inProgress);
+      return { skip: false, task: inProgress };
+    });
+
+    if (claimed.cancelled && claimed.task) {
+      await this.syncSessionAggregateAlertState(claimed.task.emergencyId, nowMs);
+      return claimed.task;
+    }
+    if (claimed.skip) {
+      return claimed.task || null;
+    }
+
+    const task = claimed.task;
+    const attemptNumber = (task.attemptCount || 0) + 1;
+
+    const gatewayRes = await this.alertGateway.sendEmergencyAlert({
+      emergencyId: task.emergencyId,
+      contact: {
+        contactId: task.contactId,
+        name: task.contactName,
+        phoneE164: task.phoneE164,
+        isPrimary: task.isPrimary,
+      },
+      message: task.messageContext,
+      idempotencyKey: task.idempotencyKey,
+    });
+
+    const sanitizedMsg = gatewayRes.sanitizedMessage ? redactSecrets(gatewayRes.sanitizedMessage) : null;
+    const attemptRecord = {
+      attempt: attemptNumber,
+      attemptedAtMs: nowMs,
+      provider: gatewayRes.provider || this.alertGateway.providerName,
+      outcome: gatewayRes.outcome,
+      providerMessageId: gatewayRes.providerMessageId || null,
+      errorCode: gatewayRes.errorCode || null,
+      errorMessage: sanitizedMsg,
+    };
+
+    const updatedTask = await this.storage.runTransaction(async (tx) => {
+      const latest = (await tx.getNotificationTask(taskId)) || task;
+      const attempts = [...(latest.attempts || []), attemptRecord];
+
+      if (gatewayRes.outcome === 'ACCEPTED') {
+        const nextAlertState = latest.alertState === 'ALERT_PENDING' ? 'ALERT_ACCEPTED' : latest.alertState;
+        const acceptedDoc = {
+          ...latest,
+          queueState: 'DISPATCHED',
+          alertState: nextAlertState,
+          provider: gatewayRes.provider || this.alertGateway.providerName,
+          providerMessageId: gatewayRes.providerMessageId || latest.providerMessageId,
+          acceptedAtMs: gatewayRes.acceptedAtMs || nowMs,
+          attemptCount: attemptNumber,
+          nextAttemptAtMs: null,
+          lastErrorCode: null,
+          lastErrorMessage: null,
+          updatedAtMs: nowMs,
+          attempts,
+        };
+        await tx.saveNotificationTask(taskId, acceptedDoc);
+        return acceptedDoc;
+      }
+
+      const maxAttempts = latest.maxAttempts || this.config.queue.maxAttempts;
+      const canRetry = gatewayRes.outcome === 'TRANSIENT_FAILURE' && attemptNumber < maxAttempts;
+      const nextRetryMs = canRetry ? nowMs + this._computeBackoffDelayMs(attemptNumber) : null;
+
+      const failedOrRetryDoc = {
+        ...latest,
+        queueState: canRetry ? 'RETRY_SCHEDULED' : 'FAILED_FINAL',
+        alertState: canRetry ? latest.alertState : 'FAILED',
+        provider: gatewayRes.provider || this.alertGateway.providerName,
+        attemptCount: attemptNumber,
+        nextAttemptAtMs: nextRetryMs,
+        lastErrorCode: gatewayRes.errorCode || 'DISPATCH_ERROR',
+        lastErrorMessage: sanitizedMsg,
+        updatedAtMs: nowMs,
+        attempts,
+      };
+      await tx.saveNotificationTask(taskId, failedOrRetryDoc);
+      return failedOrRetryDoc;
+    });
+
+    await this.syncSessionAggregateAlertState(updatedTask.emergencyId, nowMs);
+    return updatedTask;
+  }
+
+  async processPendingForEmergency(emergencyId, nowMs = Date.now()) {
+    const tasks = await this.storage.listNotificationTasksByEmergency(emergencyId);
+    const results = [];
+    for (const task of tasks) {
+      if (['PENDING', 'RETRY_SCHEDULED'].includes(task.queueState)) {
+        results.push(await this.processTask(task.taskId, nowMs));
+      }
+    }
+    return results;
+  }
+
+  /**
+   * Recupera tarefas pendentes ou travadas em IN_PROGRESS (sem providerMessageId)
+   * após reinicialização do processo do backend, respeitando encerramento e backoff.
+   */
+  async recoverAfterRestart(nowMs = Date.now()) {
+    const allTasks = await this.storage.listAllNotificationTasks();
+    const touched = [];
+
+    for (const task of allTasks) {
+      if (task.queueState === 'IN_PROGRESS') {
+        if (task.providerMessageId) {
+          // Provedor já havia devolvido ID antes do crash -> promove sem reenviar
+          await this.storage.saveNotificationTask(task.taskId, {
+            ...task,
+            queueState: 'DISPATCHED',
+            alertState: task.alertState === 'ALERT_PENDING' ? 'ALERT_ACCEPTED' : task.alertState,
+            updatedAtMs: nowMs,
+          });
+          await this.syncSessionAggregateAlertState(task.emergencyId, nowMs);
+          continue;
+        }
+        await this.storage.saveNotificationTask(task.taskId, {
+          ...task,
+          queueState: 'RETRY_SCHEDULED',
+          nextAttemptAtMs: nowMs,
+          updatedAtMs: nowMs,
+        });
+      }
+    }
+
+    const refreshed = await this.storage.listAllNotificationTasks();
+    for (const task of refreshed) {
+      if (['PENDING', 'RETRY_SCHEDULED'].includes(task.queueState) && (task.nextAttemptAtMs ?? 0) <= nowMs) {
+        const res = await this.processTask(task.taskId, nowMs);
+        if (res) touched.push(res);
+      }
+    }
+    return touched;
+  }
+
+  async cancelPendingForEmergency(emergencyId, reason, nowMs = Date.now()) {
+    const tasks = await this.storage.listNotificationTasksByEmergency(emergencyId);
+    for (const task of tasks) {
+      if (['PENDING', 'RETRY_SCHEDULED', 'IN_PROGRESS'].includes(task.queueState) && !task.providerMessageId) {
+        await this.storage.saveNotificationTask(task.taskId, {
+          ...task,
+          queueState: 'CANCELLED_SESSION_ENDED',
+          alertState: task.alertState === 'ALERT_PENDING' ? 'FAILED' : task.alertState,
+          lastErrorCode: 'SESSION_ENDED',
+          lastErrorMessage: reason || 'Sessão encerrada antes do envio',
+          nextAttemptAtMs: null,
+          updatedAtMs: nowMs,
+        });
+      }
+    }
+    return this.syncSessionAggregateAlertState(emergencyId, nowMs);
+  }
+
+  async syncSessionAggregateAlertState(emergencyId, nowMs = Date.now()) {
+    const tasks = await this.storage.listNotificationTasksByEmergency(emergencyId);
+    const summary = computeDeliverySummary(tasks);
+
+    await this.storage.runTransaction(async (tx) => {
+      const session = await tx.getEmergencySession(emergencyId);
+      if (session) {
+        await tx.saveEmergencySession(emergencyId, {
+          ...session,
+          alertState: summary.aggregateAlertState,
+          deliverySummary: summary,
+          updatedAtMs: Math.max(session.updatedAtMs || 0, nowMs),
+        });
+      }
+
+      await tx.patchTrackingSessionRtdb(emergencyId, (rtdb) => {
+        const currentService = rtdb.serviceStatus || {};
+        return {
+          ...rtdb,
+          serviceStatus: {
+            ...currentService,
+            alertState: summary.aggregateAlertState,
+            deliverySummary: {
+              totalEligible: summary.totalEligible,
+              delivered: summary.delivered,
+              sent: summary.sent,
+              accepted: summary.accepted,
+              failed: summary.failed,
+              hasPartialFailure: summary.hasPartialFailure,
+            },
+          },
+        };
+      });
+    });
+
+    return summary;
+  }
+}

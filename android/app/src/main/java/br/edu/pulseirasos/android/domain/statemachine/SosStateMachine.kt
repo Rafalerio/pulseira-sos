@@ -120,6 +120,13 @@ sealed interface SosAction {
         val trackingUrl: String? = null,
     ) : SosAction
 
+    data class PromoteOfflineSessionToRemote(
+        val eventId: String,
+        val emergencyId: String,
+        val trackingUrl: String?,
+        val alertState: AlertDeliveryState = AlertDeliveryState.ALERT_PENDING,
+    ) : SosAction
+
     data class MarkFailed(val reason: String) : SosAction
     data object RequestCloseSession : SosAction
     data object ConfirmSessionClosed : SosAction
@@ -166,6 +173,7 @@ class SosStateMachine(
             is SosAction.ReportLocationUnavailable -> handleReportLocationUnavailable(current, action, now)
             is SosAction.MarkDegraded -> handleMarkDegraded(current, action, now)
             is SosAction.MarkRetryPending -> handleMarkRetryPending(current, action, now)
+            is SosAction.PromoteOfflineSessionToRemote -> handlePromoteOfflineSession(current, action, now)
             is SosAction.MarkFailed -> handleMarkFailed(current, action, now)
             SosAction.RequestCloseSession -> handleRequestCloseSession(current, now)
             SosAction.ConfirmSessionClosed -> handleConfirmSessionClosed(current, now)
@@ -225,9 +233,15 @@ class SosStateMachine(
         now: Instant,
     ): SosTransitionResult {
         val event = action.event
-        if (event.eventId.isBlank() || event.deviceId.isBlank() || event.protocolVersion < 1 || event.deviceSequence < 0) {
+        if (event.eventId.isBlank() ||
+            event.eventId.startsWith("sos-app-") ||
+            event.deviceId.isBlank() ||
+            event.deviceId.equals("PULSEIRA-SMARTPHONE", ignoreCase = true) ||
+            event.protocolVersion < 1 ||
+            event.deviceSequence < 0
+        ) {
             return SosTransitionResult.Rejected(
-                "Evento SOS inválido (campos obrigatórios ausentes ou fora de faixa)",
+                "Evento SOS inválido (somente pulseira física associada pode iniciar SOS)",
                 current
             )
         }
@@ -468,6 +482,34 @@ class SosStateMachine(
                 activeTrackingUrl = action.trackingUrl ?: current.activeTrackingUrl,
                 lastTransitionAt = now,
                 lastErrorReason = action.reason,
+            ),
+        )
+    }
+
+    private fun handlePromoteOfflineSession(
+        current: SosStateSnapshot,
+        action: SosAction.PromoteOfflineSessionToRemote,
+        now: Instant,
+    ): SosTransitionResult {
+        if (!current.isEmergencyActive || current.activeEventId != action.eventId || action.emergencyId.isBlank()) {
+            return SosTransitionResult.Rejected("Promoção offline inválida em ${current.state}", current)
+        }
+        val nextState = when {
+            current.hasValidPhoneLocation -> SosState.TRACKING
+            current.phoneLocationState == PhoneLocationState.PERMISSION_DENIED ||
+                current.phoneLocationState == PhoneLocationState.PROVIDER_DISABLED ||
+                current.phoneLocationState == PhoneLocationState.UNAVAILABLE -> SosState.DEGRADED
+            else -> SosState.WAITING_LOCATION
+        }
+        return SosTransitionResult.Applied(
+            current.copy(
+                state = nextState,
+                activeEmergencyId = action.emergencyId,
+                activeTrackingUrl = action.trackingUrl ?: current.activeTrackingUrl,
+                alertDeliveryState = action.alertState,
+                confirmationLevel = maxOfConfirmation(current.confirmationLevel, ConfirmationLevel.BACKEND_REGISTERED),
+                lastTransitionAt = now,
+                lastErrorReason = null,
             ),
         )
     }

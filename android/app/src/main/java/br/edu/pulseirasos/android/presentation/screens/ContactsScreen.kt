@@ -68,6 +68,8 @@ fun ContactsScreen(
     onRemoveContact: (contactId: String) -> Unit,
     onTestMockGateway: () -> Unit,
     modifier: Modifier = Modifier,
+    onRequestPhoneVerification: (contactId: String) -> Unit = {},
+    onConfirmPhoneVerification: (contactId: String, code: String) -> Unit = { _, _ -> },
 ) {
     var editingContactId by remember { mutableStateOf<String?>(null) }
     var nameInput by remember { mutableStateOf("") }
@@ -117,13 +119,21 @@ fun ContactsScreen(
             icon = Icons.Rounded.Notifications,
             badge = {
                 StatusBadge(
-                    label = if (uiState.isDemoMode) "Simulação Demo" else "Integração em curso",
-                    tone = if (uiState.isDemoMode) BadgeTone.DEMO else BadgeTone.INFO,
+                    label = when {
+                        uiState.isDemoMode -> "Simulação Demo"
+                        uiState.isRealBackendConfigured -> "Verificação ativa"
+                        else -> "Integração em curso"
+                    },
+                    tone = when {
+                        uiState.isDemoMode -> BadgeTone.DEMO
+                        uiState.isRealBackendConfigured -> BadgeTone.OK
+                        else -> BadgeTone.INFO
+                    },
                 )
             },
         ) {
             Text(
-                text = "O contato principal tem prioridade no atendimento. O envio automático de mensagens externas depende da ativação do serviço em nuvem.",
+                text = "Somente contatos autorizados com telefone verificado por código recebem os avisos reais de emergência pela pulseira.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = SosTextSecondary,
             )
@@ -241,6 +251,60 @@ fun ContactsScreen(
                                 "Autorização",
                                 if (contact.notificationOptIn) "Confirmada" else "Pendente",
                             )
+                            InfoRow(
+                                "Verificação do número",
+                                when {
+                                    contact.isVerified -> "Verificado"
+                                    !contact.notificationOptIn -> "Requer autorização acima"
+                                    else -> "Pendente de código"
+                                },
+                            )
+                            val pendingChallenge = uiState.pendingVerificationByContactId[contact.contactId]
+                            var otpCodeInput by remember(contact.contactId, pendingChallenge?.verificationId) {
+                                mutableStateOf("")
+                            }
+                            if (!uiState.isDemoMode && contact.notificationOptIn && !contact.isVerified) {
+                                if (pendingChallenge != null) {
+                                    OutlinedTextField(
+                                        value = otpCodeInput,
+                                        onValueChange = { next ->
+                                            otpCodeInput = next.filter { ch -> ch.isDigit() }.take(6)
+                                        },
+                                        label = { Text("Código de 6 dígitos") },
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        PrimaryActionButton(
+                                            text = "Confirmar código",
+                                            enabled = !uiState.isVerificationBusy && otpCodeInput.length == 6,
+                                            modifier = Modifier.weight(1f),
+                                            onClick = {
+                                                onConfirmPhoneVerification(contact.contactId, otpCodeInput)
+                                            },
+                                        )
+                                        SecondaryActionButton(
+                                            text = "Reenviar",
+                                            enabled = !uiState.isVerificationBusy,
+                                            modifier = Modifier.weight(1f),
+                                            onClick = { onRequestPhoneVerification(contact.contactId) },
+                                        )
+                                    }
+                                } else {
+                                    SecondaryActionButton(
+                                        text = if (uiState.isRealBackendConfigured) {
+                                            "Enviar código por WhatsApp"
+                                        } else {
+                                            "Verificar telefone (requer servidor)"
+                                        },
+                                        enabled = !uiState.isVerificationBusy,
+                                        onClick = { onRequestPhoneVerification(contact.contactId) },
+                                    )
+                                }
+                            }
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),

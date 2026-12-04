@@ -24,6 +24,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -321,5 +322,47 @@ class BleSosCoordinatorAndSimulatorTest {
         val updatedDevice = env.devicesFlow.value.first { it.deviceId == "DEMO-WRIST-001" }
         assertEquals("0.4.1", updatedDevice.firmwareVersion)
         assertEquals(81, updatedDevice.lastKnownBattery)
+    }
+
+    @Test
+    fun `production coordinator rejects simulated events and PULSEIRA-SMARTPHONE`() = runTest(UnconfinedTestDispatcher()) {
+        val env = RecordingEnv(isDemoBackend = false)
+        val coordinator = BleSosCoordinator(
+            transport = env.recordingTransport,
+            codec = env.codec,
+            validator = env.validator,
+            deviceRepository = env.deviceRepo,
+            contactRepository = env.contactRepo,
+            historyRepository = env.historyRepo,
+            backendContract = env.backend,
+            stateMachine = env.stateMachine,
+            scope = backgroundScope,
+            clock = { env.now },
+            allowSimulatedEvents = false,
+        )
+        coordinator.start()
+
+        env.recordingTransport.inboundNotifications // ensure initialized
+        coordinator.processInboundNotification(
+            BleInboundNotification(
+                role = null,
+                rawPayload = """{"protocol_version":1,"message_type":"SOS_TRIGGER","device_id":"DEMO-WRIST-001","event_id":"sim-evt-1","sequence":1}""".toByteArray(),
+                receivedAt = env.now,
+                isSimulatedDemo = true,
+                sourceDeviceId = "DEMO-WRIST-001",
+            ),
+        )
+        coordinator.processInboundNotification(
+            BleInboundNotification(
+                role = null,
+                rawPayload = """{"protocol_version":1,"message_type":"SOS_TRIGGER","device_id":"PULSEIRA-SMARTPHONE","event_id":"fake-phone-1","sequence":1}""".toByteArray(),
+                receivedAt = env.now,
+                isSimulatedDemo = false,
+                sourceDeviceId = "PULSEIRA-SMARTPHONE",
+            ),
+        )
+
+        assertTrue(env.eventsMap.isEmpty())
+        assertFalse(env.stateMachine.snapshot.value.isEmergencyActive)
     }
 }

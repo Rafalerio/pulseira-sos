@@ -38,10 +38,15 @@ class BlePacketValidator(
                 "Versão de protocolo incompatível (${payload.protocolVersion})",
             )
         }
-        if (payload.deviceId.isBlank() || payload.eventId.isBlank() || payload.sequence < 0L) {
+        if (payload.deviceId.isBlank() ||
+            payload.deviceId.equals("PULSEIRA-SMARTPHONE", ignoreCase = true) ||
+            payload.eventId.isBlank() ||
+            payload.eventId.startsWith("sos-app-") ||
+            payload.sequence < 0L
+        ) {
             return SosPacketValidationOutcome.Rejected(
                 BleValidationError.INVALID_REQUIRED_FIELD,
-                "Campos obrigatórios inválidos no SOS_EVENT",
+                "Campos obrigatórios inválidos ou dispositivo artificial no SOS_EVENT",
             )
         }
         val expectedId = associatedDeviceId?.trim().orEmpty()

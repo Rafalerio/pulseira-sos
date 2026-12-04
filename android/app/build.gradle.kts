@@ -33,6 +33,7 @@ if (hasGoogleServicesJson) {
     apply(plugin = "com.google.gms.google-services")
 }
 
+val configuredBackendBaseUrl = readConfigProp("pulseiraSos.backendBaseUrl", "UNCONFIGURED")
 val configuredWebPortalUrl = readConfigProp(
     "pulseiraSos.webPortalBaseUrl",
     "https://pulseira-sos.web.app",
@@ -69,7 +70,7 @@ android {
             buildConfigField("String", "BLE_SOS_EVENT_CHAR_UUID", "\"UNCONFIGURED\"")
             buildConfigField("String", "BLE_DEVICE_STATUS_CHAR_UUID", "\"UNCONFIGURED\"")
             buildConfigField("String", "BLE_APP_COMMAND_CHAR_UUID", "\"UNCONFIGURED\"")
-            buildConfigField("String", "BACKEND_BASE_URL", "\"UNCONFIGURED\"")
+            buildConfigField("String", "BACKEND_BASE_URL", escapeBuildConfigString(configuredBackendBaseUrl))
             buildConfigField("String", "WEB_PORTAL_BASE_URL", escapeBuildConfigString(configuredWebPortalUrl))
             buildConfigField("String", "FIREBASE_DATABASE_URL", escapeBuildConfigString(configuredFirebaseDbUrl))
             buildConfigField("String", "FIREBASE_PROJECT_ID", escapeBuildConfigString(configuredFirebaseProjectId))
@@ -108,7 +109,7 @@ android {
             buildConfigField("String", "BLE_SOS_EVENT_CHAR_UUID", "\"UNCONFIGURED\"")
             buildConfigField("String", "BLE_DEVICE_STATUS_CHAR_UUID", "\"UNCONFIGURED\"")
             buildConfigField("String", "BLE_APP_COMMAND_CHAR_UUID", "\"UNCONFIGURED\"")
-            buildConfigField("String", "BACKEND_BASE_URL", "\"UNCONFIGURED\"")
+            buildConfigField("String", "BACKEND_BASE_URL", escapeBuildConfigString(configuredBackendBaseUrl))
             buildConfigField("String", "WEB_PORTAL_BASE_URL", escapeBuildConfigString(configuredWebPortalUrl))
             buildConfigField("String", "FIREBASE_DATABASE_URL", escapeBuildConfigString(configuredFirebaseDbUrl))
             buildConfigField("String", "FIREBASE_PROJECT_ID", escapeBuildConfigString(configuredFirebaseProjectId))

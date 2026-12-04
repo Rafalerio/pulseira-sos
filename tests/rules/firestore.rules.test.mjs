@@ -515,10 +515,45 @@ describe('Cloud Firestore Security Rules — Pulseira SOS (Etapa 05.1 — Contra
         }),
       );
 
-      // Não pode forjar entrega de alerta (alertState)
+      // Não pode forjar entrega de alerta (alertState) ou deliverySummary
       await assertFails(
         updateDoc(doc(dbA, 'emergencySessions', 'em-a1'), {
           alertState: 'ALERT_DELIVERED',
+          updatedAt: serverTimestamp(),
+        }),
+      );
+      await assertFails(
+        updateDoc(doc(dbA, 'emergencySessions', 'em-a1'), {
+          deliverySummary: { totalEligible: 1, delivered: 1 },
+          updatedAt: serverTimestamp(),
+        }),
+      );
+
+      // Coleções exclusivas do backend (verificação OTP, fila e webhooks) permanecem bloqueadas para clientes
+      await assertFails(getDoc(doc(dbA, 'contactVerifications', 'ver-1')));
+      await assertFails(setDoc(doc(dbA, 'contactVerifications', 'ver-1'), { status: 'VERIFIED' }));
+      await assertFails(getDoc(doc(dbA, 'notificationTasks', 'task-1')));
+      await assertFails(setDoc(doc(dbA, 'notificationTasks', 'task-1'), { alertState: 'ALERT_DELIVERED' }));
+      await assertFails(getDoc(doc(dbA, 'webhookEvents', 'evt-1')));
+      await assertFails(setDoc(doc(dbA, 'webhookEvents', 'evt-1'), { applied: true }));
+
+      // Se contato verificado tentar alterar telefone para outro número mantendo isVerified=true, regra rejeita
+      await testEnv.withSecurityRulesDisabled(async (ctx) => {
+        await updateDoc(doc(ctx.firestore(), 'users', USER_A, 'contacts', 'contact-a1'), {
+          isVerified: true,
+        });
+      });
+      await assertFails(
+        updateDoc(doc(dbA, 'users', USER_A, 'contacts', 'contact-a1'), {
+          phoneE164: '+5511977776666',
+          isVerified: true,
+          updatedAt: serverTimestamp(),
+        }),
+      );
+      await assertSucceeds(
+        updateDoc(doc(dbA, 'users', USER_A, 'contacts', 'contact-a1'), {
+          phoneE164: '+5511977776666',
+          isVerified: false,
           updatedAt: serverTimestamp(),
         }),
       );

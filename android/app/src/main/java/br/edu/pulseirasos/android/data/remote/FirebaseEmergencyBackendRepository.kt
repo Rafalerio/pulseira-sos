@@ -1,22 +1,25 @@
 package br.edu.pulseirasos.android.data.remote
 
 import android.content.Context
-import br.edu.pulseirasos.android.core.security.SosPrivateAccessTokenGenerator
 import br.edu.pulseirasos.android.domain.model.AlertDeliveryState
-import br.edu.pulseirasos.android.domain.model.CoordinateRetentionPolicy
+import br.edu.pulseirasos.android.domain.model.EmergencyContact
 import br.edu.pulseirasos.android.domain.model.EmergencySession
 import br.edu.pulseirasos.android.domain.model.LocationValidationResult
+import br.edu.pulseirasos.android.domain.model.PairedDevice
 import br.edu.pulseirasos.android.domain.model.PhoneLocationSample
 import br.edu.pulseirasos.android.domain.model.PhoneLocationState
 import br.edu.pulseirasos.android.domain.repository.AlertGatewayMode
 import br.edu.pulseirasos.android.domain.repository.BackendCreateSessionRequest
 import br.edu.pulseirasos.android.domain.repository.BackendCreateSessionResponse
+import br.edu.pulseirasos.android.domain.repository.ContactVerificationContract
+import br.edu.pulseirasos.android.domain.repository.ContactVerificationRequestOutcome
 import br.edu.pulseirasos.android.domain.repository.EmergencyBackendContract
 import br.edu.pulseirasos.android.platform.AppRuntimeConfig
 import com.google.firebase.FirebaseApp
 import com.google.firebase.FirebaseOptions
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.database.FirebaseDatabase
+import com.google.firebase.database.ServerValue
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.tasks.await
@@ -34,50 +37,10 @@ data class LocationPublishThrottleConfig(
     val minDisplacementMeters: Double = 3.0,
 )
 
-data class RemoteSessionAuthMeta(
-    val ownerId: String,
-    val emergencyId: String,
-    val deviceId: String,
-    val eventId: String,
-    val createdAtEpochMs: Long,
-) {
-    fun toMap(): Map<String, Any> = mapOf(
-        "ownerId" to ownerId,
-        "emergencyId" to emergencyId,
-        "deviceId" to deviceId,
-        "eventId" to eventId,
-        "createdAt" to createdAtEpochMs,
-    )
-}
-
-data class RemoteSessionPayload(
-    val emergencyId: String,
-    val deviceId: String,
-    val deviceName: String?,
-    val eventId: String,
-    val status: String,
-    val phoneLocationState: String,
-    val batteryPercentage: Int?,
-    val startedAtEpochMs: Long,
-    val expiresAtEpochMs: Long,
-    val updatedAtEpochMs: Long,
-    val revoked: Boolean,
-) {
-    fun toMap(): Map<String, Any> = buildMap {
-        put("emergencyId", emergencyId)
-        put("deviceId", deviceId)
-        deviceName?.trim()?.takeIf { it.isNotEmpty() }?.take(80)?.let { put("deviceName", it) }
-        put("eventId", eventId)
-        put("status", status)
-        put("phoneLocationState", phoneLocationState)
-        batteryPercentage?.takeIf { it in 0..100 }?.let { put("batteryPercentage", it) }
-        put("startedAt", startedAtEpochMs)
-        put("expiresAt", expiresAtEpochMs)
-        put("updatedAt", updatedAtEpochMs)
-        put("revoked", revoked)
-    }
-}
-
+/**
+ * Contrato exato de amostra em `/trackingSessions/{emergencyId}/current` e `samples/{sequence}` (`v1.2`).
+ * Não inclui `deviceId`, `ownerId`, `emergencyId` ou campos legados GNSS.
+ */
 data class RemoteLocationSamplePayload(
     val latitude: Double,
     val longitude: Double,
@@ -89,7 +52,6 @@ data class RemoteLocationSamplePayload(
     val origin: String,
     val sequence: Long,
     val sessionEventId: String,
-    val deviceId: String,
 ) {
     fun toMap(): Map<String, Any> = buildMap {
         put("latitude", latitude)
@@ -102,63 +64,58 @@ data class RemoteLocationSamplePayload(
         put("origin", origin)
         put("sequence", sequence)
         put("sessionEventId", sessionEventId)
-        put("deviceId", deviceId)
     }
 }
 
 interface FirebaseRealtimeSessionClient {
     val isConfigured: Boolean
-    suspend fun ensureAuthenticatedOwnerUid(): Result<String>
-    suspend fun createSessionRecord(
-        accessToken: String,
-        authMeta: RemoteSessionAuthMeta,
-        session: RemoteSessionPayload,
-    ): Result<Unit>
+    suspend fun currentOwnerIdToken(): Result<String>
 
     suspend fun publishSampleAtomic(
-        accessToken: String,
+        emergencyId: String,
         sample: RemoteLocationSamplePayload,
         updatedAtEpochMs: Long,
         batteryPercentage: Int?,
     ): Result<Unit>
 
-    suspend fun updateSessionStatus(
-        accessToken: String,
+    suspend fun updatePublicStatus(
+        emergencyId: String,
         fields: Map<String, Any>,
     ): Result<Unit>
+
+    suspend fun requestClientClosingFallback(emergencyId: String): Result<Unit>
+
+    suspend fun fetchAuthoritativeAlertState(emergencyId: String): AlertDeliveryState? = null
 }
 
 object UnconfiguredFirebaseRealtimeSessionClient : FirebaseRealtimeSessionClient {
     override val isConfigured: Boolean = false
 
-    override suspend fun ensureAuthenticatedOwnerUid(): Result<String> =
-        Result.failure(IllegalStateException("Firebase não configurado neste build"))
-
-    override suspend fun createSessionRecord(
-        accessToken: String,
-        authMeta: RemoteSessionAuthMeta,
-        session: RemoteSessionPayload,
-    ): Result<Unit> = Result.failure(IllegalStateException("Firebase não configurado neste build"))
+    override suspend fun currentOwnerIdToken(): Result<String> =
+        Result.failure(IllegalStateException("Firebase Auth não configurado neste build"))
 
     override suspend fun publishSampleAtomic(
-        accessToken: String,
+        emergencyId: String,
         sample: RemoteLocationSamplePayload,
         updatedAtEpochMs: Long,
         batteryPercentage: Int?,
-    ): Result<Unit> = Result.failure(IllegalStateException("Firebase não configurado neste build"))
+    ): Result<Unit> = Result.failure(IllegalStateException("Firebase RTDB não configurado neste build"))
 
-    override suspend fun updateSessionStatus(
-        accessToken: String,
+    override suspend fun updatePublicStatus(
+        emergencyId: String,
         fields: Map<String, Any>,
-    ): Result<Unit> = Result.failure(IllegalStateException("Firebase não configurado neste build"))
+    ): Result<Unit> = Result.failure(IllegalStateException("Firebase RTDB não configurado neste build"))
+
+    override suspend fun requestClientClosingFallback(emergencyId: String): Result<Unit> =
+        Result.failure(IllegalStateException("Firebase RTDB não configurado neste build"))
 }
 
 /**
- * Cliente Android real para Firebase Authentication + Firebase Realtime Database
- * (`/privateSessions/{accessToken}`), compatível com Firebase Spark e Firebase Emulator Suite.
+ * Cliente Android real para Firebase Authentication + Realtime Database em `/trackingSessions/{emergencyId}`
+ * (`Docs/Pulseira_SOS_Backend_Firebase_Etapa01.md` v1.2).
  *
- * Nunca inventa chaves: utiliza `google-services.json` quando presente ou propriedades explícitas
- * de ambiente (`pulseiraSos.firebase.*`). Caso ausentes, reporta `isConfigured = false` sem falhar.
+ * - Não realiza `signInAnonymously()` automático e nunca escreve em `/privateSessions`.
+ * - Criação da sessão, tokens, verificação de contatos e encerramento definitivo pertencem ao backend confiável.
  */
 class AndroidFirebaseRealtimeSessionClient(
     context: Context,
@@ -246,54 +203,74 @@ class AndroidFirebaseRealtimeSessionClient(
     override val isConfigured: Boolean
         get() = !runtimeConfig.isDemoMode && resolvedFirebaseApp != null && firebaseAuth != null && firebaseDatabase != null
 
-    override suspend fun ensureAuthenticatedOwnerUid(): Result<String> = runCatching {
+    override suspend fun currentOwnerIdToken(): Result<String> = runCatching {
         val auth = firebaseAuth ?: throw IllegalStateException("FirebaseAuth não inicializado")
-        auth.currentUser?.uid?.takeIf { it.isNotBlank() }?.let { return@runCatching it }
-        val signInResult = auth.signInAnonymously().await()
-        signInResult.user?.uid?.takeIf { it.isNotBlank() }
-            ?: throw IllegalStateException("Não foi possível autenticar sessão do proprietário no Firebase")
-    }
-
-    override suspend fun createSessionRecord(
-        accessToken: String,
-        authMeta: RemoteSessionAuthMeta,
-        session: RemoteSessionPayload,
-    ): Result<Unit> = runCatching {
-        val db = firebaseDatabase ?: throw IllegalStateException("FirebaseDatabase não inicializado")
-        val rootRef = db.getReference("privateSessions").child(accessToken)
-        rootRef.child("authMeta").setValue(authMeta.toMap()).await()
-        rootRef.child("session").setValue(session.toMap()).await()
+        val user = auth.currentUser
+            ?: throw IllegalStateException("Faça login autenticado com a conta do proprietário no Firebase")
+        if (user.isAnonymous) {
+            throw IllegalStateException("Conta anônima não autorizada para operações SOS reais")
+        }
+        val tokenResult = user.getIdToken(false).await()
+        tokenResult.token?.takeIf { it.isNotBlank() }
+            ?: throw IllegalStateException("Não foi possível obter token de autenticação do proprietário")
     }
 
     override suspend fun publishSampleAtomic(
-        accessToken: String,
+        emergencyId: String,
         sample: RemoteLocationSamplePayload,
         updatedAtEpochMs: Long,
         batteryPercentage: Int?,
     ): Result<Unit> = runCatching {
         val db = firebaseDatabase ?: throw IllegalStateException("FirebaseDatabase não inicializado")
-        val rootRef = db.getReference("privateSessions").child(accessToken)
+        val sessionRoot = db.getReference("trackingSessions").child(emergencyId)
         val sampleMap = sample.toMap()
         val updates = buildMap<String, Any> {
             put("current", sampleMap)
             put("samples/${sample.sequence}", sampleMap)
-            put("session/phoneLocationState", "VALID")
-            put("session/updatedAt", updatedAtEpochMs)
-            batteryPercentage?.takeIf { it in 0..100 }?.let { put("session/batteryPercentage", it) }
+            put("publicStatus/phoneLocationState", "VALID")
+            put("publicStatus/lastUpdatedAt", updatedAtEpochMs)
+            batteryPercentage?.takeIf { it in 0..100 }?.let { put("publicStatus/batteryPercentage", it) }
         }
-        rootRef.updateChildren(updates).await()
+        sessionRoot.updateChildren(updates).await()
     }
 
-    override suspend fun updateSessionStatus(
-        accessToken: String,
+    override suspend fun updatePublicStatus(
+        emergencyId: String,
         fields: Map<String, Any>,
     ): Result<Unit> = runCatching {
         val db = firebaseDatabase ?: throw IllegalStateException("FirebaseDatabase não inicializado")
-        db.getReference("privateSessions")
-            .child(accessToken)
-            .child("session")
+        db.getReference("trackingSessions")
+            .child(emergencyId)
+            .child("publicStatus")
             .updateChildren(fields)
             .await()
+    }
+
+    override suspend fun requestClientClosingFallback(emergencyId: String): Result<Unit> = runCatching {
+        val db = firebaseDatabase ?: throw IllegalStateException("FirebaseDatabase não inicializado")
+        val updates = mapOf<String, Any>(
+            "status" to "CLOSING",
+            "closeRequestedAt" to ServerValue.TIMESTAMP,
+        )
+        db.getReference("trackingSessions")
+            .child(emergencyId)
+            .child("meta")
+            .updateChildren(updates)
+            .await()
+    }
+
+    override suspend fun fetchAuthoritativeAlertState(emergencyId: String): AlertDeliveryState? {
+        val db = firebaseDatabase ?: return null
+        val raw = runCatching {
+            db.getReference("trackingSessions")
+                .child(emergencyId)
+                .child("serviceStatus")
+                .child("alertState")
+                .get()
+                .await()
+                .getValue(String::class.java)
+        }.getOrNull() ?: return null
+        return AlertDeliveryState.entries.firstOrNull { it.name == raw }
     }
 
     companion object {
@@ -303,42 +280,30 @@ class AndroidFirebaseRealtimeSessionClient(
 }
 
 /**
- * Repositório de integração com o Firebase Realtime Database para sessões SOS reais,
- * mantendo isolamento absoluto do modo `DEMO / MOCK` (`Docs/Pulseira_SOS_Backend_Firebase_Etapa01.md`).
- *
- * Funcionalidades:
- * - Geração e recuperação idempotente de token privado CSPRNG (256 bits, URL-safe) vinculado a
- *   `(emergencyId, deviceId)`.
- * - Construção de link privado `<portalBaseUrl>/#token=<accessToken>` sem expor o segredo em query/logs.
- * - Envio contínuo resiliente de `PhoneLocationSample` (`origin = "PHONE"`, `isMock = false`) com
- *   throttling configurável para economia de bateria/rede.
- * - Bootstrap automático da sessão remota caso o SOS tenha iniciado sem internet e reconectado depois.
- * - Encerramento/cancelamento limpo com revogação imediata (`status = "CLOSED"`, `revoked = true`,
- *   `endedAt` e `coordinateRetentionUntil = endedAt + 96h`).
+ * Repositório unificado de integração real (`v1.2`):
+ * - Operações privilegiadas (criar sessão, gerar token/hash, verificar contatos, encerrar sessão)
+ *   executam exclusivamente via `TrustedBackendApiClient`;
+ * - Amostras contínuas de localização real do smartphone (`origin = "PHONE"`, `isMock = false`)
+ *   são publicadas em `/trackingSessions/{emergencyId}/current` e `samples/{sequence}`.
+ * - Modo `DEMO / MOCK` permanece estritamente local e nunca chama backend real ou Firebase.
  */
 class FirebaseEmergencyBackendRepository(
     private val isDemoMode: Boolean,
-    private val portalBaseUrl: String = DEFAULT_PORTAL_BASE_URL,
     private val remoteClient: FirebaseRealtimeSessionClient = UnconfiguredFirebaseRealtimeSessionClient,
-    private val tokenGenerator: SosPrivateAccessTokenGenerator = SosPrivateAccessTokenGenerator(),
+    private val trustedApiClient: TrustedBackendApiClient = UnconfiguredTrustedBackendApiClient,
     private val throttleConfig: LocationPublishThrottleConfig = LocationPublishThrottleConfig(),
     private val clock: () -> Instant = { Instant.now() },
-) : EmergencyBackendContract {
+) : EmergencyBackendContract, ContactVerificationContract {
 
     private data class ActiveSessionBinding(
         val emergencyId: String,
-        val accessToken: String,
-        val trackingUrl: String,
         val deviceId: String,
-        val deviceName: String?,
         val eventId: String,
         val startedAtMs: Long,
         val expiresAtMs: Long,
         var batteryPercentage: Int?,
-        var remoteInitialized: Boolean = false,
-        var restoredFromPersistence: Boolean = false,
         var closed: Boolean = false,
-        var lastSessionUpdatedAtMs: Long = startedAtMs,
+        var lastPublicStatusUpdatedAtMs: Long = startedAtMs,
         var lastPublishedSample: PhoneLocationSample? = null,
     )
 
@@ -347,12 +312,12 @@ class FirebaseEmergencyBackendRepository(
     private val bindingsByEventId = ConcurrentHashMap<String, ActiveSessionBinding>()
 
     override val isRealBackendConfigured: Boolean
-        get() = !isDemoMode && remoteClient.isConfigured
+        get() = !isDemoMode && trustedApiClient.isConfigured && remoteClient.isConfigured
 
     override val gatewayMode: AlertGatewayMode
         get() = when {
             isDemoMode -> AlertGatewayMode.DEMO_MOCK
-            remoteClient.isConfigured -> AlertGatewayMode.FIREBASE_REALTIME
+            trustedApiClient.isConfigured && remoteClient.isConfigured -> AlertGatewayMode.TRUSTED_BACKEND
             else -> AlertGatewayMode.UNCONFIGURED
         }
 
@@ -362,18 +327,9 @@ class FirebaseEmergencyBackendRepository(
         deviceName: String?,
         batteryPercentage: Int?,
     ): String? {
-        if (isDemoMode || eventId.isBlank() || deviceId.isBlank()) return null
-        val normalizedPortal = normalizedPortalUrlOrNull() ?: return null
-        val binding = getOrCreateBinding(
-            emergencyId = "local-session-$eventId",
-            eventId = eventId,
-            deviceId = deviceId,
-            deviceName = deviceName,
-            batteryPercentage = batteryPercentage,
-            existingTrackingUrl = null,
-            normalizedPortalUrl = normalizedPortal,
-        )
-        return binding.trackingUrl
+        // Por segurança (SEG05 / fronteira de confiança v1.2), o cliente nunca gera nem inventa
+        // trackingUrl antes de o backend confiável registrar o tokenHash e criar a sessão.
+        return null
     }
 
     override fun restoreActiveSessionContext(
@@ -383,31 +339,58 @@ class FirebaseEmergencyBackendRepository(
         batteryPercentage: Int?,
     ) {
         if (isDemoMode || session.isSimulatedDemo) return
-        val extractedToken = SosPrivateAccessTokenGenerator.extractTokenFromTrackingUrl(session.trackingUrl)
-        val normalizedPortal = normalizedPortalUrlOrNull()
-        val token = extractedToken ?: if (normalizedPortal != null) tokenGenerator.generateToken() else return
-        val url = session.trackingUrl?.takeIf { extractedToken != null }
-            ?: normalizedPortal?.let { tokenGenerator.buildPrivateTrackingUrl(it, token) }
-            ?: return
+        if (session.emergencyId.startsWith("local-session-")) return
+        if (deviceId.isBlank() || deviceId.equals("PULSEIRA-SMARTPHONE", ignoreCase = true)) return
 
         val startedMs = session.startedAt.toEpochMilli()
         val expiresMs = session.expiresAt?.toEpochMilli() ?: (startedMs + SESSION_DURATION_MS)
         val binding = ActiveSessionBinding(
             emergencyId = session.emergencyId,
-            accessToken = token,
-            trackingUrl = url,
-            deviceId = deviceId.ifBlank { "PULSEIRA-ASSOCIADA" },
-            deviceName = deviceName,
+            deviceId = deviceId,
             eventId = session.eventId,
             startedAtMs = startedMs,
             expiresAtMs = expiresMs,
             batteryPercentage = batteryPercentage,
-            remoteInitialized = false,
-            restoredFromPersistence = true,
             closed = false,
-            lastSessionUpdatedAtMs = maxOf(startedMs, clock().toEpochMilli()),
+            lastPublicStatusUpdatedAtMs = maxOf(startedMs, clock().toEpochMilli()),
         )
         registerBinding(binding)
+    }
+
+    override suspend fun syncDeviceToBackend(device: PairedDevice): Result<Unit> {
+        if (isDemoMode || device.isSimulatedDemo || !isRealBackendConfigured) return Result.success(Unit)
+        val idToken = remoteClient.currentOwnerIdToken().getOrElse { return Result.failure(it) }
+        return trustedApiClient.syncDevice(idToken, device)
+    }
+
+    override suspend fun syncContactToBackend(contact: EmergencyContact): Result<EmergencyContact> {
+        if (isDemoMode || !isRealBackendConfigured) return Result.success(contact.copy(isVerified = false))
+        val idToken = remoteClient.currentOwnerIdToken().getOrElse { return Result.failure(it) }
+        return trustedApiClient.upsertContact(idToken, contact)
+    }
+
+    override suspend fun requestVerification(contactId: String): Result<ContactVerificationRequestOutcome> {
+        if (isDemoMode || !isRealBackendConfigured) {
+            return Result.failure(
+                IllegalStateException("Serviço confiável não configurado para enviar código de verificação"),
+            )
+        }
+        val idToken = remoteClient.currentOwnerIdToken().getOrElse { return Result.failure(it) }
+        return trustedApiClient.requestContactVerification(idToken, contactId)
+    }
+
+    override suspend fun confirmVerification(
+        contactId: String,
+        verificationId: String,
+        code: String,
+    ): Result<Boolean> {
+        if (isDemoMode || !isRealBackendConfigured) {
+            return Result.failure(
+                IllegalStateException("Serviço confiável não configurado para validar código de verificação"),
+            )
+        }
+        val idToken = remoteClient.currentOwnerIdToken().getOrElse { return Result.failure(it) }
+        return trustedApiClient.confirmContactVerification(idToken, contactId, verificationId, code)
     }
 
     override suspend fun createEmergency(
@@ -424,45 +407,46 @@ class FirebaseEmergencyBackendRepository(
             )
         }
 
-        val normalizedPortal = normalizedPortalUrlOrNull()
-            ?: return Result.failure(IllegalStateException("URL base do portal web não configurada"))
-
-        val emergencyId = "sos-${request.eventId}"
-        val binding = mutex.withLock {
-            getOrCreateBinding(
-                emergencyId = emergencyId,
-                eventId = request.eventId,
-                deviceId = request.deviceId,
-                deviceName = request.deviceName,
-                batteryPercentage = request.batteryPercentage,
-                existingTrackingUrl = request.existingTrackingUrl,
-                normalizedPortalUrl = normalizedPortal,
+        if (request.deviceId.isBlank() ||
+            request.deviceId.equals("PULSEIRA-SMARTPHONE", ignoreCase = true) ||
+            request.deviceId.startsWith("DEMO-")
+        ) {
+            return Result.failure(
+                IllegalStateException("Apenas pulseira física associada pode iniciar emergência SOS"),
             )
         }
 
-        if (!remoteClient.isConfigured) {
+        if (!isRealBackendConfigured) {
             return Result.failure(
                 IllegalStateException(
-                    "Firebase ainda não configurado localmente (adicione google-services.json); evento e link retidos localmente",
+                    "Backend confiável ainda não configurado; evento mantido na outbox local",
                 ),
             )
         }
 
-        val initRes = mutex.withLock {
-            ensureRemoteSessionInitializedLocked(binding)
+        val idToken = remoteClient.currentOwnerIdToken().getOrElse { return Result.failure(it) }
+        val apiRes = trustedApiClient.createEmergency(idToken, request).getOrElse {
+            return Result.failure(it)
         }
-        if (initRes.isFailure) {
-            return Result.failure(
-                initRes.exceptionOrNull()
-                    ?: IllegalStateException("Falha ao registrar sessão SOS no Firebase"),
-            )
+
+        val nowMs = clock().toEpochMilli()
+        val binding = ActiveSessionBinding(
+            emergencyId = apiRes.emergencyId,
+            deviceId = request.deviceId,
+            eventId = request.eventId,
+            startedAtMs = nowMs,
+            expiresAtMs = apiRes.expiresAtMs,
+            batteryPercentage = request.batteryPercentage,
+        )
+        mutex.withLock {
+            registerBinding(binding)
         }
 
         return Result.success(
             BackendCreateSessionResponse(
-                emergencyId = binding.emergencyId,
-                trackingUrl = binding.trackingUrl,
-                alertState = AlertDeliveryState.ALERT_PENDING,
+                emergencyId = apiRes.emergencyId,
+                trackingUrl = apiRes.trackingUrl,
+                alertState = apiRes.alertState,
                 isSimulatedDemo = false,
             ),
         )
@@ -472,9 +456,7 @@ class FirebaseEmergencyBackendRepository(
         emergencyId: String,
         sample: PhoneLocationSample,
     ): Result<Unit> {
-        if (isDemoMode) {
-            return Result.success(Unit)
-        }
+        if (isDemoMode) return Result.success(Unit)
         if (sample.isMock) {
             return Result.failure(
                 SecurityException("Amostra simulada (isMock=true) bloqueada no envio real ao Firebase"),
@@ -484,33 +466,39 @@ class FirebaseEmergencyBackendRepository(
         if (validation is LocationValidationResult.Invalid) {
             return Result.failure(IllegalArgumentException(validation.reason))
         }
+        if (!isRealBackendConfigured) {
+            return Result.failure(
+                IllegalStateException("Backend confiável não configurado; coordenada mantida na outbox local"),
+            )
+        }
 
         val binding = resolveBinding(emergencyId, sample.sessionEventId)
-            ?: return Result.failure(IllegalStateException("Sessão SOS não encontrada para envio de localização"))
+            ?: return Result.failure(
+                IllegalStateException("Sessão remota ainda não criada no backend; coordenada aguardando sincronização"),
+            )
 
         if (binding.closed) {
-            return Result.failure(IllegalStateException("Sessão SOS já encerrada; envio de coordenada bloqueado"))
-        }
-        if (!remoteClient.isConfigured) {
-            return Result.failure(
-                IllegalStateException("Firebase não configurado localmente; coordenada mantida na outbox local"),
-            )
+            return Result.failure(IllegalStateException("Sessão SOS já encerrada; envio bloqueado"))
         }
 
         return mutex.withLock {
             if (binding.closed) {
                 return@withLock Result.failure(IllegalStateException("Sessão SOS encerrada"))
             }
-            val initRes = ensureRemoteSessionInitializedLocked(binding)
-            if (initRes.isFailure) {
-                return@withLock initRes
+            val nowMs = clock().toEpochMilli()
+            if (nowMs >= binding.expiresAtMs) {
+                return@withLock Result.failure(IllegalStateException("Sessão SOS expirada; envio bloqueado"))
             }
-
             if (shouldThrottleSample(binding.lastPublishedSample, sample)) {
                 return@withLock Result.success(Unit)
             }
 
-            val updatedAtMs = maxOf(sample.receivedAt.toEpochMilli(), binding.lastSessionUpdatedAtMs)
+            val updatedAtMs = maxOf(
+                sample.receivedAt.toEpochMilli(),
+                binding.lastPublicStatusUpdatedAtMs,
+                binding.startedAtMs,
+            ).coerceAtMost(binding.expiresAtMs)
+
             val cleanProvider = sample.provider?.trim()?.takeIf {
                 it.isNotEmpty() &&
                     it.length <= 64 &&
@@ -533,18 +521,17 @@ class FirebaseEmergencyBackendRepository(
                 origin = "PHONE",
                 sequence = sample.sequence,
                 sessionEventId = binding.eventId,
-                deviceId = binding.deviceId,
             )
 
             val publishRes = remoteClient.publishSampleAtomic(
-                accessToken = binding.accessToken,
+                emergencyId = binding.emergencyId,
                 sample = payload,
                 updatedAtEpochMs = updatedAtMs,
                 batteryPercentage = binding.batteryPercentage,
             )
             if (publishRes.isSuccess) {
                 binding.lastPublishedSample = sample
-                binding.lastSessionUpdatedAtMs = updatedAtMs
+                binding.lastPublicStatusUpdatedAtMs = updatedAtMs
             }
             publishRes
         }
@@ -555,190 +542,82 @@ class FirebaseEmergencyBackendRepository(
         locationState: PhoneLocationState,
         batteryPercentage: Int?,
     ): Result<Unit> {
-        if (isDemoMode || !remoteClient.isConfigured) return Result.success(Unit)
+        if (isDemoMode || !isRealBackendConfigured) return Result.success(Unit)
         val binding = resolveBinding(emergencyId, null) ?: return Result.success(Unit)
         if (binding.closed) return Result.success(Unit)
 
         return mutex.withLock {
             if (binding.closed) return@withLock Result.success(Unit)
+            val nowMs = clock().toEpochMilli()
+            if (nowMs >= binding.expiresAtMs) return@withLock Result.success(Unit)
             if (batteryPercentage != null && batteryPercentage in 0..100) {
                 binding.batteryPercentage = batteryPercentage
             }
-            if (!binding.remoteInitialized) {
-                val initRes = ensureRemoteSessionInitializedLocked(binding)
-                if (initRes.isFailure) return@withLock initRes
-            }
-            val nextUpdatedAt = maxOf(clock().toEpochMilli(), binding.lastSessionUpdatedAtMs)
+            val nextUpdatedAt = maxOf(nowMs, binding.lastPublicStatusUpdatedAtMs, binding.startedAtMs)
+                .coerceAtMost(binding.expiresAtMs)
             val mappedState = when (locationState) {
                 PhoneLocationState.UNKNOWN -> "WAITING_PROVIDER"
                 else -> locationState.name
             }
             val fields = buildMap<String, Any> {
                 put("phoneLocationState", mappedState)
-                put("updatedAt", nextUpdatedAt)
+                put("lastUpdatedAt", nextUpdatedAt)
                 binding.batteryPercentage?.takeIf { it in 0..100 }?.let { put("batteryPercentage", it) }
             }
-            val res = remoteClient.updateSessionStatus(binding.accessToken, fields)
+            val res = remoteClient.updatePublicStatus(binding.emergencyId, fields)
             if (res.isSuccess) {
-                binding.lastSessionUpdatedAtMs = nextUpdatedAt
+                binding.lastPublicStatusUpdatedAtMs = nextUpdatedAt
             }
             res
         }
     }
 
+    override suspend fun fetchAuthoritativeAlertState(emergencyId: String): AlertDeliveryState? {
+        if (isDemoMode || !isRealBackendConfigured) return null
+        val binding = resolveBinding(emergencyId, null)
+        val targetId = binding?.emergencyId ?: emergencyId
+        if (targetId.startsWith("local-session-")) return null
+
+        val fromRtdb = remoteClient.fetchAuthoritativeAlertState(targetId)
+        if (fromRtdb != null) return fromRtdb
+
+        val idToken = remoteClient.currentOwnerIdToken().getOrNull() ?: return null
+        return trustedApiClient.getEmergencyStatus(idToken, targetId).getOrNull()?.alertState
+    }
+
     override suspend fun requestCloseEmergency(emergencyId: String): Result<Unit> =
-        finalizeRemoteSession(emergencyId = emergencyId, terminalStatus = "CLOSED")
+        closeSessionViaTrustedBackend(emergencyId)
 
     override suspend fun notifySessionExpired(emergencyId: String): Result<Unit> =
-        finalizeRemoteSession(emergencyId = emergencyId, terminalStatus = "EXPIRED")
+        closeSessionViaTrustedBackend(emergencyId)
 
-    private suspend fun finalizeRemoteSession(
-        emergencyId: String,
-        terminalStatus: String,
-    ): Result<Unit> {
+    private suspend fun closeSessionViaTrustedBackend(emergencyId: String): Result<Unit> {
         if (isDemoMode) return Result.success(Unit)
         val binding = resolveBinding(emergencyId, null)
-            ?: return if (remoteClient.isConfigured) {
-                Result.success(Unit)
-            } else {
-                Result.failure(IllegalStateException("Firebase não configurado localmente"))
-            }
-
-        return mutex.withLock {
-            binding.closed = true
-            if (!remoteClient.isConfigured) {
-                return@withLock Result.failure(
-                    IllegalStateException("Firebase não configurado localmente; encerramento registrado no aparelho"),
-                )
-            }
-            if (!binding.remoteInitialized && !binding.restoredFromPersistence) {
-                return@withLock Result.success(Unit)
-            }
-
-            val authRes = remoteClient.ensureAuthenticatedOwnerUid()
-            if (authRes.isFailure) return@withLock Result.failure(authRes.exceptionOrNull()!!)
-
-            val nowMs = clock().toEpochMilli()
-            val endedAtMs = if (terminalStatus == "EXPIRED") {
-                minOf(binding.expiresAtMs, nowMs)
-            } else {
-                maxOf(nowMs, binding.startedAtMs)
-            }
-            val retentionUntilMs = endedAtMs + CoordinateRetentionPolicy.FIXED_RETENTION_MS
-            val updatedAtMs = maxOf(endedAtMs, binding.lastSessionUpdatedAtMs)
-
-            val closeFields = mapOf<String, Any>(
-                "status" to terminalStatus,
-                "phoneLocationState" to "INACTIVE_OUTSIDE_SOS",
-                "revoked" to true,
-                "endedAt" to endedAtMs,
-                "coordinateRetentionUntil" to retentionUntilMs,
-                "updatedAt" to updatedAtMs,
-            )
-            remoteClient.updateSessionStatus(binding.accessToken, closeFields)
+        val targetEmergencyId = binding?.emergencyId ?: emergencyId
+        mutex.withLock {
+            binding?.closed = true
         }
-    }
-
-    private suspend fun ensureRemoteSessionInitializedLocked(binding: ActiveSessionBinding): Result<Unit> {
-        if (binding.remoteInitialized) return Result.success(Unit)
-
-        val ownerUid = remoteClient.ensureAuthenticatedOwnerUid().getOrElse {
-            return Result.failure(it)
-        }
-        val nowMs = clock().toEpochMilli()
-        val effectiveStartedMs = binding.startedAtMs
-        val effectiveExpiresMs = maxOf(binding.expiresAtMs, nowMs + MIN_REMAINING_VALIDITY_MS)
-            .coerceAtMost(effectiveStartedMs + SESSION_DURATION_MS)
-        val initialUpdatedAt = maxOf(effectiveStartedMs, nowMs)
-
-        val createRes = remoteClient.createSessionRecord(
-            accessToken = binding.accessToken,
-            authMeta = RemoteSessionAuthMeta(
-                ownerId = ownerUid,
-                emergencyId = binding.emergencyId,
-                deviceId = binding.deviceId,
-                eventId = binding.eventId,
-                createdAtEpochMs = nowMs,
-            ),
-            session = RemoteSessionPayload(
-                emergencyId = binding.emergencyId,
-                deviceId = binding.deviceId,
-                deviceName = binding.deviceName,
-                eventId = binding.eventId,
-                status = "ACTIVE",
-                phoneLocationState = "WAITING_PROVIDER",
-                batteryPercentage = binding.batteryPercentage,
-                startedAtEpochMs = effectiveStartedMs,
-                expiresAtEpochMs = effectiveExpiresMs,
-                updatedAtEpochMs = initialUpdatedAt,
-                revoked = false,
-            ),
-        )
-
-        if (createRes.isSuccess) {
-            binding.remoteInitialized = true
-            binding.lastSessionUpdatedAtMs = initialUpdatedAt
+        if (targetEmergencyId.startsWith("local-session-")) {
             return Result.success(Unit)
         }
-
-        // Caso a sessão tenha sido restaurada após recriação de processo e já exista no RTDB para este ownerUid
-        if (binding.restoredFromPersistence) {
-            val probeUpdate = remoteClient.updateSessionStatus(
-                accessToken = binding.accessToken,
-                fields = mapOf("updatedAt" to initialUpdatedAt),
+        if (!isRealBackendConfigured) {
+            return Result.failure(
+                IllegalStateException("Backend confiável não configurado localmente; encerramento registrado no aparelho"),
             )
-            if (probeUpdate.isSuccess) {
-                binding.remoteInitialized = true
-                binding.lastSessionUpdatedAtMs = initialUpdatedAt
-                return Result.success(Unit)
-            }
         }
 
-        return createRes
-    }
-
-    private fun getOrCreateBinding(
-        emergencyId: String,
-        eventId: String,
-        deviceId: String,
-        deviceName: String?,
-        batteryPercentage: Int?,
-        existingTrackingUrl: String?,
-        normalizedPortalUrl: String,
-    ): ActiveSessionBinding {
-        val existing = bindingsByEventId[eventId] ?: bindingsByEmergencyId[emergencyId]
-        if (existing != null) {
-            if (batteryPercentage != null && batteryPercentage in 0..100) {
-                existing.batteryPercentage = batteryPercentage
-            }
-            if (existing.emergencyId != emergencyId && !emergencyId.startsWith("local-session-")) {
-                val promoted = existing.copy(emergencyId = emergencyId)
-                registerBinding(promoted)
-                return promoted
-            }
-            registerBinding(existing)
-            return existing
+        val idToken = remoteClient.currentOwnerIdToken().getOrElse {
+            remoteClient.requestClientClosingFallback(targetEmergencyId)
+            return Result.failure(it)
         }
 
-        val extractedToken = SosPrivateAccessTokenGenerator.extractTokenFromTrackingUrl(existingTrackingUrl)
-        val token = extractedToken ?: tokenGenerator.generateToken()
-        val trackingUrl = existingTrackingUrl?.takeIf { extractedToken != null }
-            ?: tokenGenerator.buildPrivateTrackingUrl(normalizedPortalUrl, token)
-
-        val nowMs = clock().toEpochMilli()
-        val created = ActiveSessionBinding(
-            emergencyId = emergencyId,
-            accessToken = token,
-            trackingUrl = trackingUrl,
-            deviceId = deviceId,
-            deviceName = deviceName,
-            eventId = eventId,
-            startedAtMs = nowMs,
-            expiresAtMs = nowMs + SESSION_DURATION_MS,
-            batteryPercentage = batteryPercentage,
-        )
-        registerBinding(created)
-        return created
+        val closeRes = trustedApiClient.closeEmergency(idToken, targetEmergencyId)
+        if (closeRes.isFailure) {
+            // Fallback seguro nas Security Rules: solicita CLOSING para revogar acesso externo imediatamente
+            remoteClient.requestClientClosingFallback(targetEmergencyId)
+        }
+        return closeRes
     }
 
     private fun registerBinding(binding: ActiveSessionBinding) {
@@ -785,24 +664,8 @@ class FirebaseEmergencyBackendRepository(
         return distanceMeters < throttleConfig.minDisplacementMeters
     }
 
-    private fun normalizedPortalUrlOrNull(): String? {
-        val clean = portalBaseUrl.trim().trimEnd('/')
-        if (clean.isEmpty() || clean == "UNCONFIGURED" || clean == "DEMO_MOCK_LOCAL") {
-            return null
-        }
-        return if (clean.startsWith("https://", ignoreCase = true) ||
-            clean.startsWith("http://", ignoreCase = true)
-        ) {
-            clean
-        } else {
-            null
-        }
-    }
-
     companion object {
-        const val DEFAULT_PORTAL_BASE_URL: String = "https://pulseira-sos.web.app"
         const val SESSION_DURATION_MS: Long = 60L * 60L * 1000L
-        private const val MIN_REMAINING_VALIDITY_MS: Long = 60_000L
 
         internal fun haversineMeters(
             lat1: Double,
