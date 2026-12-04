@@ -112,11 +112,13 @@ function createNodeResponseAdapter(corsOrigin) {
 
 async function createWorkerApplication(env) {
   const config = readConfig(env);
+  if (!env.FIREBASE_DATABASE_URL) {
+    throw new Error('FIREBASE_DATABASE_URL deve ser configurada com a URL exata do Realtime Database');
+  }
   const runtime = await createFirebaseRestRuntime({
     serviceAccountJson: env.FIREBASE_SERVICE_ACCOUNT_JSON,
     projectId: config.firebaseProjectId,
     databaseUrl: config.firebaseDatabaseUrl,
-    webApiKey: env.FIREBASE_WEB_API_KEY,
   });
   const storage = new FirebaseAdminBackendStorage(runtime);
   const alertGateway = createAlertGateway(config, fetch);
