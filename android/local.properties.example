@@ -1,0 +1,27 @@
+# Copie para android/local.properties (já ignorado pelo Git) ou acrescente estas chaves ao seu local.properties existente.
+# Nunca versione chaves privadas, senhas ou o arquivo android/app/google-services.json.
+#
+# Projeto Firebase oficial deste repositório: pulseira-sos
+# Para obter o google-services.json das variantes debug/release:
+#   npx -y firebase-tools@latest apps:sdkconfig ANDROID <ANDROID_APP_ID> --project pulseira-sos -o android/app/google-services.json
+
+# URL HTTPS do backend Node.js confiável (obrigatória para SOS real, contatos e e-mail)
+pulseiraSos.backendBaseUrl=https://api-sos.seu-dominio.edu.br
+
+# URL do Portal Web publicado no Firebase Hosting
+pulseiraSos.webPortalBaseUrl=https://pulseira-sos.web.app
+
+# Projeto Firebase existente
+pulseiraSos.firebase.projectId=pulseira-sos
+
+# URL exata do Realtime Database copiada do Console Firebase (obrigatória em instâncias fora de us-central1)
+pulseiraSos.firebase.databaseUrl=
+
+# Opcionais: usados apenas se você NÃO colocar android/app/google-services.json no projeto.
+# Quando google-services.json estiver presente, deixe appId e apiKey em branco.
+pulseiraSos.firebase.appId=
+pulseiraSos.firebase.apiKey=
+
+# Opcional (somente debug local com Firebase Emulators — ex.: 10.0.2.2 no emulador Android).
+# Ignorado automaticamente em builds release.
+pulseiraSos.firebase.emulatorHost=

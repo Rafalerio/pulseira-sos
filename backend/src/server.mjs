@@ -120,7 +120,7 @@ if (isMainEntrypoint) {
 
   server.listen(app.config.port, () => {
     console.log(
-      `[pulseira-backend] escutando na porta ${app.config.port} (gateway=${app.config.gatewayMode}, whatsapp=${app.config.whatsapp.enabled})`,
+      `[pulseira-backend] escutando na porta ${app.config.port} (project=${app.config.firebaseProjectId}, gateway=${app.config.gatewayMode}, email=${app.config.email.enabled}, whatsapp=${app.config.whatsapp.enabled})`,
     );
   });
 

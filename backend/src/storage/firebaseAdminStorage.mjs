@@ -48,7 +48,31 @@ function fromFirestoreTimestamps(data) {
   return copy;
 }
 
+function validateDatabaseUrl(rawUrl) {
+  const clean = String(rawUrl || '').trim();
+  if (!clean) {
+    throw new Error('FIREBASE_DATABASE_URL é obrigatório para inicializar o Realtime Database');
+  }
+  const isHttps = clean.startsWith('https://');
+  const isLocalHttp = clean.startsWith('http://localhost') || clean.startsWith('http://127.0.0.1');
+  if (!isHttps && !isLocalHttp) {
+    throw new Error('FIREBASE_DATABASE_URL deve utilizar HTTPS (ou localhost em ambiente local)');
+  }
+  return clean;
+}
+
 export async function createFirebaseAdminRuntime(config) {
+  const projectId = String(config.firebaseProjectId || 'pulseira-sos').trim();
+  if (!projectId) {
+    throw new Error('FIREBASE_PROJECT_ID é obrigatório para inicializar o Firebase Admin SDK');
+  }
+  const databaseURL = validateDatabaseUrl(config.firebaseDatabaseUrl);
+  if (!config.firebaseServiceAccountPath && !process.env.GOOGLE_APPLICATION_CREDENTIALS) {
+    throw new Error(
+      'Credencial externa obrigatória: defina FIREBASE_SERVICE_ACCOUNT_PATH ou GOOGLE_APPLICATION_CREDENTIALS',
+    );
+  }
+
   const adminModule = await import('firebase-admin/app');
   const authModule = await import('firebase-admin/auth');
   const firestoreModule = await import('firebase-admin/firestore');
@@ -60,13 +84,13 @@ export async function createFirebaseAdminRuntime(config) {
     app = existingApps[0];
   } else {
     const options = {
-      projectId: config.firebaseProjectId,
-      databaseURL: config.firebaseDatabaseUrl,
+      projectId,
+      databaseURL,
     };
     if (config.firebaseServiceAccountPath) {
       const rawJson = fs.readFileSync(config.firebaseServiceAccountPath, 'utf8');
       options.credential = adminModule.cert(JSON.parse(rawJson));
-    } else if (process.env.GOOGLE_APPLICATION_CREDENTIALS) {
+    } else {
       options.credential = adminModule.applicationDefault();
     }
     app = adminModule.initializeApp(options);
@@ -84,24 +108,305 @@ export async function createFirebaseAdminRuntime(config) {
 /**
  * Adaptador de produção usando Firebase Admin SDK (Cloud Firestore + Realtime Database),
  * mantendo o mesmo contrato assíncrono do `SqliteBackendStorage`.
+ *
+ * Atomicidade real no Cloud Firestore:
+ * - `runTransaction(fn)` executa `firestore.runTransaction(async (fsTx) => ...)`,
+ *   garantindo controle de concorrência otimista real entre múltiplas instâncias.
+ * - Todas as leituras acontecem via `fsTx.get(...)` antes da gravação das mutações (`stagedWrites`),
+ *   satisfazendo integralmente a regra do Firestore de "all reads before all writes".
+ * - Operações de escrita no Realtime Database solicitadas durante a transação são enfileiradas
+ *   e executadas somente após o commit bem-sucedido no Firestore, evitando efeitos colaterais
+ *   em caso de retry ou abort da transação.
  */
 export class FirebaseAdminBackendStorage {
   constructor({ firestore, database, Timestamp = null }) {
     this.firestore = firestore;
     this.database = database;
     this.Timestamp = Timestamp;
-    this._txChain = Promise.resolve();
   }
 
   async runTransaction(fn) {
-    const runExclusive = async () => {
-      const txProxy = Object.create(this);
-      txProxy.runTransaction = async (innerFn) => innerFn(txProxy);
-      return fn(txProxy);
+    const committed = await this.firestore.runTransaction(async (fsTx) => {
+      const stagedWrites = [];
+      const stagedByPath = new Map();
+      const deferredRtdbOps = [];
+      const rtdbOverlay = new Map();
+
+      const txProxy = this._createTransactionProxy({
+        fsTx,
+        stagedWrites,
+        stagedByPath,
+        deferredRtdbOps,
+        rtdbOverlay,
+      });
+
+      const result = await fn(txProxy);
+
+      // Flush final de todas as escritas Firestore após todas as leituras terem terminado
+      for (const write of stagedWrites) {
+        fsTx.set(write.ref, write.payload, write.options);
+      }
+
+      return { result, deferredRtdbOps };
+    });
+
+    // Executa escritas no RTDB somente após commit confirmado no Firestore
+    for (const rtdbOp of committed.deferredRtdbOps) {
+      await rtdbOp();
+    }
+
+    return committed.result;
+  }
+
+  _createTransactionProxy({ fsTx, stagedWrites, stagedByPath, deferredRtdbOps, rtdbOverlay }) {
+    const self = this;
+
+    const readDoc = async (docRef, { convertTimestamps = true } = {}) => {
+      if (docRef.path && stagedByPath.has(docRef.path)) {
+        return { ...stagedByPath.get(docRef.path) };
+      }
+      const snap = await fsTx.get(docRef);
+      if (!snap.exists) return null;
+      const raw = snap.data();
+      return convertTimestamps ? fromFirestoreTimestamps(raw) : raw;
     };
-    const next = this._txChain.then(runExclusive, runExclusive);
-    this._txChain = next.catch(() => {});
-    return next;
+
+    const stageWrite = (docRef, data, { convertTimestamps = true } = {}) => {
+      const payload = convertTimestamps ? toFirestoreTimestamps(data, self.Timestamp) : data;
+      stagedWrites.push({
+        ref: docRef,
+        payload,
+        options: { merge: true },
+      });
+      if (docRef.path) {
+        stagedByPath.set(docRef.path, { ...data });
+      }
+      return data;
+    };
+
+    const readQuery = async (queryRef, { convertTimestamps = true } = {}) => {
+      const snap = await fsTx.get(queryRef);
+      return snap.docs.map((d) => {
+        if (d.ref?.path && stagedByPath.has(d.ref.path)) {
+          return { ...stagedByPath.get(d.ref.path) };
+        }
+        const raw = d.data();
+        return convertTimestamps ? fromFirestoreTimestamps(raw) : raw;
+      });
+    };
+
+    const txProxy = {
+      firestore: self.firestore,
+      database: self.database,
+      Timestamp: self.Timestamp,
+
+      async runTransaction(innerFn) {
+        return innerFn(txProxy);
+      },
+
+      async getUser(uid) {
+        return readDoc(self.firestore.collection('users').doc(uid));
+      },
+
+      async saveUser(uid, data) {
+        return stageWrite(self.firestore.collection('users').doc(uid), data);
+      },
+
+      async getContact(uid, contactId) {
+        return readDoc(self.firestore.collection('users').doc(uid).collection('contacts').doc(contactId));
+      },
+
+      async saveContact(uid, contactId, data) {
+        return stageWrite(self.firestore.collection('users').doc(uid).collection('contacts').doc(contactId), data);
+      },
+
+      async listContacts(uid) {
+        return readQuery(self.firestore.collection('users').doc(uid).collection('contacts'));
+      },
+
+      async getDevice(deviceId) {
+        return readDoc(self.firestore.collection('devices').doc(deviceId));
+      },
+
+      async saveDevice(deviceId, data) {
+        return stageWrite(self.firestore.collection('devices').doc(deviceId), data);
+      },
+
+      async getSosEvent(eventId) {
+        return readDoc(self.firestore.collection('sosEvents').doc(eventId));
+      },
+
+      async saveSosEvent(eventId, data) {
+        return stageWrite(self.firestore.collection('sosEvents').doc(eventId), data);
+      },
+
+      async getLastDeviceSequence(deviceId) {
+        const docs = await readQuery(
+          self.firestore
+            .collection('sosEvents')
+            .where('deviceId', '==', deviceId)
+            .orderBy('deviceSequence', 'desc')
+            .limit(1),
+          { convertTimestamps: false },
+        );
+        if (!docs.length) return null;
+        const val = docs[0].deviceSequence;
+        return typeof val === 'number' ? val : null;
+      },
+
+      async getEmergencySession(emergencyId) {
+        return readDoc(self.firestore.collection('emergencySessions').doc(emergencyId));
+      },
+
+      async saveEmergencySession(emergencyId, data) {
+        return stageWrite(self.firestore.collection('emergencySessions').doc(emergencyId), data);
+      },
+
+      async listExpiredActiveSessions(nowMs) {
+        const docs = await readQuery(
+          self.firestore.collection('emergencySessions').where('sessionState', 'in', ACTIVE_SESSION_STATES),
+        );
+        return docs.filter((s) => !s.endedAtMs && typeof s.expiresAtMs === 'number' && s.expiresAtMs <= nowMs);
+      },
+
+      async listSessionsDueForPurge(nowMs) {
+        const docs = await readQuery(
+          self.firestore.collection('emergencySessions').where('sessionState', 'in', ['CLOSED', 'EXPIRED']),
+        );
+        return docs.filter(
+          (s) =>
+            typeof s.coordinateRetentionUntilMs === 'number' &&
+            s.coordinateRetentionUntilMs <= nowMs &&
+            !s.coordinatesPurgedAtMs,
+        );
+      },
+
+      async getTrackingToken(tokenHash) {
+        return readDoc(self.firestore.collection('trackingTokens').doc(tokenHash));
+      },
+
+      async saveTrackingToken(tokenHash, data) {
+        return stageWrite(self.firestore.collection('trackingTokens').doc(tokenHash), data);
+      },
+
+      async listTrackingTokensByEmergency(emergencyId) {
+        return readQuery(self.firestore.collection('trackingTokens').where('emergencyId', '==', emergencyId));
+      },
+
+      async getContactVerification(verificationId) {
+        return readDoc(self.firestore.collection('contactVerifications').doc(verificationId), {
+          convertTimestamps: false,
+        });
+      },
+
+      async saveContactVerification(verificationId, data) {
+        return stageWrite(self.firestore.collection('contactVerifications').doc(verificationId), data, {
+          convertTimestamps: false,
+        });
+      },
+
+      async listContactVerificationsForOwner(ownerId) {
+        return readQuery(
+          self.firestore.collection('contactVerifications').where('ownerId', '==', ownerId),
+          { convertTimestamps: false },
+        );
+      },
+
+      async getNotificationTask(taskId) {
+        return readDoc(self.firestore.collection('notificationTasks').doc(taskId), {
+          convertTimestamps: false,
+        });
+      },
+
+      async saveNotificationTask(taskId, data) {
+        return stageWrite(self.firestore.collection('notificationTasks').doc(taskId), data, {
+          convertTimestamps: false,
+        });
+      },
+
+      async listNotificationTasksByEmergency(emergencyId) {
+        return readQuery(
+          self.firestore.collection('notificationTasks').where('emergencyId', '==', emergencyId),
+          { convertTimestamps: false },
+        );
+      },
+
+      async listAllNotificationTasks() {
+        return readQuery(self.firestore.collection('notificationTasks'), { convertTimestamps: false });
+      },
+
+      async findNotificationTaskByProviderMessageId(providerMessageId) {
+        if (!providerMessageId) return null;
+        const docs = await readQuery(
+          self.firestore
+            .collection('notificationTasks')
+            .where('providerMessageId', '==', providerMessageId)
+            .limit(1),
+          { convertTimestamps: false },
+        );
+        return docs.length ? docs[0] : null;
+      },
+
+      async getWebhookEvent(dedupId) {
+        return readDoc(self.firestore.collection('webhookEvents').doc(dedupId), {
+          convertTimestamps: false,
+        });
+      },
+
+      async saveWebhookEvent(dedupId, data) {
+        return stageWrite(self.firestore.collection('webhookEvents').doc(dedupId), data, {
+          convertTimestamps: false,
+        });
+      },
+
+      async saveAuditEvent(auditId, data) {
+        return stageWrite(self.firestore.collection('auditEvents').doc(auditId), data, {
+          convertTimestamps: false,
+        });
+      },
+
+      async listAuditEventsByEmergency(emergencyId) {
+        return readQuery(
+          self.firestore.collection('auditEvents').where('emergencyId', '==', emergencyId),
+          { convertTimestamps: false },
+        );
+      },
+
+      async getTrackingSessionRtdb(emergencyId) {
+        if (rtdbOverlay.has(emergencyId)) {
+          return rtdbOverlay.get(emergencyId);
+        }
+        return self.getTrackingSessionRtdb(emergencyId);
+      },
+
+      async saveTrackingSessionRtdb(emergencyId, data) {
+        rtdbOverlay.set(emergencyId, data);
+        deferredRtdbOps.push(() => self.saveTrackingSessionRtdb(emergencyId, data));
+        return data;
+      },
+
+      async patchTrackingSessionRtdb(emergencyId, patchFn) {
+        const current = rtdbOverlay.has(emergencyId)
+          ? rtdbOverlay.get(emergencyId) || {}
+          : (await self.getTrackingSessionRtdb(emergencyId)) || {};
+        const next = patchFn(current);
+        rtdbOverlay.set(emergencyId, next);
+        deferredRtdbOps.push(() => self.patchTrackingSessionRtdb(emergencyId, patchFn));
+        return next;
+      },
+
+      async purgeTrackingCoordinatesRtdb(emergencyId) {
+        if (rtdbOverlay.has(emergencyId)) {
+          const prev = rtdbOverlay.get(emergencyId) || {};
+          const { current: _c, samples: _s, ...rest } = prev;
+          rtdbOverlay.set(emergencyId, rest);
+        }
+        deferredRtdbOps.push(() => self.purgeTrackingCoordinatesRtdb(emergencyId));
+        return true;
+      },
+    };
+
+    return txProxy;
   }
 
   async getUser(uid) {
@@ -301,9 +606,14 @@ export class FirebaseAdminBackendStorage {
   }
 
   async patchTrackingSessionRtdb(emergencyId, patchFn) {
+    const sessionRef = this.database.ref(`trackingSessions/${emergencyId}`);
+    if (typeof sessionRef.transaction === 'function') {
+      const txResult = await sessionRef.transaction((current) => patchFn(current || {}));
+      return txResult?.snapshot?.val?.() ?? null;
+    }
     const current = (await this.getTrackingSessionRtdb(emergencyId)) || {};
     const next = patchFn(current);
-    await this.database.ref(`trackingSessions/${emergencyId}`).update(next);
+    await sessionRef.update(next);
     return next;
   }
 

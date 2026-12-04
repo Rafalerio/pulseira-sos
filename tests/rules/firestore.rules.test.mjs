@@ -605,7 +605,7 @@ describe('Cloud Firestore Security Rules — Pulseira SOS (Etapa 05.1 — Contra
         }),
       );
 
-      // Rejeita schema pollution e tentativa de configurar retenção (política fixa de 96h)
+      // Rejeita schema pollution e tentativa de configurar retenção (política fixa de 24h)
       await assertFails(
         updateDoc(doc(dbA, 'users', USER_A), {
           role: 'admin',
@@ -727,6 +727,11 @@ describe('Cloud Firestore Security Rules — Pulseira SOS (Etapa 05.1 — Contra
           firebase: { sign_in_provider: 'anonymous' },
         })
         .firestore();
+      const customCtx = testEnv
+        .authenticatedContext('custom-user-1', {
+          firebase: { sign_in_provider: 'custom' },
+        })
+        .firestore();
 
       await assertFails(getDoc(doc(contactCtx, 'users', USER_A)));
       await assertFails(getDoc(doc(contactCtx, 'devices', 'WRIST-A1')));
@@ -739,6 +744,11 @@ describe('Cloud Firestore Security Rules — Pulseira SOS (Etapa 05.1 — Contra
       );
       await assertFails(
         setDoc(doc(anonCtx, 'users', 'anon-user-1'), makeUserDoc('anon-user-1', 'anon@example.test')),
+      );
+      await assertFails(getDoc(doc(customCtx, 'users', USER_A)));
+      await assertFails(getDoc(doc(customCtx, 'emergencySessions', 'em-a1')));
+      await assertFails(
+        setDoc(doc(customCtx, 'users', 'custom-user-1'), makeUserDoc('custom-user-1', 'custom@example.test')),
       );
     });
 

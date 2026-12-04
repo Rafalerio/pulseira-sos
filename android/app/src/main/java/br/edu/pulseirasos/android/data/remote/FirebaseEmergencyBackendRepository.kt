@@ -200,6 +200,8 @@ class AndroidFirebaseRealtimeSessionClient(
         }.getOrNull()
     }
 
+    internal fun resolvedFirebaseAuthOrNull(): FirebaseAuth? = firebaseAuth
+
     override val isConfigured: Boolean
         get() = !runtimeConfig.isDemoMode && resolvedFirebaseApp != null && firebaseAuth != null && firebaseDatabase != null
 

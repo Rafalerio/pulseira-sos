@@ -561,7 +561,9 @@ async function resolveFirebaseDatabase(useEmulator, emulatorNamespace) {
     };
   }
 
-  if (!firebaseConfig || (!firebaseConfig.databaseURL && !firebaseConfig.projectId)) {
+  const apiKeyStr = String(firebaseConfig?.apiKey || '').trim();
+  const hasUsableApiKey = Boolean(apiKeyStr) && !apiKeyStr.startsWith('<');
+  if (!firebaseConfig || !hasUsableApiKey || (!firebaseConfig.databaseURL && !firebaseConfig.projectId)) {
     return null;
   }
 

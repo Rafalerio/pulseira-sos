@@ -17,8 +17,10 @@ import br.edu.pulseirasos.android.core.notification.SosNotificationController
 import br.edu.pulseirasos.android.data.local.SosDatabase
 import br.edu.pulseirasos.android.data.remote.AndroidFirebaseRealtimeSessionClient
 import br.edu.pulseirasos.android.data.remote.FirebaseEmergencyBackendRepository
+import br.edu.pulseirasos.android.data.remote.FirebaseOwnerAuthRepository
 import br.edu.pulseirasos.android.data.remote.FirebaseRealtimeSessionClient
 import br.edu.pulseirasos.android.data.remote.HttpUrlConnectionTrustedBackendApiClient
+import br.edu.pulseirasos.android.data.remote.OwnerAuthRepository
 import br.edu.pulseirasos.android.data.remote.TrustedBackendApiClient
 import br.edu.pulseirasos.android.domain.repository.ContactVerificationContract
 import br.edu.pulseirasos.android.data.repository.RoomContactRepository
@@ -53,8 +55,9 @@ class AppContainer(
     private val appScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     private val baseRuntimeConfig: AppRuntimeConfig = AppRuntimeConfig.fromBuildConfig(context)
-    private val firebaseRealtimeClient: FirebaseRealtimeSessionClient =
+    private val androidFirebaseRealtimeClient: AndroidFirebaseRealtimeSessionClient =
         AndroidFirebaseRealtimeSessionClient(context, baseRuntimeConfig)
+    private val firebaseRealtimeClient: FirebaseRealtimeSessionClient = androidFirebaseRealtimeClient
     private val trustedBackendApiClient: TrustedBackendApiClient = HttpUrlConnectionTrustedBackendApiClient(
         baseUrlRaw = baseRuntimeConfig.trustedBackendBaseUrl,
         allowHttpLocalDev = br.edu.pulseirasos.android.BuildConfig.DEBUG,
@@ -64,6 +67,11 @@ class AppContainer(
         backendConfigured = !baseRuntimeConfig.isDemoMode &&
             firebaseRealtimeClient.isConfigured &&
             trustedBackendApiClient.isConfigured,
+    )
+
+    val ownerAuthRepository: OwnerAuthRepository = FirebaseOwnerAuthRepository(
+        isDemoMode = runtimeConfig.isDemoMode,
+        authProvider = { androidFirebaseRealtimeClient.resolvedFirebaseAuthOrNull() },
     )
 
     val permissionStatusProvider: PermissionStatusProvider = PermissionStatusProvider(context)

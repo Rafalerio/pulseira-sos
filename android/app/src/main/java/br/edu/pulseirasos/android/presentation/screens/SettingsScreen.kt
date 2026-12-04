@@ -3,21 +3,34 @@ package br.edu.pulseirasos.android.presentation.screens
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Login
+import androidx.compose.material.icons.automirrored.rounded.Logout
+import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.Bluetooth
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.Notifications
+import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Watch
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import br.edu.pulseirasos.android.BuildConfig
 import br.edu.pulseirasos.android.domain.model.PairedDevice
@@ -28,6 +41,7 @@ import br.edu.pulseirasos.android.presentation.ui.BadgeTone
 import br.edu.pulseirasos.android.presentation.ui.ExpandableTechnicalSection
 import br.edu.pulseirasos.android.presentation.ui.FeedbackBanner
 import br.edu.pulseirasos.android.presentation.ui.InfoRow
+import br.edu.pulseirasos.android.presentation.ui.PrimaryActionButton
 import br.edu.pulseirasos.android.presentation.ui.SecondaryActionButton
 import br.edu.pulseirasos.android.presentation.ui.SectionCard
 import br.edu.pulseirasos.android.presentation.ui.SosFormatters
@@ -44,8 +58,13 @@ fun SettingsScreen(
     onOpenDevice: () -> Unit = {},
     onOpenPermissions: () -> Unit = {},
     onOpenLocationVerification: () -> Unit = {},
+    onSignInWithEmail: (String, String) -> Unit = { _, _ -> },
+    onCreateAccountWithEmail: (String, String) -> Unit = { _, _ -> },
+    onSignOutOwner: () -> Unit = {},
 ) {
     val cfg = uiState.runtimeConfig
+    var authEmail by rememberSaveable { mutableStateOf("") }
+    var authPassword by rememberSaveable { mutableStateOf("") }
 
     Column(
         modifier = modifier
@@ -55,6 +74,100 @@ fun SettingsScreen(
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         Text("Ajustes", style = MaterialTheme.typography.titleLarge, color = SosTextPrimary)
+
+        if (!cfg.isDemoMode) {
+            val auth = uiState.authState
+            SectionCard(
+                title = "Conta do proprietário",
+                icon = Icons.Rounded.AccountCircle,
+                badge = {
+                    StatusBadge(
+                        label = when {
+                            !auth.isFirebaseConfigured -> "Pendente"
+                            auth.isSignedIn -> "Conectada"
+                            else -> "Desconectada"
+                        },
+                        tone = when {
+                            !auth.isFirebaseConfigured -> BadgeTone.WARNING
+                            auth.isSignedIn -> BadgeTone.OK
+                            else -> BadgeTone.WARNING
+                        },
+                    )
+                },
+            ) {
+                uiState.authFeedback?.let { feedback ->
+                    FeedbackBanner(
+                        message = feedback,
+                        tone = if (uiState.authFeedbackIsError) BadgeTone.DANGER else BadgeTone.OK,
+                    )
+                }
+
+                when {
+                    !auth.isFirebaseConfigured -> {
+                        Text(
+                            text = "Firebase ainda não configurado neste build. Adicione android/app/google-services.json ou configure android/local.properties para autenticar o proprietário.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = SosTextSecondary,
+                        )
+                    }
+
+                    auth.isSignedIn -> {
+                        InfoRow("E-mail", auth.email ?: "Conta autenticada")
+                        auth.providerId?.let { provider ->
+                            InfoRow("Provedor", provider)
+                        }
+                        SecondaryActionButton(
+                            text = "Sair da conta",
+                            icon = Icons.AutoMirrored.Rounded.Logout,
+                            enabled = !uiState.authBusy,
+                            onClick = {
+                                authPassword = ""
+                                onSignOutOwner()
+                            },
+                        )
+                    }
+
+                    else -> {
+                        Text(
+                            text = "Entre com sua conta Firebase (e-mail e senha) para habilitar sessões SOS reais, cadastro de dispositivos e alertas por e-mail.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = SosTextSecondary,
+                        )
+                        OutlinedTextField(
+                            value = authEmail,
+                            onValueChange = { authEmail = it },
+                            label = { Text("E-mail") },
+                            singleLine = true,
+                            enabled = !uiState.authBusy,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        OutlinedTextField(
+                            value = authPassword,
+                            onValueChange = { authPassword = it },
+                            label = { Text("Senha") },
+                            singleLine = true,
+                            enabled = !uiState.authBusy,
+                            visualTransformation = PasswordVisualTransformation(),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        PrimaryActionButton(
+                            text = if (uiState.authBusy) "Autenticando..." else "Entrar",
+                            icon = Icons.AutoMirrored.Rounded.Login,
+                            enabled = !uiState.authBusy && authEmail.isNotBlank() && authPassword.isNotBlank(),
+                            onClick = { onSignInWithEmail(authEmail, authPassword) },
+                        )
+                        SecondaryActionButton(
+                            text = "Criar conta",
+                            icon = Icons.Rounded.PersonAdd,
+                            enabled = !uiState.authBusy && authEmail.isNotBlank() && authPassword.length >= 6,
+                            onClick = { onCreateAccountWithEmail(authEmail, authPassword) },
+                        )
+                    }
+                }
+            }
+        }
 
         SectionCard(
             title = "Pulseira",
@@ -212,6 +325,7 @@ fun SettingsScreen(
             ) {
                 InfoRow("Variante", cfg.buildModeLabel)
                 InfoRow("Protocolo serial", "v${cfg.protocolVersion}")
+                InfoRow("Projeto Firebase", cfg.firebaseProjectId.ifBlank { "Não definido" })
                 InfoRow("Backend confiável", if (cfg.backendConfigured) "Configurado" else "Pendente")
                 InfoRow("Firebase RTDB", if (cfg.firebaseDatabaseUrl.isNotBlank()) "Configurado" else "Pendente")
             }

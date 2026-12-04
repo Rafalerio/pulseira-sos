@@ -33,6 +33,10 @@ val hasGoogleServicesJson = listOf(
 
 if (hasGoogleServicesJson) {
     apply(plugin = "com.google.gms.google-services")
+    // A variante demo opera 100% offline/local e não precisa estar registrada no google-services.json.
+    tasks.matching { it.name.contains("DemoGoogleServices") }.configureEach {
+        enabled = false
+    }
 }
 
 val configuredBackendBaseUrl = readConfigProp("pulseiraSos.backendBaseUrl", "UNCONFIGURED")
@@ -41,7 +45,7 @@ val configuredWebPortalUrl = readConfigProp(
     "https://pulseira-sos.web.app",
 )
 val configuredFirebaseDbUrl = readConfigProp("pulseiraSos.firebase.databaseUrl", "")
-val configuredFirebaseProjectId = readConfigProp("pulseiraSos.firebase.projectId", "")
+val configuredFirebaseProjectId = readConfigProp("pulseiraSos.firebase.projectId", "pulseira-sos")
 val configuredFirebaseAppId = readConfigProp("pulseiraSos.firebase.appId", "")
 val configuredFirebaseApiKey = readConfigProp("pulseiraSos.firebase.apiKey", "")
 val configuredFirebaseEmulatorHost = readConfigProp("pulseiraSos.firebase.emulatorHost", "")

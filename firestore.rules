@@ -7,15 +7,16 @@ service cloud.firestore {
     // Assumed Data Model — Pulseira SOS (Etapa 05.1 — Contrato v1.2 PHONE)
     // ===============================================================
     //
-    // Referência: Docs/Pulseira_SOS_Android_v1.2.md + Docs/Pulseira_SOS_Backend_Firebase_Etapa01.md
-    //   - A pulseira (Arduino Uno R3 + módulo BLE externo) NÃO possui GNSS nem envia coordenadas.
+    // Referência: Docs/ARQUITETURA_E_CONTRATOS.md + Docs/Pulseira_SOS_Backend_Firebase_Etapa01.md
+    //   - A pulseira física (Arduino + módulo HC-06 via Bluetooth Classic SPP/RFCOMM) NÃO possui GNSS nem envia coordenadas.
     //   - A localização compartilhada é exclusivamente a do smartphone Android associado (PHONE),
     //     coletada e transmitida apenas durante sessão SOS previamente criada e ativa.
     //   - Aplicativo Android e Portal Web são tratados como CLIENTES NÃO CONFIÁVEIS.
     //   - DEMO / MOCK permanece local no aplicativo Android e não publica no Firebase real.
-    //   - Plano atual: Firebase Spark (operações privilegiadas em backend externo via Admin SDK).
-    //   - Política de retenção de coordenadas: FIXA em 96 horas após `endedAt`
-    //     (calculada exclusivamente no RTDB como `endedAt + 96h` e NÃO configurável pelo cliente).
+    //   - Operações privilegiadas (criação/encerramento definitivo de sessão, tokens, fila de e-mail, auditoria)
+    //     ocorrem exclusivamente no backend Node.js via Firebase Admin SDK.
+    //   - Política de retenção de coordenadas: FIXA em 24 horas após `endedAt`
+    //     (calculada exclusivamente no backend como `endedAt + 24h` e NÃO configurável pelo cliente).
     //   - Amostras contínuas de `PhoneLocationSample` ficam EXCLUSIVAMENTE no Realtime Database.
     //   - Regras de segurança NÃO executam exclusão física automática de documentos.
     //
@@ -36,7 +37,8 @@ service cloud.firestore {
     //   - contactId: string (required, immutable, == docId, 1..64)
     //   - ownerId: string (required, immutable, == userId == request.auth.uid)
     //   - name: string (required, 1..100)
-    //   - phoneE164: string (required, E.164 ^\+[1-9]\d{7,14}$, 9..16)
+    //   - email: string (optional, valid email, 3..254 — ao menos email ou phoneE164 obrigatório)
+    //   - phoneE164: string (optional, E.164 ^\+[1-9]\d{7,14}$, 9..16)
     //   - isVerified: bool (required, false no create, immutable para clientes; exclusivo backend)
     //   - notificationOptIn: bool (required)
     //   - isPrimary: bool (required)
@@ -58,7 +60,7 @@ service cloud.firestore {
     //   - createdAt: timestamp (required, immutable, == request.time no create)
     //   - updatedAt: timestamp (required, == request.time)
     //
-    // Collection: sosEvents (chave de idempotência do acionamento BLE — sem coordenadas)
+    // Collection: sosEvents (chave de idempotência do acionamento Bluetooth SPP — sem coordenadas)
     // Document ID: {eventId}
     // Fields:
     //   - eventId: string (required, immutable, == docId, 1..64)
@@ -98,7 +100,7 @@ service cloud.firestore {
     //   - expiresAt: timestamp (required, immutable, startedAt < expiresAt <= startedAt + 60m)
     //   - closeRequestedAt: timestamp (optional, == request.time quando cliente solicita CLOSING, imutável após gravado)
     //   - endedAt: timestamp (optional, exclusivo backend — proibido para clientes)
-    //   - coordinateRetentionUntil: timestamp (optional, exclusivo backend — == endedAt + 96h)
+    //   - coordinateRetentionUntil: timestamp (optional, exclusivo backend — == endedAt + 24h)
     //   - updatedAt: timestamp (required, == request.time em updates do cliente)
     //
     // Collection: trackingTokens
@@ -114,7 +116,8 @@ service cloud.firestore {
         (!('role' in request.auth.token) || request.auth.token.role != 'tracking_contact') &&
         (!('firebase' in request.auth.token) ||
           !('sign_in_provider' in request.auth.token.firebase) ||
-          request.auth.token.firebase.sign_in_provider != 'anonymous');
+          (request.auth.token.firebase.sign_in_provider != 'anonymous' &&
+           request.auth.token.firebase.sign_in_provider != 'custom'));
     }
 
     function isSafeIdentifier(val) {

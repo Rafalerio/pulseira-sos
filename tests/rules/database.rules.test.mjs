@@ -364,7 +364,7 @@ describe('Realtime Database Security Rules — Pulseira SOS (Etapa 05.1 — Phon
     });
   });
 
-  describe('4. Encerramento, revogação imediata e retenção fixa de 96 horas (endedAt + 96h)', () => {
+  describe('4. Encerramento, revogação imediata e retenção fixa de 24 horas (endedAt + 24h)', () => {
     it('revoga imediatamente o contato externo ao entrar em CLOSING, bloqueia escrita, protege endedAt/retenção e rejeita timestamps pós-encerramento', async () => {
       await seedTrackingSession();
       const dbA = testEnv.authenticatedContext(USER_A).database();

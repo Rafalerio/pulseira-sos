@@ -335,6 +335,7 @@ fun SosRootApp(container: AppContainer) {
                                 runtimeConfig = container.runtimeConfig,
                                 permissionStatusProvider = container.permissionStatusProvider,
                                 connectivityStatusProvider = container.connectivityStatusProvider,
+                                ownerAuthRepository = container.ownerAuthRepository,
                             )
                         },
                     )
@@ -347,6 +348,9 @@ fun SosRootApp(container: AppContainer) {
                         onOpenDevice = { navigateToTopLevel(SosDestination.DEVICE) },
                         onOpenPermissions = { navController.navigate(SosDestination.ONBOARDING.route) },
                         onOpenLocationVerification = { navigateToTopLevel(SosDestination.EMERGENCY) },
+                        onSignInWithEmail = vm::signInWithEmail,
+                        onCreateAccountWithEmail = vm::createAccountWithEmail,
+                        onSignOutOwner = vm::signOutOwner,
                     )
                 }
             }

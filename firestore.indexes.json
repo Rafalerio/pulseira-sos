@@ -20,9 +20,25 @@
       "collectionGroup": "sosEvents",
       "queryScope": "COLLECTION",
       "fields": [
+        { "fieldPath": "deviceId", "order": "ASCENDING" },
+        { "fieldPath": "deviceSequence", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "sosEvents",
+      "queryScope": "COLLECTION",
+      "fields": [
         { "fieldPath": "ownerId", "order": "ASCENDING" },
         { "fieldPath": "deviceId", "order": "ASCENDING" },
         { "fieldPath": "deviceSequence", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "auditEvents",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "emergencyId", "order": "ASCENDING" },
+        { "fieldPath": "occurredAtMs", "order": "DESCENDING" }
       ]
     },
     {

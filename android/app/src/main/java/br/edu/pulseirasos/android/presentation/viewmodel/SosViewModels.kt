@@ -13,6 +13,8 @@ import br.edu.pulseirasos.android.core.location.SosLocationCaptureSnapshot
 import br.edu.pulseirasos.android.core.location.SosLocationCoordinator
 import br.edu.pulseirasos.android.core.notification.SosNotificationController
 import br.edu.pulseirasos.android.core.notification.SosNotificationSnapshot
+import br.edu.pulseirasos.android.data.remote.OwnerAuthRepository
+import br.edu.pulseirasos.android.data.remote.OwnerAuthState
 import br.edu.pulseirasos.android.domain.model.ConnectionState
 import br.edu.pulseirasos.android.domain.model.EmergencyContact
 import br.edu.pulseirasos.android.domain.model.EmergencySession
@@ -1291,27 +1293,116 @@ data class SettingsUiState(
     val runtimeConfig: AppRuntimeConfig,
     val permissions: PermissionSnapshot,
     val connectivity: ConnectivitySnapshot,
+    val authState: OwnerAuthState = OwnerAuthState(),
+    val authBusy: Boolean = false,
+    val authFeedback: String? = null,
+    val authFeedbackIsError: Boolean = false,
 )
 
 class SettingsViewModel(
     private val runtimeConfig: AppRuntimeConfig,
     private val permissionStatusProvider: PermissionStatusProvider,
     private val connectivityStatusProvider: ConnectivityStatusProvider,
+    private val ownerAuthRepository: OwnerAuthRepository? = null,
 ) : ViewModel() {
     private val _uiState = MutableStateFlow(
         SettingsUiState(
             runtimeConfig = runtimeConfig,
             permissions = permissionStatusProvider.currentSnapshot(),
             connectivity = connectivityStatusProvider.currentSnapshot(),
+            authState = ownerAuthRepository?.observeAuthState()?.value
+                ?: OwnerAuthState(isDemoMode = runtimeConfig.isDemoMode),
         ),
     )
     val uiState: StateFlow<SettingsUiState> = _uiState.asStateFlow()
 
+    init {
+        ownerAuthRepository?.let { repo ->
+            viewModelScope.launch {
+                repo.observeAuthState().collect { auth ->
+                    _uiState.value = _uiState.value.copy(authState = auth)
+                }
+            }
+        }
+    }
+
     fun refresh() {
-        _uiState.value = SettingsUiState(
+        ownerAuthRepository?.refreshState()
+        _uiState.value = _uiState.value.copy(
             runtimeConfig = runtimeConfig,
             permissions = permissionStatusProvider.currentSnapshot(),
             connectivity = connectivityStatusProvider.currentSnapshot(),
+            authState = ownerAuthRepository?.observeAuthState()?.value ?: _uiState.value.authState,
+        )
+    }
+
+    fun signInWithEmail(email: String, password: String) {
+        val repo = ownerAuthRepository ?: return
+        viewModelScope.launch {
+            _uiState.value = _uiState.value.copy(authBusy = true, authFeedback = null, authFeedbackIsError = false)
+            val result = repo.signInWithEmailAndPassword(email, password)
+            _uiState.value = result.fold(
+                onSuccess = { state ->
+                    _uiState.value.copy(
+                        authState = state,
+                        authBusy = false,
+                        authFeedback = "Conta conectada com sucesso.",
+                        authFeedbackIsError = false,
+                    )
+                },
+                onFailure = { err ->
+                    _uiState.value.copy(
+                        authBusy = false,
+                        authFeedback = err.message ?: "Não foi possível entrar na conta.",
+                        authFeedbackIsError = true,
+                    )
+                },
+            )
+        }
+    }
+
+    fun createAccountWithEmail(email: String, password: String) {
+        val repo = ownerAuthRepository ?: return
+        viewModelScope.launch {
+            _uiState.value = _uiState.value.copy(authBusy = true, authFeedback = null, authFeedbackIsError = false)
+            val result = repo.createAccountWithEmailAndPassword(email, password)
+            _uiState.value = result.fold(
+                onSuccess = { state ->
+                    _uiState.value.copy(
+                        authState = state,
+                        authBusy = false,
+                        authFeedback = "Conta criada e conectada com sucesso.",
+                        authFeedbackIsError = false,
+                    )
+                },
+                onFailure = { err ->
+                    _uiState.value.copy(
+                        authBusy = false,
+                        authFeedback = err.message ?: "Não foi possível criar a conta.",
+                        authFeedbackIsError = true,
+                    )
+                },
+            )
+        }
+    }
+
+    fun signOutOwner() {
+        val repo = ownerAuthRepository ?: return
+        val result = repo.signOut()
+        _uiState.value = result.fold(
+            onSuccess = {
+                _uiState.value.copy(
+                    authState = repo.observeAuthState().value,
+                    authFeedback = "Sessão da conta encerrada.",
+                    authFeedbackIsError = false,
+                )
+            },
+            onFailure = { err ->
+                _uiState.value.copy(
+                    authFeedback = err.message ?: "Não foi possível encerrar a sessão.",
+                    authFeedbackIsError = true,
+                )
+            },
         )
     }
 }
