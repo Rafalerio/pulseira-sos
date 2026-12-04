@@ -79,6 +79,9 @@ test('Firebase REST runtime validates ID tokens and signs Firebase Custom Tokens
       assert.equal(query.structuredQuery.from[0].collectionId, 'contacts');
       return makeResponse([]);
     }
+    if (target.includes('/documents:rollback')) {
+      return makeResponse({});
+    }
     if (target.includes('/documents:commit')) {
       return makeResponse({ writeResults: [] });
     }
