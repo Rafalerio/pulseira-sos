@@ -1,3 +1,4 @@
+import { FirebaseAdminBackendStorage, FirebaseWorkerTimestamp } from "./firebaseRestStorage.mjs";
 const FIRESTORE_SCOPE = "https://www.googleapis.com/auth/datastore";
 const RTDB_SCOPE = "https://www.googleapis.com/auth/firebase.database";
 const CLOUD_SCOPE = "https://www.googleapis.com/auth/cloud-platform";
@@ -316,7 +317,7 @@ class GoogleServiceAccount {
     const now = Math.floor(Date.now() / 1000);
     if (this.token && this.tokenExpiresAt - now > 60) return this.token;
     const assertion = await this.signJwt({
-      iss: this.email, scope: [FIRESTORE_SCOPE, RTDB_SCOPE, CLOUD_SCOPE].join(" "),
+      iss: this.email, scope: [FIRESTORE_SCOPE, RTDB_SCOPE, CLOUD_SCOPE, "https://www.googleapis.com/auth/userinfo.email"].join(" "),
       aud: OAUTH_TOKEN_URL, iat: now, exp: now + 3600,
     });
     const response = await fetch(OAUTH_TOKEN_URL, {
@@ -359,7 +360,8 @@ async function verifyIdToken(token, projectId, webApiKey) {
       claims.aud !== projectId || claims.iss !== "https://securetoken.google.com/" + projectId ||
       typeof claims.sub !== "string" || !claims.sub || claims.sub.length > 128 ||
       !Number.isFinite(claims.exp) || claims.exp <= now ||
-      !Number.isFinite(claims.iat) || claims.iat > now + 300) {
+      !Number.isFinite(claims.iat) || claims.iat > now + 300 ||
+      !Number.isFinite(claims.auth_time) || claims.auth_time > now + 300) {
     throw new Error("Claims do token Firebase inválidas");
   }
   const keys = await getFirebaseKeys();
@@ -401,11 +403,10 @@ export async function createFirebaseWorkerRuntime(env) {
   const databaseUrl = String(env.FIREBASE_DATABASE_URL || ("https://" + projectId + "-default-rtdb.firebaseio.com")).trim();
   if (!databaseUrl.startsWith("https://")) throw new Error("FIREBASE_DATABASE_URL deve utilizar HTTPS");
 
-  const { FirebaseAdminBackendStorage } = await import("./firebaseRestStorage.mjs");
   const storage = new FirebaseAdminBackendStorage({
     firestore: new FirestoreRestCompat(projectId, () => google.accessToken()),
     database: new RtdbRestCompat(databaseUrl, () => google.accessToken()),
-    Timestamp: null,
+    Timestamp: FirebaseWorkerTimestamp,
   });
   return {
     storage,
