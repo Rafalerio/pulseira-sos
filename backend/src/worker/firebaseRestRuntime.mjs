@@ -362,7 +362,13 @@ async function getFirebaseKeys() {
   if (firebaseKeys && Date.now() < firebaseKeysUntil) return firebaseKeys;
   const response = await fetch(FIREBASE_CERTS_URL);
   if (!response.ok) throw new Error("Falha ao obter certificados do Firebase Auth");
-  firebaseKeys = await response.json();
+  const keySet = await response.json();
+  if (!Array.isArray(keySet.keys)) {
+    throw new Error("Resposta JWKS do Firebase Auth está em formato inválido");
+  }
+  firebaseKeys = Object.fromEntries(
+    keySet.keys.filter((key) => key && typeof key.kid === "string").map((key) => [key.kid, key]),
+  );
   const cache = response.headers.get("Cache-Control") || "";
   const match = cache.match(/max-age=(\d+)/i);
   firebaseKeysUntil = Date.now() + Math.max(60, match ? Number(match[1]) : 300) * 1000;
