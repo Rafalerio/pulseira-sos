@@ -17,10 +17,13 @@ import {
 } from 'https://www.gstatic.com/firebasejs/12.0.0/firebase-database.js';
 import {
   TOKEN_REGEX,
+  classifyLocationFreshness,
   exchangeTokenForSession,
+  fetchTrackingSnapshot,
   isServiceStatusSessionActive,
   parseAccessContextFromLocationLike,
   resolveBackendBaseUrl,
+  sanitizePublicDeviceLabel,
 } from './portal-session-client.js';
 
 const MAX_TRAIL_POINTS = 200;
@@ -41,6 +44,8 @@ let ageTickerId = null;
 let lastSampleTimestampMs = null;
 let lastSeenSequence = null;
 let lastPhoneLocationState = null;
+let latestLiveSample = null;
+let lastSessionMetadata = null;
 
 // Estado exclusivo do modo demonstração explícito (#demo=1)
 let isDemoMode = false;
@@ -203,6 +208,8 @@ function cleanupRealtimeSubscriptions() {
     clearInterval(ageTickerId);
     ageTickerId = null;
   }
+  latestLiveSample = null;
+  lastSessionMetadata = null;
   if (activeAuthInstance?.currentUser) {
     signOut(activeAuthInstance).catch(() => {
       // ignora erro de signOut na limpeza
@@ -285,6 +292,14 @@ function startAgeTicker() {
   ageTickerId = setInterval(() => {
     if (lastSampleTimestampMs && hasAuthorizedActiveSession) {
       lastUpdatedHeader.textContent = formatRelativeAge(lastSampleTimestampMs);
+      if (!isDemoMode && latestLiveSample && classifyLocationFreshness(latestLiveSample) === 'STALE') {
+        if (lastSessionMetadata) {
+          applyLiveSessionMetadata(lastSessionMetadata);
+        } else {
+          locationStatusValue.textContent = 'Última posição conhecida (sem atualização recente)';
+        }
+        originTextSpan.textContent = 'última posição conhecida';
+      }
     }
   }, 1000);
 }
@@ -310,45 +325,57 @@ function mapPhoneLocationStateLabel(state) {
   }
 }
 
-function applyLiveSessionMetadata(sessionData, fallbackDeviceId = null) {
-  const effectiveDeviceId = sessionData.deviceId || fallbackDeviceId || 'Pulseira SOS';
-  const braceletLabel = sessionData.deviceName
-    ? `${sessionData.deviceName} (${effectiveDeviceId})`
-    : effectiveDeviceId;
+function applyLiveSessionMetadata(sessionData) {
+  lastSessionMetadata = sessionData;
+  const safeDeviceLabel = sanitizePublicDeviceLabel(
+    sessionData.deviceName || sessionData.deviceLabel,
+  );
   const batteryText =
     typeof sessionData.batteryPercentage === 'number'
       ? ` • Bateria ${sessionData.batteryPercentage}%`
       : '';
 
-  braceletIdLabel.textContent = effectiveDeviceId;
-  braceletTileValue.textContent = `${braceletLabel}${batteryText}`;
+  braceletIdLabel.textContent = safeDeviceLabel;
+  braceletTileValue.textContent = `${safeDeviceLabel}${batteryText}`;
 
-  const phoneState = sessionData.phoneLocationState || 'WAITING_PROVIDER';
-  locationStatusValue.textContent = mapPhoneLocationStateLabel(phoneState);
+  const freshness = !isDemoMode && latestLiveSample
+    ? classifyLocationFreshness(latestLiveSample)
+    : currentCoords
+      ? 'CURRENT'
+      : 'PENDING';
+  const rawPhoneState = sessionData.phoneLocationState || 'WAITING_PROVIDER';
+  const effectivePhoneState =
+    freshness === 'STALE' && rawPhoneState === 'VALID' ? 'STALE' : rawPhoneState;
+  locationStatusValue.textContent = mapPhoneLocationStateLabel(effectivePhoneState);
 
-  if (phoneState !== lastPhoneLocationState) {
-    lastPhoneLocationState = phoneState;
-    if (phoneState === 'PROVIDER_DISABLED') {
+  if (effectivePhoneState !== lastPhoneLocationState) {
+    lastPhoneLocationState = effectivePhoneState;
+    if (effectivePhoneState === 'PROVIDER_DISABLED') {
       addLogEvent('Aviso: GPS/localização foi desativado no smartphone associado.');
-    } else if (phoneState === 'PERMISSION_DENIED') {
+    } else if (effectivePhoneState === 'PERMISSION_DENIED') {
       addLogEvent('Aviso: permissão de localização indisponível no smartphone associado.');
-    } else if (phoneState === 'WAITING_PROVIDER' && !currentCoords) {
+    } else if (effectivePhoneState === 'STALE' && currentCoords) {
+      addLogEvent('Aviso: sem nova atualização de GPS há mais de 2 minutos; exibindo última posição conhecida.');
+    } else if (effectivePhoneState === 'WAITING_PROVIDER' && !currentCoords) {
       addLogEvent('Sessão SOS conectada; aguardando primeira coordenada GPS do smartphone.');
     }
   }
 
   const isDegradedLocation =
-    phoneState === 'PROVIDER_DISABLED' ||
-    phoneState === 'PERMISSION_DENIED' ||
-    phoneState === 'UNAVAILABLE' ||
-    phoneState === 'STALE';
+    effectivePhoneState === 'PROVIDER_DISABLED' ||
+    effectivePhoneState === 'PERMISSION_DENIED' ||
+    effectivePhoneState === 'UNAVAILABLE' ||
+    effectivePhoneState === 'STALE' ||
+    freshness === 'STALE';
 
   if (isDegradedLocation) {
     alertHeader.className = 'status-header is-warning';
     headerStatusText.textContent = currentCoords
-      ? 'SOS ativo — sinal GPS degradado'
+      ? freshness === 'STALE'
+        ? 'SOS ativo — última posição conhecida'
+        : 'SOS ativo — sinal GPS degradado'
       : 'SOS ativo — aguardando GPS do celular';
-    deviceStateBadge.textContent = 'Sinal degradado';
+    deviceStateBadge.textContent = freshness === 'STALE' ? 'Sinal desatualizado' : 'Sinal degradado';
     deviceStateBadge.className = 'badge badge-warning';
   } else {
     alertHeader.className = 'status-header is-active';
@@ -358,7 +385,7 @@ function applyLiveSessionMetadata(sessionData, fallbackDeviceId = null) {
   }
 
   linkStatusValue.textContent = 'Ativo (restrito)';
-  sessionSummarySubtitle.textContent = `Sessão ${sessionData.emergencyId || ''} em acompanhamento`;
+  sessionSummarySubtitle.textContent = 'Acompanhamento autorizado de emergência em andamento';
   mapRevokedOverlay.hidden = true;
 
   if (typeof sessionData.expiresAt === 'number') {
@@ -392,6 +419,10 @@ function applyLiveSample(sample, isSimulation = false) {
 
   currentCoords = [lat, lng];
   lastSampleTimestampMs = sampleTimeMs;
+  if (!isSimulation) {
+    latestLiveSample = sample;
+  }
+  const freshness = isSimulation ? 'CURRENT' : classifyLocationFreshness(sample);
 
   ensureMapInitialized(currentCoords, 17);
 
@@ -433,9 +464,19 @@ function applyLiveSample(sample, isSimulation = false) {
 
   latValueEl.textContent = lat.toFixed(6);
   lngValueEl.textContent = lng.toFixed(6);
-  coordsSubtitle.textContent = `Capturada às ${new Date(sampleTimeMs).toLocaleTimeString('pt-BR')}`;
+  coordsSubtitle.textContent =
+    freshness === 'STALE'
+      ? `Última posição conhecida às ${new Date(sampleTimeMs).toLocaleTimeString('pt-BR')}`
+      : `Capturada às ${new Date(sampleTimeMs).toLocaleTimeString('pt-BR')}`;
   lastUpdatedHeader.textContent = formatRelativeAge(sampleTimeMs);
-  originTextSpan.textContent = isSimulation ? 'simulação local' : 'GPS real do celular';
+  originTextSpan.textContent = isSimulation
+    ? 'simulação local'
+    : freshness === 'STALE'
+      ? 'última posição conhecida'
+      : 'GPS real do celular';
+  if (!isSimulation && lastSessionMetadata) {
+    applyLiveSessionMetadata(lastSessionMetadata);
+  }
 
   copyCoordsBtn.disabled = false;
   btnRecenter.disabled = false;
@@ -550,6 +591,96 @@ async function resolveFirebaseDatabase(useEmulator, emulatorNamespace) {
   return { auth, db };
 }
 
+async function startBackendSnapshotPollingFlow(backendBaseUrl, token, activateAuthorizedPanel) {
+  let snapshot;
+  try {
+    snapshot = await fetchTrackingSnapshot(backendBaseUrl, token);
+  } catch (err) {
+    const code = String(err?.code || '').toUpperCase();
+    const isRejected =
+      code.includes('TOKEN_') ||
+      code.includes('SESSION_') ||
+      code.includes('INVALID_') ||
+      err?.status === 403 ||
+      err?.status === 400;
+    showRestrictedGate({
+      badgeText: isRejected ? 'Link inválido ou encerrado' : 'Falha de conexão',
+      title: isRejected
+        ? 'Link privado inválido, expirado ou revogado'
+        : 'Não foi possível validar o link no momento',
+      description: isRejected
+        ? 'Esta sessão SOS não existe, atingiu o tempo máximo de validade ou já foi encerrada. Nenhuma localização está disponível.'
+        : 'Verifique sua conexão com a internet e tente validar o link novamente.',
+      allowRetry: !isRejected,
+    });
+    return;
+  }
+
+  if (!isServiceStatusSessionActive(snapshot.serviceStatus)) {
+    showRestrictedGate({
+      badgeText: 'Sessão encerrada',
+      title: 'Link privado expirado ou encerrado',
+      description:
+        'O compartilhamento de localização desta sessão SOS já foi encerrado e o acesso por link foi revogado.',
+      allowRetry: false,
+    });
+    return;
+  }
+
+  const applySnapshotPayload = (payload) => {
+    const svc = payload.serviceStatus || {};
+    const pub = payload.publicStatus || {};
+    applyLiveSessionMetadata({
+      deviceName: svc.deviceName,
+      startedAt: svc.startedAt,
+      expiresAt: svc.expiresAt,
+      phoneLocationState: pub.phoneLocationState || 'WAITING_PROVIDER',
+      batteryPercentage: pub.batteryPercentage,
+    });
+    if (payload.current) {
+      applyLiveSample(payload.current, false);
+    }
+    if (payload.samples) {
+      applyTrailSamples(payload.samples);
+    }
+  };
+
+  activateAuthorizedPanel(snapshot.serviceStatus.startedAt, snapshot.serviceStatus.deviceName);
+  applySnapshotPayload(snapshot);
+
+  let pollFailureLogged = false;
+  const pollTimerId = setInterval(async () => {
+    if (!hasAuthorizedActiveSession) return;
+    try {
+      const nextSnapshot = await fetchTrackingSnapshot(backendBaseUrl, token);
+      pollFailureLogged = false;
+      if (!isServiceStatusSessionActive(nextSnapshot.serviceStatus)) {
+        transitionActiveSessionToClosed('Sessão encerrada — acesso revogado.');
+        return;
+      }
+      applySnapshotPayload(nextSnapshot);
+    } catch (err) {
+      const code = String(err?.code || '').toUpperCase();
+      const isRejected =
+        code.includes('TOKEN_') ||
+        code.includes('SESSION_') ||
+        code.includes('INVALID_') ||
+        err?.status === 403 ||
+        err?.status === 400;
+      if (isRejected) {
+        transitionActiveSessionToClosed(
+          'A sessão SOS foi encerrada ou expirou e o link privado foi revogado imediatamente.',
+        );
+      } else if (!pollFailureLogged) {
+        pollFailureLogged = true;
+        addLogEvent('Oscilação de rede ao consultar atualização; tentando novamente...');
+      }
+    }
+  }, 5000);
+
+  activeListenersCleanup.push(() => clearInterval(pollTimerId));
+}
+
 async function startAuthorizedTokenFlow(token, useEmulator, emulatorNamespace, backendUrlOverride) {
   isDemoMode = false;
   cleanupRealtimeSubscriptions();
@@ -600,14 +731,32 @@ async function startAuthorizedTokenFlow(token, useEmulator, emulatorNamespace, b
     firebaseClients = null;
   }
 
+  const activateAuthorizedPanel = (startedAt, deviceName) => {
+    hasAuthorizedActiveSession = true;
+    latestLiveSample = null;
+    eventLogEl.innerHTML = '';
+    logCounterEl.textContent = '0 registros';
+    coordDisplayRow.hidden = false;
+    revokedCoordsNotice.hidden = true;
+    copyCoordsBtn.hidden = false;
+    copyCoordsBtn.disabled = true;
+    portalFeedbackCard.hidden = true;
+    sessionContentWrapper.hidden = false;
+
+    restrictedGateSection.hidden = true;
+    authorizedMainLayout.hidden = false;
+    headerMetadataGroup.hidden = false;
+
+    ensureMapInitialized();
+    startAgeTicker();
+    addLogEvent(
+      `Acompanhamento autorizado para ${sanitizePublicDeviceLabel(deviceName)}.`,
+      startedAt || Date.now(),
+    );
+  };
+
   if (!firebaseClients || !firebaseClients.db || !firebaseClients.auth) {
-    showRestrictedGate({
-      badgeText: 'Configuração pendente',
-      title: 'Conexão com o Firebase ainda não configurada no portal',
-      description:
-        'Publique o portal via Firebase Hosting (que injeta /__/firebase/init.json automaticamente) ou preencha window.PULSEIRA_FIREBASE_CONFIG em public/firebase-config.js.',
-      allowRetry: true,
-    });
+    await startBackendSnapshotPollingFlow(backendBaseUrl, token, activateAuthorizedPanel);
     return;
   }
 
@@ -637,7 +786,6 @@ async function startAuthorizedTokenFlow(token, useEmulator, emulatorNamespace, b
   }
 
   const emergencyId = exchangeResult.emergencyId;
-  const fallbackDeviceId = exchangeResult.deviceId || null;
   const serviceStatusRef = ref(firebaseClients.db, `trackingSessions/${emergencyId}/serviceStatus`);
   const publicStatusRef = ref(firebaseClients.db, `trackingSessions/${emergencyId}/publicStatus`);
   const currentRef = ref(firebaseClients.db, `trackingSessions/${emergencyId}/current`);
@@ -684,40 +832,16 @@ async function startAuthorizedTokenFlow(token, useEmulator, emulatorNamespace, b
   let latestPublicStatus = initialPublicStatus;
 
   const syncMergedMetadata = () => {
-    applyLiveSessionMetadata(
-      {
-        emergencyId,
-        deviceId: fallbackDeviceId,
-        deviceName: latestServiceStatus?.deviceName,
-        startedAt: latestServiceStatus?.startedAt,
-        expiresAt: latestServiceStatus?.expiresAt,
-        phoneLocationState: latestPublicStatus?.phoneLocationState || 'WAITING_PROVIDER',
-        batteryPercentage: latestPublicStatus?.batteryPercentage,
-      },
-      fallbackDeviceId,
-    );
+    applyLiveSessionMetadata({
+      deviceName: latestServiceStatus?.deviceName || exchangeResult.deviceLabel,
+      startedAt: latestServiceStatus?.startedAt,
+      expiresAt: latestServiceStatus?.expiresAt,
+      phoneLocationState: latestPublicStatus?.phoneLocationState || 'WAITING_PROVIDER',
+      batteryPercentage: latestPublicStatus?.batteryPercentage,
+    });
   };
 
-  hasAuthorizedActiveSession = true;
-  eventLogEl.innerHTML = '';
-  logCounterEl.textContent = '0 registros';
-  coordDisplayRow.hidden = false;
-  revokedCoordsNotice.hidden = true;
-  copyCoordsBtn.hidden = false;
-  copyCoordsBtn.disabled = true;
-  portalFeedbackCard.hidden = true;
-  sessionContentWrapper.hidden = false;
-
-  restrictedGateSection.hidden = true;
-  authorizedMainLayout.hidden = false;
-  headerMetadataGroup.hidden = false;
-
-  ensureMapInitialized();
-  startAgeTicker();
-  addLogEvent(
-    `Acompanhamento autorizado para a pulseira ${fallbackDeviceId || 'associada'}.`,
-    initialServiceStatus.startedAt || Date.now(),
-  );
+  activateAuthorizedPanel(initialServiceStatus.startedAt, initialServiceStatus.deviceName || exchangeResult.deviceLabel);
   syncMergedMetadata();
 
   // Passo 3: Assinaturas em tempo real exclusivamente em /trackingSessions/{emergencyId}

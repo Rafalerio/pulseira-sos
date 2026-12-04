@@ -89,6 +89,80 @@ export async function exchangeTokenForSession(backendBaseUrl, token, fetchImpl =
   return payload;
 }
 
+export const MAX_FRESH_LOCATION_AGE_MS = 120_000;
+
+export function sanitizePublicDeviceLabel(deviceName) {
+  const cleaned = String(deviceName || '').trim();
+  if (!cleaned) return 'Pulseira SOS';
+  if (/^PULSEIRA-[0-9A-F]{4,}$/i.test(cleaned)) return 'Pulseira SOS';
+  if (/^sos-[a-z0-9_-]{4,}$/i.test(cleaned)) return 'Pulseira SOS';
+  return cleaned;
+}
+
+export function classifyLocationFreshness(
+  sample,
+  nowMs = Date.now(),
+  maxFreshAgeMs = MAX_FRESH_LOCATION_AGE_MS,
+) {
+  if (
+    !sample ||
+    typeof sample.latitude !== 'number' ||
+    !Number.isFinite(sample.latitude) ||
+    typeof sample.longitude !== 'number' ||
+    !Number.isFinite(sample.longitude)
+  ) {
+    return 'PENDING';
+  }
+
+  const ts =
+    typeof sample.capturedAt === 'number' && sample.capturedAt > 0
+      ? sample.capturedAt
+      : typeof sample.receivedAt === 'number' && sample.receivedAt > 0
+        ? sample.receivedAt
+        : 0;
+
+  if (ts > 0 && nowMs - ts > maxFreshAgeMs) {
+    return 'STALE';
+  }
+  return 'CURRENT';
+}
+
+export async function fetchTrackingSnapshot(backendBaseUrl, token, fetchImpl = globalThis.fetch) {
+  if (!TOKEN_REGEX.test(String(token || '').trim())) {
+    const err = new Error('Token privado com formato inválido');
+    err.code = 'INVALID_TOKEN_FORMAT';
+    throw err;
+  }
+  const cleanBase = String(backendBaseUrl || '').trim().replace(/\/+$/, '');
+  if (!cleanBase) {
+    const err = new Error('URL do backend confiável não configurada');
+    err.code = 'BACKEND_UNCONFIGURED';
+    throw err;
+  }
+
+  const resp = await fetchImpl(`${cleanBase}/v1/public/tracking/snapshot`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ token: token.trim() }),
+  });
+
+  const payload = await resp.json().catch(() => null);
+  if (!resp.ok) {
+    const err = new Error(payload?.message || 'Link privado inválido, expirado ou revogado');
+    err.code = payload?.error || `HTTP_${resp.status}`;
+    err.status = resp.status;
+    throw err;
+  }
+
+  if (!payload || typeof payload !== 'object' || !payload.serviceStatus) {
+    const err = new Error('Snapshot incompleto recebido do backend confiável');
+    err.code = 'INVALID_SNAPSHOT_RESPONSE';
+    throw err;
+  }
+
+  return payload;
+}
+
 export function isServiceStatusSessionActive(serviceStatus, nowMs = Date.now()) {
   if (!serviceStatus || typeof serviceStatus !== 'object') return false;
   const activeStatuses = ['CREATED', 'ACTIVE', 'SESSION_CREATED', 'WAITING_LOCATION', 'TRACKING', 'DEGRADED'];
