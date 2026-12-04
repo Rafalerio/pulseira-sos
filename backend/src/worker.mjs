@@ -140,13 +140,13 @@ async function createWorkerApplication(env) {
       const snapshot = await transaction.get(reference);
       const previous = snapshot.exists ? snapshot.data() : null;
       const currentCount = previous?.bucket === bucket ? Number(previous.count || 0) : 0;
-      const allowed = currentCount < maxPerMinute;
+      if (currentCount >= maxPerMinute) return false;
       transaction.set(reference, {
         bucket,
         count: currentCount + 1,
         updatedAtMs: nowMs,
       });
-      return allowed;
+      return true;
     });
   };
 
