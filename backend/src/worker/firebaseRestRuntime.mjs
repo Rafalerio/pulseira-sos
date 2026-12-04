@@ -349,7 +349,7 @@ async function getFirebaseKeys() {
   firebaseKeysUntil = Date.now() + Math.max(60, match ? Number(match[1]) : 300) * 1000;
   return firebaseKeys;
 }
-async function verifyIdToken(token, projectId) {
+async function verifyIdToken(token, projectId, webApiKey) {
   const parts = String(token || "").split(".");
   if (parts.length !== 3) throw new Error("Token Firebase malformado");
   const header = decodeJwtPart(parts[0]);
@@ -369,6 +369,20 @@ async function verifyIdToken(token, projectId) {
     "RSASSA-PKCS1-v1_5", key, fromB64url(parts[2]), new TextEncoder().encode(parts[0] + "." + parts[1]),
   );
   if (!valid) throw new Error("Assinatura do token Firebase inválida");
+  if (!webApiKey) throw new Error("FIREBASE_WEB_API_KEY é obrigatório para validar revogação e bloqueio de usuários");
+  const lookupResponse = await fetch("https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=" + encodeURIComponent(webApiKey), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ idToken: token }),
+  });
+  const lookup = await lookupResponse.json();
+  const user = lookup && lookup.users && lookup.users[0];
+  if (!lookupResponse.ok || !user || user.localId !== (claims.user_id || claims.sub) || user.disabled === true) {
+    throw new Error("Usuário Firebase inválido, inexistente ou desativado");
+  }
+  if (user.validSince && Number(claims.auth_time || 0) < Number(user.validSince)) {
+    throw new Error("Token Firebase revogado");
+  }
   return {
     ...claims, uid: claims.user_id || claims.sub, role: claims.role || null,
     email: claims.email || null, firebase: claims.firebase || {},
@@ -382,6 +396,8 @@ export async function createFirebaseWorkerRuntime(env) {
   const google = new GoogleServiceAccount(account);
   const projectId = String(env.FIREBASE_PROJECT_ID || account.project_id || "").trim();
   if (!projectId || projectId !== google.projectId) throw new Error("FIREBASE_PROJECT_ID não corresponde à conta de serviço");
+  const webApiKey = String(env.FIREBASE_WEB_API_KEY || "").trim();
+  if (!webApiKey) throw new Error("FIREBASE_WEB_API_KEY não configurada");
   const databaseUrl = String(env.FIREBASE_DATABASE_URL || ("https://" + projectId + "-default-rtdb.firebaseio.com")).trim();
   if (!databaseUrl.startsWith("https://")) throw new Error("FIREBASE_DATABASE_URL deve utilizar HTTPS");
 
@@ -393,7 +409,7 @@ export async function createFirebaseWorkerRuntime(env) {
   });
   return {
     storage,
-    verifyIdToken: (token) => verifyIdToken(token, projectId),
+    verifyIdToken: (token) => verifyIdToken(token, projectId, webApiKey),
     customTokenSigner: (uid, claims) => google.createCustomToken(uid, claims),
   };
 }
