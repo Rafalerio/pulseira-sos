@@ -271,6 +271,28 @@ export class NotificationQueueService {
         return acceptedDoc;
       }
 
+      const currentSession = await tx.getEmergencySession(task.emergencyId);
+      const sessionStillActive =
+        this._canDispatchForSession(currentSession, nowMs).allowed &&
+        latest.queueState !== 'CANCELLED_SESSION_ENDED';
+
+      if (!sessionStillActive) {
+        const cancelledDoc = {
+          ...latest,
+          queueState: 'CANCELLED_SESSION_ENDED',
+          alertState: latest.alertState === 'ALERT_PENDING' ? 'FAILED' : latest.alertState,
+          provider: gatewayRes.provider || this.alertGateway.providerName,
+          attemptCount: attemptNumber,
+          nextAttemptAtMs: null,
+          lastErrorCode: 'SESSION_ENDED',
+          lastErrorMessage: 'Sessão encerrada durante processamento da notificação',
+          updatedAtMs: nowMs,
+          attempts,
+        };
+        await tx.saveNotificationTask(taskId, cancelledDoc);
+        return cancelledDoc;
+      }
+
       const maxAttempts = latest.maxAttempts || this.config.queue.maxAttempts;
       const canRetry = gatewayRes.outcome === 'TRANSIENT_FAILURE' && attemptNumber < maxAttempts;
       const nextRetryMs = canRetry ? nowMs + this._computeBackoffDelayMs(attemptNumber) : null;

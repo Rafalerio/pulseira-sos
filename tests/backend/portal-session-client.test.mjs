@@ -59,4 +59,58 @@ describe('Portal Web v1.2 Session Client', () => {
     assert.equal(isServiceStatusSessionActive({ status: 'CLOSED', expiresAt: Date.now() + 60_000 }), false);
     assert.equal(isServiceStatusSessionActive({ status: 'ACTIVE', expiresAt: Date.now() - 1_000 }), false);
   });
+
+  it('bloqueia acesso sem token, formato inválido e override de backend malicioso fora de localhost', async () => {
+    const emptyCtx = parseAccessContextFromLocationLike({ pathname: '/', search: '', hash: '' });
+    assert.equal(emptyCtx.token, null);
+
+    let fetched = false;
+    await assert.rejects(
+      () =>
+        exchangeTokenForSession('https://api.pulseira.edu.br', 'curto-demais', async () => {
+          fetched = true;
+          return new Response('{}', { status: 200 });
+        }),
+      (err) => err.code === 'INVALID_TOKEN_FORMAT',
+    );
+    assert.equal(fetched, false);
+
+    // Em produção (pulseira-sos.web.app), ?backend= ou #backend= NUNCA pode redirecionar a troca de token
+    assert.equal(
+      resolveBackendBaseUrl({
+        explicitGlobalUrl: 'https://api.pulseira.edu.br',
+        overrideUrl: 'https://evil-attacker.example.com',
+        hostname: 'pulseira-sos.web.app',
+      }),
+      'https://api.pulseira.edu.br',
+    );
+    assert.equal(
+      resolveBackendBaseUrl({
+        explicitGlobalUrl: '',
+        overrideUrl: 'https://evil-attacker.example.com',
+        hostname: 'pulseira-sos.web.app',
+      }),
+      null,
+    );
+
+    // Em localhost continua permitindo apontar para o backend local em testes
+    assert.equal(
+      resolveBackendBaseUrl({
+        explicitGlobalUrl: '',
+        overrideUrl: 'http://127.0.0.1:8080',
+        hostname: 'localhost',
+      }),
+      'http://127.0.0.1:8080',
+    );
+
+    // Token revogado ou expirado propagado com código explícito
+    const validToken = 'pSos_9fK3vR8xL2mN7qW4zT6yB1cD5gH0jP8sU3vX6a';
+    await assert.rejects(
+      () =>
+        exchangeTokenForSession('https://api.pulseira.edu.br', validToken, async () =>
+          new Response(JSON.stringify({ error: 'TOKEN_REVOKED', message: 'Link revogado' }), { status: 403 }),
+        ),
+      (err) => err.code === 'TOKEN_REVOKED' && err.status === 403,
+    );
+  });
 });

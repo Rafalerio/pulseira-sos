@@ -11,6 +11,7 @@ import org.json.JSONObject
 import java.io.BufferedReader
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLEncoder
 
 data class TrustedCreateEmergencyResult(
     val emergencyId: String,
@@ -136,7 +137,9 @@ class HttpUrlConnectionTrustedBackendApiClient(
         idToken: String,
         contactId: String,
     ): Result<ContactVerificationRequestOutcome> {
-        return requestJson("POST", "/v1/contacts/$contactId/verify/request", idToken, JSONObject()).mapCatching { json ->
+        val safeId = encodePathSegment(contactId)
+            ?: return Result.failure(IllegalArgumentException("contactId inválido"))
+        return requestJson("POST", "/v1/contacts/$safeId/verify/request", idToken, JSONObject()).mapCatching { json ->
             val verificationId = json.optString("verificationId", "")
             if (verificationId.isBlank()) {
                 val msg = json.optString("status", "Contato já verificado ou envio indisponível")
@@ -156,11 +159,13 @@ class HttpUrlConnectionTrustedBackendApiClient(
         verificationId: String,
         code: String,
     ): Result<Boolean> {
+        val safeId = encodePathSegment(contactId)
+            ?: return Result.failure(IllegalArgumentException("contactId inválido"))
         val body = JSONObject().apply {
             put("verificationId", verificationId)
             put("code", code)
         }
-        return requestJson("POST", "/v1/contacts/$contactId/verify/confirm", idToken, body).map { json ->
+        return requestJson("POST", "/v1/contacts/$safeId/verify/confirm", idToken, body).map { json ->
             json.optBoolean("verified", false)
         }
     }
@@ -192,7 +197,9 @@ class HttpUrlConnectionTrustedBackendApiClient(
         idToken: String,
         emergencyId: String,
     ): Result<TrustedEmergencyStatusResult> {
-        return requestJson("GET", "/v1/emergencies/$emergencyId", idToken, null).map { json ->
+        val safeId = encodePathSegment(emergencyId)
+            ?: return Result.failure(IllegalArgumentException("emergencyId inválido"))
+        return requestJson("GET", "/v1/emergencies/$safeId", idToken, null).map { json ->
             TrustedEmergencyStatusResult(
                 emergencyId = json.optString("emergencyId", emergencyId),
                 sessionState = json.optString("sessionState", "ACTIVE"),
@@ -203,7 +210,9 @@ class HttpUrlConnectionTrustedBackendApiClient(
     }
 
     override suspend fun closeEmergency(idToken: String, emergencyId: String): Result<Unit> {
-        return requestJson("POST", "/v1/emergencies/$emergencyId/close", idToken, JSONObject()).map { }
+        val safeId = encodePathSegment(emergencyId)
+            ?: return Result.failure(IllegalArgumentException("emergencyId inválido"))
+        return requestJson("POST", "/v1/emergencies/$safeId/close", idToken, JSONObject()).map { }
     }
 
     private suspend fun requestJson(
@@ -217,6 +226,7 @@ class HttpUrlConnectionTrustedBackendApiClient(
         runCatching {
             val conn = (URL("$base$path").openConnection() as HttpURLConnection).apply {
                 requestMethod = method
+                instanceFollowRedirects = false
                 connectTimeout = connectTimeoutMs
                 readTimeout = readTimeoutMs
                 setRequestProperty("Authorization", "Bearer $idToken")
@@ -235,9 +245,15 @@ class HttpUrlConnectionTrustedBackendApiClient(
                 val code = conn.responseCode
                 val stream = if (code in 200..299) conn.inputStream else conn.errorStream
                 val rawResponse = stream?.bufferedReader(Charsets.UTF_8)?.use(BufferedReader::readText).orEmpty()
-                val json = if (rawResponse.isNotBlank()) JSONObject(rawResponse) else JSONObject()
+                val json = if (rawResponse.isNotBlank()) {
+                    runCatching { JSONObject(rawResponse) }.getOrNull() ?: JSONObject()
+                } else {
+                    JSONObject()
+                }
                 if (code !in 200..299) {
-                    val errMsg = json.optString("message", "Erro HTTP $code no backend confiável")
+                    val errMsg = json.optString("message", "")
+                        .takeIf { it.isNotBlank() }
+                        ?: "Erro HTTP $code no backend confiável"
                     throw IllegalStateException(errMsg)
                 }
                 json
@@ -248,6 +264,14 @@ class HttpUrlConnectionTrustedBackendApiClient(
     }
 
     companion object {
+        private val SAFE_PATH_SEGMENT_REGEX = Regex("^[A-Za-z0-9_-]{1,80}$")
+
+        internal fun encodePathSegment(raw: String?): String? {
+            val clean = raw?.trim() ?: return null
+            if (!SAFE_PATH_SEGMENT_REGEX.matches(clean)) return null
+            return URLEncoder.encode(clean, "UTF-8")
+        }
+
         private fun parseAlertState(raw: String): AlertDeliveryState =
             AlertDeliveryState.entries.firstOrNull { it.name == raw } ?: AlertDeliveryState.ALERT_PENDING
 

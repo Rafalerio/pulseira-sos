@@ -1,6 +1,8 @@
 import {
   FIXED_COORDINATE_RETENTION_MS,
   MAX_SESSION_DURATION_MS,
+  SAFE_EMERGENCY_ID_REGEX,
+  SAFE_ID_REGEX,
   TOKEN_REGEX,
   generateAccessToken256,
   sha256Hex,
@@ -36,12 +38,31 @@ export class EmergencyService {
     this.config = config;
   }
 
+  _assertOwnerAuth(authContext) {
+    if (!authContext || !authContext.uid) {
+      throw new ServiceError(401, 'UNAUTHENTICATED', 'Autenticação obrigatória');
+    }
+    if (authContext.role === 'tracking_contact' || authContext.signInProvider === 'custom') {
+      throw new ServiceError(
+        403,
+        'TRACKING_TOKEN_FORBIDDEN',
+        'Token temporário de acompanhamento não tem permissão para operar emergências',
+      );
+    }
+    if (
+      this.config.requireNonAnonymousAuth &&
+      (authContext.signInProvider === 'anonymous' || authContext.signInProvider === 'unknown')
+    ) {
+      throw new ServiceError(403, 'ANONYMOUS_FORBIDDEN', 'Autenticação anônima não autorizada para emergências reais');
+    }
+  }
+
   async syncDevice(uid, input, nowMs = Date.now()) {
     const deviceId = String(input?.deviceId || '').trim();
     const displayName = String(input?.displayName || '').trim();
     const connectionState = String(input?.connectionState || 'BONDED').trim();
 
-    if (isArtificialOrDemoDevice(deviceId) || deviceId.length > 64) {
+    if (isArtificialOrDemoDevice(deviceId) || !SAFE_ID_REGEX.test(deviceId)) {
       throw new ServiceError(400, 'INVALID_DEVICE_ID', 'Identificador da pulseira física inválido');
     }
     if (!displayName || displayName.length > 80) {
@@ -78,12 +99,7 @@ export class EmergencyService {
   }
 
   async createEmergency(authContext, request, nowMs = Date.now()) {
-    if (!authContext || !authContext.uid) {
-      throw new ServiceError(401, 'UNAUTHENTICATED', 'Autenticação obrigatória');
-    }
-    if (this.config.requireNonAnonymousAuth && authContext.signInProvider === 'anonymous') {
-      throw new ServiceError(403, 'ANONYMOUS_FORBIDDEN', 'Autenticação anônima não autorizada para emergências reais');
-    }
+    this._assertOwnerAuth(authContext);
     if (request?.ownerId && request.ownerId !== authContext.uid) {
       throw new ServiceError(403, 'OWNER_MISMATCH', 'ownerId divergente do token autenticado');
     }
@@ -94,10 +110,10 @@ export class EmergencyService {
     const deviceSequence = Number(request?.deviceSequence);
     const protocolVersion = Number(request?.protocolVersion ?? 1);
 
-    if (isArtificialOrDemoDevice(deviceId) || deviceId.length > 64) {
+    if (isArtificialOrDemoDevice(deviceId) || !SAFE_ID_REGEX.test(deviceId)) {
       throw new ServiceError(400, 'ARTIFICIAL_OR_INVALID_DEVICE', 'Somente pulseira física associada válida pode iniciar SOS');
     }
-    if (!eventId || eventId.length > 64 || eventId.startsWith('sos-app-')) {
+    if (!SAFE_ID_REGEX.test(eventId) || eventId.startsWith('sos-app-')) {
       throw new ServiceError(400, 'INVALID_SOS_EVENT_ID', 'Identificador do evento da pulseira inválido');
     }
     if (!Number.isInteger(deviceSequence) || deviceSequence < 0) {
@@ -295,13 +311,18 @@ export class EmergencyService {
   }
 
   async getEmergencyStatus(authContext, emergencyId, nowMs = Date.now()) {
-    const session = await this.storage.getEmergencySession(emergencyId);
-    if (!session || session.ownerId !== authContext?.uid) {
+    this._assertOwnerAuth(authContext);
+    const cleanEmergencyId = String(emergencyId || '').trim();
+    if (!SAFE_EMERGENCY_ID_REGEX.test(cleanEmergencyId)) {
+      throw new ServiceError(400, 'INVALID_EMERGENCY_ID', 'Identificador de emergência inválido');
+    }
+    const session = await this.storage.getEmergencySession(cleanEmergencyId);
+    if (!session || session.ownerId !== authContext.uid) {
       throw new ServiceError(404, 'SESSION_NOT_FOUND', 'Sessão de emergência não encontrada');
     }
     if (!session.endedAtMs && typeof session.expiresAtMs === 'number' && nowMs >= session.expiresAtMs) {
       await this._finalizeSessionInternal(session.emergencyId, 'EXPIRED', session.expiresAtMs, nowMs);
-      return this.storage.getEmergencySession(emergencyId);
+      return this.storage.getEmergencySession(cleanEmergencyId);
     }
     return session;
   }
@@ -359,8 +380,13 @@ export class EmergencyService {
   }
 
   async closeEmergency(authContext, emergencyId, nowMs = Date.now()) {
-    const session = await this.storage.getEmergencySession(emergencyId);
-    if (!session || session.ownerId !== authContext?.uid) {
+    this._assertOwnerAuth(authContext);
+    const cleanEmergencyId = String(emergencyId || '').trim();
+    if (!SAFE_EMERGENCY_ID_REGEX.test(cleanEmergencyId)) {
+      throw new ServiceError(400, 'INVALID_EMERGENCY_ID', 'Identificador de emergência inválido');
+    }
+    const session = await this.storage.getEmergencySession(cleanEmergencyId);
+    if (!session || session.ownerId !== authContext.uid) {
       throw new ServiceError(404, 'SESSION_NOT_FOUND', 'Sessão de emergência não encontrada');
     }
     if (session.sessionState === 'CLOSED' || session.sessionState === 'EXPIRED') {
@@ -368,7 +394,7 @@ export class EmergencyService {
     }
     const isExpired = typeof session.expiresAtMs === 'number' && nowMs >= session.expiresAtMs;
     return this._finalizeSessionInternal(
-      emergencyId,
+      cleanEmergencyId,
       isExpired ? 'EXPIRED' : 'CLOSED',
       isExpired ? session.expiresAtMs : Math.max(nowMs, session.startedAtMs),
       nowMs,

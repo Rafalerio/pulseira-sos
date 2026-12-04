@@ -1,4 +1,4 @@
-import { hmacSha256Hex, redactSecrets, safeEqualHex, sha256Hex } from '../config.mjs';
+import { hmacSha256Hex, redactSecrets, safeEqualHex, safeEqualSecret, sha256Hex } from '../config.mjs';
 import { ServiceError } from './contactVerificationService.mjs';
 
 const STATE_RANK = {
@@ -29,8 +29,11 @@ export class WhatsAppWebhookService {
     const challenge = String(query?.['hub.challenge'] || '');
     const expected = this.config.whatsapp?.webhookVerifyToken || '';
 
-    if (mode !== 'subscribe' || !expected || !safeEqualHex(token, expected)) {
+    if (mode !== 'subscribe' || !expected || !safeEqualSecret(token, expected)) {
       throw new ServiceError(403, 'WEBHOOK_VERIFY_FAILED', 'Token de verificação do webhook inválido');
+    }
+    if (!/^[A-Za-z0-9._-]{1,128}$/.test(challenge)) {
+      throw new ServiceError(400, 'INVALID_WEBHOOK_CHALLENGE', 'Parâmetro hub.challenge inválido');
     }
     return challenge;
   }
@@ -109,38 +112,38 @@ export class WhatsAppWebhookService {
     }
 
     const dedupId = sha256Hex(`${wamid}:${rawStatus}:${rawTimestampSec}`);
-    const alreadySeen = await this.storage.getWebhookEvent(dedupId);
-    if (alreadySeen) {
-      return {
-        applied: false,
-        duplicate: true,
-        providerMessageId: wamid,
-        status: rawStatus,
-      };
-    }
-
-    const task = await this.storage.findNotificationTaskByProviderMessageId(wamid);
-    if (!task) {
-      await this.storage.saveWebhookEvent(dedupId, {
-        dedupId,
-        providerMessageId: wamid,
-        status: rawStatus,
-        eventTimestampSec: rawTimestampSec,
-        receivedAtMs: nowMs,
-        matchedTaskId: null,
-      });
-      return {
-        applied: false,
-        reason: 'UNKNOWN_MESSAGE_ID',
-        providerMessageId: wamid,
-      };
-    }
-
     const sanitizedErr = Array.isArray(statusItem?.errors) && statusItem.errors.length > 0
       ? redactSecrets(`${statusItem.errors[0].code || 'ERR'}: ${statusItem.errors[0].title || statusItem.errors[0].message || ''}`).slice(0, 180)
       : null;
 
-    await this.storage.runTransaction(async (tx) => {
+    return this.storage.runTransaction(async (tx) => {
+      const alreadySeen = await tx.getWebhookEvent(dedupId);
+      if (alreadySeen) {
+        return {
+          applied: false,
+          duplicate: true,
+          providerMessageId: wamid,
+          status: rawStatus,
+        };
+      }
+
+      const task = await tx.findNotificationTaskByProviderMessageId(wamid);
+      if (!task) {
+        await tx.saveWebhookEvent(dedupId, {
+          dedupId,
+          providerMessageId: wamid,
+          status: rawStatus,
+          eventTimestampSec: rawTimestampSec,
+          receivedAtMs: nowMs,
+          matchedTaskId: null,
+        });
+        return {
+          applied: false,
+          reason: 'UNKNOWN_MESSAGE_ID',
+          providerMessageId: wamid,
+        };
+      }
+
       const freshTask = (await tx.getNotificationTask(task.taskId)) || task;
       const nextPatch = {
         ...freshTask,
@@ -174,15 +177,15 @@ export class WhatsAppWebhookService {
         matchedTaskId: freshTask.taskId,
         emergencyId: freshTask.emergencyId,
       });
-    });
 
-    return {
-      applied: true,
-      duplicate: false,
-      taskId: task.taskId,
-      emergencyId: task.emergencyId,
-      providerMessageId: wamid,
-      status: rawStatus,
-    };
+      return {
+        applied: true,
+        duplicate: false,
+        taskId: freshTask.taskId,
+        emergencyId: freshTask.emergencyId,
+        providerMessageId: wamid,
+        status: rawStatus,
+      };
+    });
   }
 }

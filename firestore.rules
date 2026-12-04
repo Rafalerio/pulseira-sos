@@ -110,7 +110,15 @@ service cloud.firestore {
     // ===============================================================
 
     function isAuthenticated() {
-      return request.auth != null;
+      return request.auth != null &&
+        (!('role' in request.auth.token) || request.auth.token.role != 'tracking_contact') &&
+        (!('firebase' in request.auth.token) ||
+          !('sign_in_provider' in request.auth.token.firebase) ||
+          request.auth.token.firebase.sign_in_provider != 'anonymous');
+    }
+
+    function isSafeIdentifier(val) {
+      return validString(val, 1, 64) && val.matches("^[A-Za-z0-9_-]{1,64}$");
     }
 
     function isOwner(userId) {
@@ -262,7 +270,9 @@ service cloud.firestore {
 
       return hasOnlyAllowedFields(data, allowedFields) &&
         hasRequiredFields(data, requiredFields) &&
-        validString(data.deviceId, 1, 64) &&
+        isSafeIdentifier(data.deviceId) &&
+        data.deviceId != 'PULSEIRA-SMARTPHONE' &&
+        !data.deviceId.matches("^DEMO-.*") &&
         data.deviceId == deviceId &&
         data.ownerId is string &&
         data.ownerId == request.auth.uid &&
@@ -292,11 +302,14 @@ service cloud.firestore {
 
       return hasOnlyAllowedFields(data, allowedFields) &&
         hasRequiredFields(data, requiredFields) &&
-        validString(data.eventId, 1, 64) &&
+        isSafeIdentifier(data.eventId) &&
+        !data.eventId.matches("^sos-app-.*") &&
         data.eventId == eventId &&
         data.ownerId is string &&
         data.ownerId == request.auth.uid &&
-        validString(data.deviceId, 1, 64) &&
+        isSafeIdentifier(data.deviceId) &&
+        data.deviceId != 'PULSEIRA-SMARTPHONE' &&
+        !data.deviceId.matches("^DEMO-.*") &&
         data.deviceSequence is int &&
         data.deviceSequence >= 0 &&
         data.protocolVersion is int &&

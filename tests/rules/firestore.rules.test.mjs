@@ -708,4 +708,54 @@ describe('Cloud Firestore Security Rules — Pulseira SOS (Etapa 05.1 — Contra
       );
     });
   });
+
+  describe('6. Bloqueio de tracking_contact, auth anônima e identificadores artificiais/DEMO no Firestore (Tarefa 09)', () => {
+    it('rejeita leitura e escrita de usuário, dispositivo ou evento por contato temporário ou anônimo', async () => {
+      await seedUserAEntities();
+      const contactCtx = testEnv
+        .authenticatedContext('contact-token-em-a1-1234', {
+          role: 'tracking_contact',
+          emergencyId: 'em-a1',
+        })
+        .firestore();
+      const anonCtx = testEnv
+        .authenticatedContext('anon-user-1', {
+          firebase: { sign_in_provider: 'anonymous' },
+        })
+        .firestore();
+
+      await assertFails(getDoc(doc(contactCtx, 'users', USER_A)));
+      await assertFails(getDoc(doc(contactCtx, 'devices', 'WRIST-A1')));
+      await assertFails(getDoc(doc(contactCtx, 'emergencySessions', 'em-a1')));
+      await assertFails(
+        setDoc(
+          doc(contactCtx, 'devices', 'WRIST-EVIL'),
+          makeDeviceDoc('contact-token-em-a1-1234', 'WRIST-EVIL'),
+        ),
+      );
+      await assertFails(
+        setDoc(doc(anonCtx, 'users', 'anon-user-1'), makeUserDoc('anon-user-1', 'anon@example.test')),
+      );
+    });
+
+    it('impede cadastro de dispositivo PULSEIRA-SMARTPHONE ou DEMO-* e evento sos-app-* no Firestore', async () => {
+      await seedUserAEntities();
+      const dbA = testEnv
+        .authenticatedContext(USER_A, { email: EMAIL_A, email_verified: true })
+        .firestore();
+
+      await assertFails(
+        setDoc(doc(dbA, 'devices', 'PULSEIRA-SMARTPHONE'), makeDeviceDoc(USER_A, 'PULSEIRA-SMARTPHONE')),
+      );
+      await assertFails(
+        setDoc(doc(dbA, 'devices', 'DEMO-WRIST-001'), makeDeviceDoc(USER_A, 'DEMO-WRIST-001')),
+      );
+      await assertFails(
+        setDoc(
+          doc(dbA, 'sosEvents', 'sos-app-12345'),
+          makeSosEventDoc(USER_A, 'WRIST-A1', 'sos-app-12345', 2),
+        ),
+      );
+    });
+  });
 });

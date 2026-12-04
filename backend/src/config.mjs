@@ -5,6 +5,8 @@ export const MAX_SESSION_DURATION_MS = 60 * 60 * 1000;
 export const TOKEN_REGEX = /^[A-Za-z0-9_-]{22,128}$/;
 export const E164_REGEX = /^\+[1-9]\d{7,14}$/;
 export const DIGIT_OTP_REGEX = /^\d{6}$/;
+export const SAFE_ID_REGEX = /^[A-Za-z0-9_-]{1,64}$/;
+export const SAFE_EMERGENCY_ID_REGEX = /^[A-Za-z0-9_-]{1,80}$/;
 
 function parsePositiveInt(raw, fallback, minVal = 1) {
   const num = Number.parseInt(String(raw ?? ''), 10);
@@ -37,6 +39,7 @@ export function loadBackendConfig(env = process.env) {
     sosTemplateName: String(env.WHATSAPP_SOS_TEMPLATE_NAME || 'pulseira_sos_alerta').trim(),
     verifyTemplateName: String(env.WHATSAPP_VERIFY_TEMPLATE_NAME || 'pulseira_sos_codigo').trim(),
     templateLanguage: String(env.WHATSAPP_TEMPLATE_LANGUAGE || 'pt_BR').trim(),
+    requestTimeoutMs: parsePositiveInt(env.WHATSAPP_REQUEST_TIMEOUT_MS, 10_000, 100),
   };
 
   if (rawGatewayMode === 'whatsapp' && whatsappEnabled) {
@@ -52,6 +55,13 @@ export function loadBackendConfig(env = process.env) {
     throw new Error('OTP_PEPPER seguro é obrigatório em NODE_ENV=production');
   }
 
+  const portalBaseUrl = String(env.PORTAL_BASE_URL || 'https://pulseira-sos.web.app').trim().replace(/\/+$/, '');
+  const rawCors = String(env.CORS_ALLOWED_ORIGIN || '').trim();
+  if (isProduction && rawCors === '*') {
+    throw new Error('CORS_ALLOWED_ORIGIN=* é proibido quando NODE_ENV=production');
+  }
+  const corsAllowedOrigin = isProduction ? (rawCors || portalBaseUrl) : (rawCors || '*');
+
   return {
     nodeEnv,
     isProduction,
@@ -59,8 +69,8 @@ export function loadBackendConfig(env = process.env) {
     firebaseProjectId: String(env.FIREBASE_PROJECT_ID || 'pulseira-sos').trim(),
     firebaseDatabaseUrl: String(env.FIREBASE_DATABASE_URL || 'https://pulseira-sos-default-rtdb.firebaseio.com').trim(),
     firebaseServiceAccountPath: String(env.FIREBASE_SERVICE_ACCOUNT_PATH || '').trim(),
-    portalBaseUrl: String(env.PORTAL_BASE_URL || 'https://pulseira-sos.web.app').trim().replace(/\/+$/, ''),
-    corsAllowedOrigin: String(env.CORS_ALLOWED_ORIGIN || '*').trim(),
+    portalBaseUrl,
+    corsAllowedOrigin,
     requireNonAnonymousAuth: parseBool(env.REQUIRE_NON_ANONYMOUS_AUTH, true),
     otp: {
       pepper: otpPepper,
@@ -99,6 +109,14 @@ export function safeEqualHex(a, b) {
   return bufA.length === bufB.length && crypto.timingSafeEqual(bufA, bufB);
 }
 
+export function safeEqualSecret(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string') return false;
+  if (a.length === 0 || b.length === 0) return false;
+  const bufA = Buffer.from(a, 'utf8');
+  const bufB = Buffer.from(b, 'utf8');
+  return bufA.length === bufB.length && crypto.timingSafeEqual(bufA, bufB);
+}
+
 export function generateAccessToken256() {
   return crypto.randomBytes(32).toString('base64url');
 }
@@ -118,5 +136,8 @@ export function redactSecrets(message) {
   return String(message || '')
     .replace(/(#token=|\?token=)([A-Za-z0-9_-]+)/gi, '$1[REDACTED]')
     .replace(/(Bearer\s+)[A-Za-z0-9._-]+/gi, '$1[REDACTED]')
+    .replace(/(access_token=)[^&\s]+/gi, '$1[REDACTED]')
+    .replace(/("customToken"\s*:\s*")[^"]+(")/gi, '$1[REDACTED]$2')
+    .replace(/(sha256=)[0-9a-f]{16,}/gi, '$1[REDACTED]')
     .replace(/(-?\d{1,2}\.\d{4,},\s*-?\d{1,3}\.\d{4,})/g, '[COORDS_REDACTED]');
 }

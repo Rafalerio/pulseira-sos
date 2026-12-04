@@ -37,7 +37,7 @@ export class SqliteBackendStorage {
         updated_at INTEGER NOT NULL
       );
     `);
-    this._txDepth = 0;
+    this._txChain = Promise.resolve();
   }
 
   close() {
@@ -45,25 +45,27 @@ export class SqliteBackendStorage {
   }
 
   async runTransaction(fn) {
-    if (this._txDepth > 0) {
-      return fn(this);
-    }
-    this._txDepth += 1;
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
-      const result = await fn(this);
-      this.db.exec('COMMIT');
-      return result;
-    } catch (err) {
+    const runExclusive = async () => {
+      const txProxy = Object.create(this);
+      txProxy.runTransaction = async (innerFn) => innerFn(txProxy);
+      this.db.exec('BEGIN IMMEDIATE');
       try {
-        this.db.exec('ROLLBACK');
-      } catch (_) {
-        // ignora erro de rollback se já revertida
+        const result = await fn(txProxy);
+        this.db.exec('COMMIT');
+        return result;
+      } catch (err) {
+        try {
+          this.db.exec('ROLLBACK');
+        } catch (_) {
+          // ignora erro de rollback se já revertida
+        }
+        throw err;
       }
-      throw err;
-    } finally {
-      this._txDepth -= 1;
-    }
+    };
+
+    const next = this._txChain.then(runExclusive, runExclusive);
+    this._txChain = next.catch(() => {});
+    return next;
   }
 
   _getDoc(collectionKey, docId) {

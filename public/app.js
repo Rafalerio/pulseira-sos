@@ -397,13 +397,21 @@ function applyLiveSample(sample, isSimulation = false) {
 
   marker.setLatLng(currentCoords);
   marker.setOpacity(1);
-  const popupTitle = isSimulation
-    ? '<strong>Pulseira SOS (Modo Demo)</strong>'
-    : `<strong>Pulseira SOS — ${braceletIdLabel.textContent}</strong>`;
-  const accLine = accuracy ? `<br>Precisão: ± ${Math.round(accuracy)} m` : '';
-  marker.bindPopup(
-    `${popupTitle}<br>Posição do smartphone Android associado${accLine}<br>Leitura: ${new Date(sampleTimeMs).toLocaleTimeString('pt-BR')}`,
-  );
+  const popupNode = document.createElement('div');
+  const titleStrong = document.createElement('strong');
+  titleStrong.textContent = isSimulation
+    ? 'Pulseira SOS (Modo Demo)'
+    : `Pulseira SOS — ${braceletIdLabel.textContent}`;
+  popupNode.appendChild(titleStrong);
+  popupNode.appendChild(document.createElement('br'));
+  popupNode.appendChild(document.createTextNode('Posição do smartphone Android associado'));
+  if (accuracy) {
+    popupNode.appendChild(document.createElement('br'));
+    popupNode.appendChild(document.createTextNode(`Precisão: ± ${Math.round(accuracy)} m`));
+  }
+  popupNode.appendChild(document.createElement('br'));
+  popupNode.appendChild(document.createTextNode(`Leitura: ${new Date(sampleTimeMs).toLocaleTimeString('pt-BR')}`));
+  marker.bindPopup(popupNode);
 
   if (accuracy) {
     accuracyCircle.setLatLng(currentCoords);

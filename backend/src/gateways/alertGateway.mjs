@@ -267,6 +267,7 @@ export class WhatsAppCloudApiGateway {
 
   async _postGraphMessage(payload) {
     try {
+      const timeoutMs = this.config.requestTimeoutMs || 10_000;
       const response = await this.fetchImpl(this._endpointUrl(), {
         method: 'POST',
         headers: {
@@ -274,6 +275,7 @@ export class WhatsAppCloudApiGateway {
           'Content-Type': 'application/json',
         },
         body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(timeoutMs),
       });
 
       const rawText = await response.text();
@@ -316,11 +318,14 @@ export class WhatsAppCloudApiGateway {
         sanitizedMessage: redactSecrets(rawErrMsg).slice(0, 180),
       };
     } catch (err) {
+      const isTimeout = err?.name === 'TimeoutError' || err?.name === 'AbortError';
       return {
         outcome: 'TRANSIENT_FAILURE',
         provider: this.providerName,
-        errorCode: 'NETWORK_ERROR',
-        sanitizedMessage: redactSecrets(err?.message || 'Falha de rede ao contatar WhatsApp Cloud API').slice(0, 180),
+        errorCode: isTimeout ? 'REQUEST_TIMEOUT' : 'NETWORK_ERROR',
+        sanitizedMessage: isTimeout
+          ? 'Tempo limite excedido ao contatar WhatsApp Cloud API'
+          : redactSecrets(err?.message || 'Falha de rede ao contatar WhatsApp Cloud API').slice(0, 180),
       };
     }
   }

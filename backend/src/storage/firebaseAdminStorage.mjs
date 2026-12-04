@@ -90,10 +90,18 @@ export class FirebaseAdminBackendStorage {
     this.firestore = firestore;
     this.database = database;
     this.Timestamp = Timestamp;
+    this._txChain = Promise.resolve();
   }
 
   async runTransaction(fn) {
-    return fn(this);
+    const runExclusive = async () => {
+      const txProxy = Object.create(this);
+      txProxy.runTransaction = async (innerFn) => innerFn(txProxy);
+      return fn(txProxy);
+    };
+    const next = this._txChain.then(runExclusive, runExclusive);
+    this._txChain = next.catch(() => {});
+    return next;
   }
 
   async getUser(uid) {

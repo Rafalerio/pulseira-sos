@@ -1,14 +1,38 @@
 import { redactSecrets } from './config.mjs';
 import { ServiceError } from './services/contactVerificationService.mjs';
 
+const SECURITY_HEADERS = {
+  'X-Content-Type-Options': 'nosniff',
+  'X-Frame-Options': 'DENY',
+  'Referrer-Policy': 'no-referrer',
+};
+
 function sendJson(res, statusCode, body, headers = {}) {
   const payload = JSON.stringify(body);
   res.writeHead(statusCode, {
     'Content-Type': 'application/json; charset=utf-8',
     'Cache-Control': 'no-store',
+    ...SECURITY_HEADERS,
     ...headers,
   });
   res.end(payload);
+}
+
+function safeDecodePathParam(raw) {
+  try {
+    return decodeURIComponent(raw);
+  } catch (_) {
+    throw new ServiceError(400, 'INVALID_PATH_PARAM', 'Parâmetro de rota malformado');
+  }
+}
+
+function parseJsonObject(rawBuf) {
+  if (!rawBuf.length) return {};
+  const parsed = JSON.parse(rawBuf.toString('utf8'));
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new ServiceError(400, 'INVALID_JSON_OBJECT', 'Corpo JSON deve ser um objeto');
+  }
+  return parsed;
 }
 
 async function readRawBody(req, maxBytes = 1_048_576) {
@@ -48,16 +72,39 @@ export function createHttpHandler({
     if (!idToken) {
       throw new ServiceError(401, 'EMPTY_BEARER_TOKEN', 'Token Bearer vazio');
     }
+    let decoded;
     try {
-      const decoded = await verifyIdToken(idToken);
-      return {
-        uid: decoded.uid,
-        signInProvider: decoded.firebase?.sign_in_provider || 'google.com',
-        email: decoded.email || null,
-      };
+      decoded = await verifyIdToken(idToken);
     } catch (_) {
       throw new ServiceError(401, 'INVALID_ID_TOKEN', 'Token Firebase Auth inválido ou expirado');
     }
+
+    if (!decoded || typeof decoded.uid !== 'string' || !decoded.uid.trim()) {
+      throw new ServiceError(401, 'INVALID_ID_TOKEN', 'Token Firebase Auth sem identificador de usuário');
+    }
+
+    const signInProvider = decoded.firebase?.sign_in_provider || 'unknown';
+    if (decoded.role === 'tracking_contact' || signInProvider === 'custom') {
+      throw new ServiceError(
+        403,
+        'TRACKING_TOKEN_FORBIDDEN',
+        'Token temporário de acompanhamento não tem permissão administrativa ou de proprietário',
+      );
+    }
+    if (config.requireNonAnonymousAuth && (signInProvider === 'anonymous' || signInProvider === 'unknown')) {
+      throw new ServiceError(
+        403,
+        'ANONYMOUS_OR_UNVERIFIED_PROVIDER_FORBIDDEN',
+        'Provedor de autenticação não autorizado para operações do proprietário',
+      );
+    }
+
+    return {
+      uid: decoded.uid.trim(),
+      role: decoded.role || null,
+      signInProvider,
+      email: decoded.email || null,
+    };
   }
 
   return async function handleRequest(req, res) {
@@ -88,7 +135,11 @@ export function createHttpHandler({
         if (method === 'GET') {
           const query = Object.fromEntries(parsedUrl.searchParams.entries());
           const challenge = webhookService.verifyChallenge(query);
-          res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
+          res.writeHead(200, {
+            'Content-Type': 'text/plain; charset=utf-8',
+            'Cache-Control': 'no-store',
+            ...SECURITY_HEADERS,
+          });
           res.end(challenge);
           return;
         }
@@ -108,7 +159,7 @@ export function createHttpHandler({
       // Troca pública de link privado por Custom Token do Firebase Auth (sem expor PII)
       if (method === 'POST' && pathname === '/v1/public/tracking/exchange') {
         const rawBuf = await readRawBody(req);
-        const body = rawBuf.length ? JSON.parse(rawBuf.toString('utf8')) : {};
+        const body = parseJsonObject(rawBuf);
         const result = await emergencyService.exchangeTrackingToken(body, nowMs);
         sendJson(res, 200, result, corsHeaders);
         return;
@@ -119,7 +170,7 @@ export function createHttpHandler({
 
       if (method === 'POST' && pathname === '/v1/devices') {
         const rawBuf = await readRawBody(req);
-        const body = rawBuf.length ? JSON.parse(rawBuf.toString('utf8')) : {};
+        const body = parseJsonObject(rawBuf);
         const device = await emergencyService.syncDevice(authCtx.uid, body, nowMs);
         sendJson(res, 200, device, corsHeaders);
         return;
@@ -127,7 +178,7 @@ export function createHttpHandler({
 
       if (method === 'POST' && pathname === '/v1/contacts') {
         const rawBuf = await readRawBody(req);
-        const body = rawBuf.length ? JSON.parse(rawBuf.toString('utf8')) : {};
+        const body = parseJsonObject(rawBuf);
         const contact = await contactService.upsertContact(authCtx.uid, body, nowMs);
         sendJson(res, 200, contact, corsHeaders);
         return;
@@ -135,7 +186,7 @@ export function createHttpHandler({
 
       const verifyReqMatch = pathname.match(/^\/v1\/contacts\/([^/]+)\/verify\/request$/);
       if (method === 'POST' && verifyReqMatch) {
-        const contactId = decodeURIComponent(verifyReqMatch[1]);
+        const contactId = safeDecodePathParam(verifyReqMatch[1]);
         const result = await contactService.requestVerification(authCtx.uid, contactId, nowMs);
         sendJson(res, 200, result, corsHeaders);
         return;
@@ -143,9 +194,9 @@ export function createHttpHandler({
 
       const verifyConfirmMatch = pathname.match(/^\/v1\/contacts\/([^/]+)\/verify\/confirm$/);
       if (method === 'POST' && verifyConfirmMatch) {
-        const contactId = decodeURIComponent(verifyConfirmMatch[1]);
+        const contactId = safeDecodePathParam(verifyConfirmMatch[1]);
         const rawBuf = await readRawBody(req);
-        const body = rawBuf.length ? JSON.parse(rawBuf.toString('utf8')) : {};
+        const body = parseJsonObject(rawBuf);
         const result = await contactService.confirmVerification(authCtx.uid, contactId, body, nowMs);
         sendJson(res, 200, result, corsHeaders);
         return;
@@ -153,7 +204,7 @@ export function createHttpHandler({
 
       if (method === 'POST' && pathname === '/v1/emergencies') {
         const rawBuf = await readRawBody(req);
-        const body = rawBuf.length ? JSON.parse(rawBuf.toString('utf8')) : {};
+        const body = parseJsonObject(rawBuf);
         const result = await emergencyService.createEmergency(authCtx, body, nowMs);
         sendJson(res, result.idempotentReplay ? 200 : 201, result, corsHeaders);
         return;
@@ -161,7 +212,7 @@ export function createHttpHandler({
 
       const getEmergencyMatch = pathname.match(/^\/v1\/emergencies\/([^/]+)$/);
       if (method === 'GET' && getEmergencyMatch) {
-        const emergencyId = decodeURIComponent(getEmergencyMatch[1]);
+        const emergencyId = safeDecodePathParam(getEmergencyMatch[1]);
         const session = await emergencyService.getEmergencyStatus(authCtx, emergencyId, nowMs);
         sendJson(res, 200, session, corsHeaders);
         return;
@@ -169,7 +220,7 @@ export function createHttpHandler({
 
       const closeEmergencyMatch = pathname.match(/^\/v1\/emergencies\/([^/]+)\/close$/);
       if (method === 'POST' && closeEmergencyMatch) {
-        const emergencyId = decodeURIComponent(closeEmergencyMatch[1]);
+        const emergencyId = safeDecodePathParam(closeEmergencyMatch[1]);
         const closed = await emergencyService.closeEmergency(authCtx, emergencyId, nowMs);
         sendJson(res, 200, closed, corsHeaders);
         return;

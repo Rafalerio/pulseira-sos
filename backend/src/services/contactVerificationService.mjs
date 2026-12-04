@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import {
   DIGIT_OTP_REGEX,
   E164_REGEX,
+  SAFE_ID_REGEX,
   generateNumericOtp6,
   hmacSha256Hex,
   safeEqualHex,
@@ -42,7 +43,7 @@ export class ContactVerificationService {
     const notificationOptIn = Boolean(input?.notificationOptIn);
     const isPrimary = Boolean(input?.isPrimary);
 
-    if (!contactId || contactId.length > 64) {
+    if (!SAFE_ID_REGEX.test(contactId)) {
       throw new ServiceError(400, 'INVALID_CONTACT_ID', 'Identificador do contato inválido');
     }
     if (!name || name.length > 100) {
@@ -89,8 +90,8 @@ export class ContactVerificationService {
 
   async requestVerification(uid, contactId, nowMs = Date.now()) {
     const cleanContactId = String(contactId || '').trim();
-    if (!cleanContactId) {
-      throw new ServiceError(400, 'INVALID_CONTACT_ID', 'contactId obrigatório');
+    if (!SAFE_ID_REGEX.test(cleanContactId)) {
+      throw new ServiceError(400, 'INVALID_CONTACT_ID', 'contactId inválido');
     }
 
     const prep = await this.storage.runTransaction(async (tx) => {
@@ -186,7 +187,7 @@ export class ContactVerificationService {
       providerMessageId: gatewayResult.providerMessageId || null,
       deliveryOutcome: gatewayResult.outcome,
       errorCode: gatewayResult.errorCode || null,
-      updatedAtMs: Date.now(),
+      updatedAtMs: nowMs,
     });
 
     if (gatewayResult.outcome !== 'ACCEPTED') {
@@ -211,8 +212,8 @@ export class ContactVerificationService {
     const cleanVerificationId = String(verificationId || '').trim();
     const cleanCode = String(code || '').trim();
 
-    if (!cleanContactId || !cleanVerificationId || !DIGIT_OTP_REGEX.test(cleanCode)) {
-      throw new ServiceError(400, 'INVALID_OTP_INPUT', 'Informe verificationId e código numérico de 6 dígitos');
+    if (!SAFE_ID_REGEX.test(cleanContactId) || !SAFE_ID_REGEX.test(cleanVerificationId) || !DIGIT_OTP_REGEX.test(cleanCode)) {
+      throw new ServiceError(400, 'INVALID_OTP_INPUT', 'Informe verificationId válido e código numérico de 6 dígitos');
     }
 
     const txOutcome = await this.storage.runTransaction(async (tx) => {
@@ -225,6 +226,9 @@ export class ContactVerificationService {
         throw new ServiceError(404, 'VERIFICATION_NOT_FOUND', 'Desafio de verificação não encontrado');
       }
       if (record.status === 'VERIFIED') {
+        if (contact.phoneE164 !== record.phoneE164) {
+          throw new ServiceError(409, 'PHONE_CHANGED', 'O telefone do contato foi alterado. Solicite novo código.');
+        }
         return { result: { verified: true, contactId: cleanContactId } };
       }
       if (record.status === 'LOCKED') {

@@ -40,12 +40,14 @@ export function parseAccessContextFromLocationLike({ search = '', hash = '', pat
 }
 
 export function resolveBackendBaseUrl({ explicitGlobalUrl, overrideUrl, hostname = '' } = {}) {
-  const candidate = String(overrideUrl || explicitGlobalUrl || '').trim().replace(/\/+$/, '');
-  if (candidate && (candidate.startsWith('https://') || candidate.startsWith('http://'))) {
-    const isLocal = hostname === 'localhost' || hostname === '127.0.0.1';
-    if (!isLocal && candidate.startsWith('http://')) {
-      return null;
-    }
+  const isLocal = hostname === 'localhost' || hostname === '127.0.0.1';
+  const rawCandidate = isLocal ? (overrideUrl || explicitGlobalUrl) : explicitGlobalUrl;
+  const candidate = String(rawCandidate || '').trim().replace(/\/+$/, '');
+  if (!candidate) return null;
+  if (candidate.startsWith('https://')) {
+    return candidate;
+  }
+  if (isLocal && (candidate.startsWith('http://localhost') || candidate.startsWith('http://127.0.0.1'))) {
     return candidate;
   }
   return null;
