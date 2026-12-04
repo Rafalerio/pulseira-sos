@@ -300,7 +300,6 @@ class RestFirestoreFacade {
   }
 
   async _commitWrites(writes, transaction) {
-    if (!writes.length) return;
     const payload = {
       writes: writes.map((write) => {
         const fields = {};
