@@ -53,7 +53,7 @@ Depois da publicação:
 GET https://pulseira-sos.rafael-avalerio001.workers.dev/health
 ```
 
-A resposta esperada é HTTP 200 com `ok: true`. Um HTTP 503 indica que o Worker não conseguiu inicializar; consulte os logs e confira bindings/secrets. A raiz do domínio continua sendo o portal, não o health check.
+A resposta esperada é HTTP 200 com `ok: true`. Antes de responder, o Worker realiza leituras sem escrita no Firestore (`_workerHealth/_read_probe`) e no Realtime Database (`_workerHealth`), então o resultado confirma autenticação e acesso de leitura aos dois serviços. Um HTTP 503 indica falha na inicialização ou na conexão; consulte os logs e confira bindings/secrets. A raiz do domínio continua sendo o portal, não o health check.
 
 ## Limitações e validação obrigatória
 
