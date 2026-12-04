@@ -469,7 +469,6 @@ export async function createFirebaseRestRuntime({
   serviceAccountJson,
   projectId,
   databaseUrl,
-  webApiKey,
   fetchImpl = fetch,
 }) {
   if (!serviceAccountJson) {
@@ -483,12 +482,12 @@ export async function createFirebaseRestRuntime({
   if (!resolvedProjectId || !account.client_email || !account.private_key) {
     throw new Error('Conta de serviço Firebase incompleta (project_id, client_email e private_key)');
   }
+  if (account.project_id && account.project_id !== resolvedProjectId) {
+    throw new Error('FIREBASE_PROJECT_ID não corresponde ao project_id da conta de serviço');
+  }
   const resolvedDatabaseUrl = String(databaseUrl || '').trim().replace(/\/+$/, '');
   if (!resolvedDatabaseUrl.startsWith('https://')) {
     throw new Error('FIREBASE_DATABASE_URL HTTPS é obrigatório');
-  }
-  if (!webApiKey) {
-    throw new Error('FIREBASE_WEB_API_KEY é obrigatório para validar revogação de tokens Firebase');
   }
 
   const signingKey = await crypto.subtle.importKey(
@@ -602,12 +601,16 @@ export async function createFirebaseRestRuntime({
     if (!verified) throw new Error('Assinatura do token Firebase inválida');
 
     if (checkRevoked) {
+      const accessToken = await getAccessToken();
       const response = await fetchImpl(
-        'https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=' + encodeURIComponent(webApiKey),
+        'https://identitytoolkit.googleapis.com/v1/projects/' + resolvedProjectId + '/accounts:lookup',
         {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ idToken }),
+          headers: {
+            Authorization: 'Bearer ' + accessToken,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ localId: [claims.sub] }),
         },
       );
       const accountInfo = await response.json().catch(() => ({}));
