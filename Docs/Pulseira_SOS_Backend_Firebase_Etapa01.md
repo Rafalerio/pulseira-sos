@@ -1,3 +1,6 @@
+> [!WARNING] Documento histórico — superado em pontos críticos pela consolidação da Tarefa 10
+> Os pontos relativos a BLE GATT, política anterior de retenção de 96 horas e notificações anteriores foram substituídos pela arquitetura final: **Bluetooth Clássico SPP (HC-06)**, **notificações automáticas por e-mail (Resend/Brevo + webhook assinado)**, **retenção fixa de 24 horas (`86.400.000 ms`)** e fallback público `/v1/public/tracking/snapshot`. Consulte [`Docs/DOCUMENTACAO_TECNICA.md`](DOCUMENTACAO_TECNICA.md) e [`Docs/ARQUITETURA_E_CONTRATOS.md`](ARQUITETURA_E_CONTRATOS.md).
+
 # Pulseira SOS — Arquitetura e Fundação do Backend Firebase (Etapa 05.1 — Contrato v1.2)
 
 > **Data de atualização:** 30/11/2026 (Etapa 05.1 — Normalização integral do contrato Firebase para a especificação `v1.2`)  

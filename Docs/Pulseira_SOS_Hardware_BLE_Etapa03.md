@@ -1,3 +1,6 @@
+> [!WARNING] Documento histórico — substituído pelas especificações finais da Tarefa 10
+> Este documento reflete a fase intermediária anterior em que se cogitava BLE GATT/UUIDs antes da consolidação definitiva de **Bluetooth Clássico SPP (RFCOMM / HC-06)** e das regras atuais de retenção e notificação. Consulte a documentação canônica vigente: [`Docs/DOCUMENTACAO_TECNICA.md`](DOCUMENTACAO_TECNICA.md), [`Docs/ARQUITETURA_E_CONTRATOS.md`](ARQUITETURA_E_CONTRATOS.md) e [`Docs/ADR_BLUETOOTH_CLASSIC_SPP.md`](ADR_BLUETOOTH_CLASSIC_SPP.md).
+
 # Pulseira SOS — Dependências Externas de Integração BLE
 
 > **Referência normativa:** `Docs/Pulseira_SOS_Android_v1.2.md`  

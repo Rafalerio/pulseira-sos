@@ -1,3 +1,6 @@
+> [!WARNING] Documento histórico — referência v1.2 complementada e atualizada pela Tarefa 10
+> Preservado como registro histórico da especificação v1.2. As definições finais vigentes sobre transporte **Bluetooth Clássico SPP (RFCOMM / HC-06)**, **contatos verificados por e-mail**, **retenção fixa de 24 horas (`Room v4`)**, assinatura Release e fallback do portal estão consolidadas em [`README.md`](../README.md), [`Docs/DOCUMENTACAO_TECNICA.md`](DOCUMENTACAO_TECNICA.md) e [`Docs/ARQUITETURA_E_CONTRATOS.md`](ARQUITETURA_E_CONTRATOS.md).
+
 # Pulseira SOS — Especificação Consolidada para Desenvolvimento Android
 
 > **Identificador:** PSOS-ANDROID-AGENT-001  

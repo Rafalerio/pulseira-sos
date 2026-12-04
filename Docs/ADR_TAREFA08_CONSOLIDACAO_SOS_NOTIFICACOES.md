@@ -1,3 +1,6 @@
+> [!NOTE] Registro arquitetural histórico (Tarefa 08) — complementado pela Tarefa 10
+> As decisões desta ADR continuam válidas quanto à fronteira de confiança Android ↔ Backend ↔ Portal e `/trackingSessions/{emergencyId}`, tendo sido expandidas na Tarefa 10 com **canal automático por e-mail (Resend/Brevo)**, **retenção fixa de 24 horas**, **snapshot público fallback** e `auditEvents`. Consulte [`Docs/ARQUITETURA_E_CONTRATOS.md`](ARQUITETURA_E_CONTRATOS.md).
+
 # ADR — Tarefa 08: Consolidação do Fluxo SOS Real, Migração para v1.2 e Serviço de Notificações
 
 - **Status:** Aceito e implementado na branch `feat/sos-consolidation-and-notifications` (base `retoques` `3303b2b`)
