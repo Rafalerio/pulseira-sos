@@ -4,7 +4,13 @@ import { FirebaseAdminBackendStorage } from "./firebaseRestStorage.mjs";
 export async function createFirebaseWorkerRuntime(env) {
   let serviceAccountJson;
   try {
-    serviceAccountJson = JSON.parse(String(env.FIREBASE_SERVICE_ACCOUNT_JSON || ""));
+    let rawServiceAccount = String(env.FIREBASE_SERVICE_ACCOUNT_JSON || "");
+    if (!rawServiceAccount && env.FIREBASE_SERVICE_ACCOUNT_JSON_B64) {
+      const binary = atob(String(env.FIREBASE_SERVICE_ACCOUNT_JSON_B64).replace(/\\s/g, ""));
+      const bytes = Uint8Array.from(binary, (character) => character.charCodeAt(0));
+      rawServiceAccount = new TextDecoder().decode(bytes);
+    }
+    serviceAccountJson = JSON.parse(rawServiceAccount);
   } catch {
     throw new Error("FIREBASE_SERVICE_ACCOUNT_JSON não contém JSON válido");
   }
