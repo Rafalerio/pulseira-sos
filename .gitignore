@@ -1,5 +1,6 @@
 # Dependências Node.js
 node_modules/
+.wrangler/
 
 # Logs e caches locais do Firebase CLI / Emulator Suite
 .firebase/
@@ -11,6 +12,8 @@ pubsub-debug.log*
 emulator-data/
 
 # Variáveis de ambiente e segredos (nunca versionar)
+.dev.vars
+.dev.vars.*
 .env
 .env.*
 !.env.example
@@ -43,3 +46,5 @@ android/local.properties
 .DS_Store
 Thumbs.db
 .vscode/
+.secrets.staging
+.secrets.production

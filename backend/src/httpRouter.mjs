@@ -56,6 +56,7 @@ export function createHttpHandler({
   emergencyService,
   webhookService,
   emailWebhookService = null,
+  publicRateLimiter = null,
   nowProvider = () => Date.now(),
 }) {
   const corsHeaders = {
@@ -65,11 +66,18 @@ export function createHttpHandler({
   };
   const publicRateBuckets = new Map();
 
-  function enforcePublicRateLimit(req, nowMs) {
+  async function enforcePublicRateLimit(req, nowMs) {
     const maxPerMinute = config.rateLimit?.publicTrackingMaxPerMinute || 60;
-    const key = String(req.headers?.['x-forwarded-for'] || req.socket?.remoteAddress || 'local')
+    const key = String(req.headers?.['cf-connecting-ip'] || req.headers?.['x-forwarded-for'] || req.socket?.remoteAddress || 'local')
       .split(',')[0]
       .trim();
+    if (typeof publicRateLimiter === 'function') {
+      const allowed = await publicRateLimiter({ key, maxPerMinute, nowMs });
+      if (!allowed) {
+        throw new ServiceError(429, 'RATE_LIMIT_EXCEEDED', 'Limite temporário de requisições excedido');
+      }
+      return;
+    }
     const cutoff = nowMs - 60_000;
     const prev = (publicRateBuckets.get(key) || []).filter((ts) => ts > cutoff);
     if (prev.length >= maxPerMinute) {
@@ -202,7 +210,7 @@ export function createHttpHandler({
 
       // Troca pública de link privado por Custom Token do Firebase Auth (sem expor PII)
       if (method === 'POST' && pathname === '/v1/public/tracking/exchange') {
-        enforcePublicRateLimit(req, nowMs);
+        await enforcePublicRateLimit(req, nowMs);
         const rawBuf = await readRawBody(req);
         const body = parseJsonObject(rawBuf);
         const result = await emergencyService.exchangeTrackingToken(body, nowMs);
@@ -212,7 +220,7 @@ export function createHttpHandler({
 
       // Consulta pública sanitizada de snapshot da sessão ativa (usada quando portal opera em fallback via backend)
       if (method === 'POST' && pathname === '/v1/public/tracking/snapshot') {
-        enforcePublicRateLimit(req, nowMs);
+        await enforcePublicRateLimit(req, nowMs);
         const rawBuf = await readRawBody(req);
         const body = parseJsonObject(rawBuf);
         const result = await emergencyService.getPublicTrackingSnapshot(body, nowMs);

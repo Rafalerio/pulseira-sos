@@ -249,7 +249,7 @@ describe('Cloud Firestore Security Rules — Pulseira SOS (Etapa 05.1 — Contra
     it('impede que Usuário B leia, liste, altere ou exclua dados privados do Usuário A', async () => {
       await seedUserAEntities();
       const dbB = testEnv
-        .authenticatedContext(USER_B, { email: EMAIL_B, email_verified: true })
+        .authenticatedContext(USER_B, { email: EMAIL_B, email_verified: true, firebase: { sign_in_provider: 'password' } })
         .firestore();
 
       await assertFails(getDoc(doc(dbB, 'users', USER_A)));
@@ -286,7 +286,7 @@ describe('Cloud Firestore Security Rules — Pulseira SOS (Etapa 05.1 — Contra
   describe('3. Contrato v1.2 PHONE, fluxo autorizado e bloqueio da fronteira de confiança', () => {
     it('permite ao Usuário A gerenciar cadastro, pulseira sem GNSS, evento SOS e atualizar estado resumido de localização do smartphone', async () => {
       const dbA = testEnv
-        .authenticatedContext(USER_A, { email: EMAIL_A, email_verified: true })
+        .authenticatedContext(USER_A, { email: EMAIL_A, email_verified: true, firebase: { sign_in_provider: 'password' } })
         .firestore();
 
       await assertSucceeds(setDoc(doc(dbA, 'users', USER_A), makeUserDoc(USER_A, EMAIL_A)));
@@ -372,7 +372,7 @@ describe('Cloud Firestore Security Rules — Pulseira SOS (Etapa 05.1 — Contra
     it('rejeita campos GNSS obsoletos, coordenadas na pulseira/Firestore e simulação DEMO no Firebase real', async () => {
       await seedUserAEntities();
       const dbA = testEnv
-        .authenticatedContext(USER_A, { email: EMAIL_A, email_verified: true })
+        .authenticatedContext(USER_A, { email: EMAIL_A, email_verified: true, firebase: { sign_in_provider: 'password' } })
         .firestore();
 
       // Rejeita campos GNSS obsoletos ou coordenadas em devices
@@ -440,7 +440,7 @@ describe('Cloud Firestore Security Rules — Pulseira SOS (Etapa 05.1 — Contra
     it('bloqueia criação fraudulenta de sessões, forjamento de SESSION_CREATED/emergencyId, tokens, isVerified e alertState', async () => {
       await seedUserAEntities();
       const dbA = testEnv
-        .authenticatedContext(USER_A, { email: EMAIL_A, email_verified: true })
+        .authenticatedContext(USER_A, { email: EMAIL_A, email_verified: true, firebase: { sign_in_provider: 'password' } })
         .firestore();
 
       // Cliente NÃO pode criar emergencySessions diretamente
@@ -573,10 +573,10 @@ describe('Cloud Firestore Security Rules — Pulseira SOS (Etapa 05.1 — Contra
       });
 
       const dbA = testEnv
-        .authenticatedContext(USER_A, { email: EMAIL_A, email_verified: true })
+        .authenticatedContext(USER_A, { email: EMAIL_A, email_verified: true, firebase: { sign_in_provider: 'password' } })
         .firestore();
       const dbB = testEnv
-        .authenticatedContext(USER_B, { email: EMAIL_B, email_verified: true })
+        .authenticatedContext(USER_B, { email: EMAIL_B, email_verified: true, firebase: { sign_in_provider: 'password' } })
         .firestore();
 
       // Usuário A não consegue transferir posse da pulseira para B
@@ -631,7 +631,7 @@ describe('Cloud Firestore Security Rules — Pulseira SOS (Etapa 05.1 — Contra
     it('impede cliente de definir CLOSED/EXPIRED/endedAt/coordinateRetentionUntil, permite solicitar CLOSING e trava updates depois', async () => {
       await seedUserAEntities();
       const dbA = testEnv
-        .authenticatedContext(USER_A, { email: EMAIL_A, email_verified: true })
+        .authenticatedContext(USER_A, { email: EMAIL_A, email_verified: true, firebase: { sign_in_provider: 'password' } })
         .firestore();
 
       // Cliente NÃO pode alterar endedAt nem coordinateRetentionUntil nem gravar CLOSED/EXPIRED
@@ -693,7 +693,7 @@ describe('Cloud Firestore Security Rules — Pulseira SOS (Etapa 05.1 — Contra
         expiresAt: ts(-60 * 60_000),
       });
       const dbA = testEnv
-        .authenticatedContext(USER_A, { email: EMAIL_A, email_verified: true })
+        .authenticatedContext(USER_A, { email: EMAIL_A, email_verified: true, firebase: { sign_in_provider: 'password' } })
         .firestore();
 
       await assertFails(
@@ -720,6 +720,7 @@ describe('Cloud Firestore Security Rules — Pulseira SOS (Etapa 05.1 — Contra
         .authenticatedContext('contact-token-em-a1-1234', {
           role: 'tracking_contact',
           emergencyId: 'em-a1',
+          firebase: { sign_in_provider: 'password' },
         })
         .firestore();
       const anonCtx = testEnv
@@ -755,7 +756,7 @@ describe('Cloud Firestore Security Rules — Pulseira SOS (Etapa 05.1 — Contra
     it('impede cadastro de dispositivo PULSEIRA-SMARTPHONE ou DEMO-* e evento sos-app-* no Firestore', async () => {
       await seedUserAEntities();
       const dbA = testEnv
-        .authenticatedContext(USER_A, { email: EMAIL_A, email_verified: true })
+        .authenticatedContext(USER_A, { email: EMAIL_A, email_verified: true, firebase: { sign_in_provider: 'password' } })
         .firestore();
 
       await assertFails(

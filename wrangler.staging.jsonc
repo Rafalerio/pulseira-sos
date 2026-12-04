@@ -1,0 +1,46 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "pulseira-sos-homologacao",
+  "main": "backend/src/worker/index.mjs",
+  "compatibility_date": "2026-12-04",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": true,
+  "vars": {
+    "FIREBASE_PROJECT_ID": "pulseira-sos",
+    "FIREBASE_DATABASE_URL": "https://pulseira-sos-default-rtdb.firebaseio.com",
+    "PORTAL_BASE_URL": "https://pulseira-sos.web.app",
+    "CORS_ALLOWED_ORIGIN": "https://pulseira-sos.web.app",
+    "ALERT_GATEWAY_MODE": "disabled",
+    "REQUIRE_NON_ANONYMOUS_AUTH": "true",
+    "EMAIL_ENABLED": "false",
+    "WHATSAPP_ENABLED": "false"
+  },
+  "secrets": {
+    "required": [
+      "FIREBASE_SERVICE_ACCOUNT_JSON_B64",
+      "OTP_PEPPER"
+    ]
+  },
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    "run_worker_first": ["/health", "/v1/*"]
+  },
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "PUBLIC_RATE_LIMITER",
+        "class_name": "PublicTrackingRateLimiter"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["PublicTrackingRateLimiter"]
+    }
+  ],
+  "observability": {
+    "enabled": true
+  }
+}
