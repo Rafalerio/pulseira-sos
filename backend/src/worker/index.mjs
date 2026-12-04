@@ -87,6 +87,7 @@ async function createApp(env) {
   });
   return {
     handler,
+    healthCheck: runtime.healthCheck,
     async runMaintenanceCycle(nowMs = Date.now()) {
       await emergencyService.expireOverdueSessions(nowMs);
       await notificationQueue.recoverAfterRestart(nowMs);
@@ -106,6 +107,17 @@ async function getApp(env) {
 async function handleApi(request, env) {
   try {
     const app = await getApp(env);
+    if (new URL(request.url).pathname === "/health" && request.method === "GET") {
+      try {
+        await app.healthCheck();
+      } catch (error) {
+        console.error("[pulseira-worker-health]", redactSecrets(error?.message || "Firebase indisponível"));
+        return Response.json(
+          { ok: false, error: "FIREBASE_UNAVAILABLE", message: "Não foi possível verificar a conexão com os serviços Firebase." },
+          { status: 503, headers: { "Cache-Control": "no-store" } },
+        );
+      }
+    }
     const req = toNodeRequest(request);
     const res = createNodeResponse();
     await app.handler(req, res);
