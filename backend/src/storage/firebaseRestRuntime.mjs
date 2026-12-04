@@ -238,7 +238,10 @@ class RestFirestoreFacade {
     if (!response.ok) {
       if (response.status === 404) return { notFound: true, payload };
       const reason = payload?.error?.status || payload?.error?.message || ('HTTP_' + response.status);
-      throw new Error('Firebase Firestore REST falhou: ' + String(reason).slice(0, 160));
+      const error = new Error('Firebase Firestore REST falhou: ' + String(reason).slice(0, 160));
+      error.httpStatus = response.status;
+      error.firebaseStatus = payload?.error?.status || null;
+      throw error;
     }
     return payload;
   }
@@ -338,42 +341,58 @@ class RestFirestoreFacade {
   }
 
   async runTransaction(callback) {
-    const started = await this._request(this.apiRoot + ':beginTransaction', {
-      method: 'POST',
-      body: JSON.stringify({ options: { readWrite: {} } }),
-    });
-    const transaction = started.transaction;
-    if (!transaction) throw new Error('Firebase não retornou identificador de transação Firestore');
-
-    const context = { transaction, writes: [] };
-    const tx = {
-      get: async (reference) => {
-        if (reference instanceof RestQuery) {
-          return this._runQuery(reference, transaction);
-        }
-        const raw = await this._getDocument(reference.path, transaction);
-        return new RestDocumentSnapshot(reference, raw);
-      },
-      set: (reference, data) => {
-        context.writes.push({ path: reference.path, data });
-      },
-    };
-
-    try {
-      const result = await callback(tx);
-      await this._commitWrites(context.writes, transaction);
-      return result;
-    } catch (error) {
+    const maxAttempts = 5;
+    for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+      let transaction = null;
       try {
-        await this._request(this.apiRoot + ':rollback', {
+        const started = await this._request(this.apiRoot + ':beginTransaction', {
           method: 'POST',
-          body: JSON.stringify({ transaction }),
+          body: JSON.stringify({ options: { readWrite: {} } }),
         });
-      } catch (_) {
-        // O servidor Firestore encerra transações abandonadas após o prazo interno.
+        transaction = started.transaction;
+        if (!transaction) throw new Error('Firebase não retornou identificador de transação Firestore');
+
+        const context = { transaction, writes: [] };
+        const tx = {
+          get: async (reference) => {
+            if (reference instanceof RestQuery) {
+              return this._runQuery(reference, transaction);
+            }
+            const raw = await this._getDocument(reference.path, transaction);
+            return new RestDocumentSnapshot(reference, raw);
+          },
+          set: (reference, data) => {
+            context.writes.push({ path: reference.path, data });
+          },
+        };
+
+        const result = await callback(tx);
+        if (context.writes.length > 0) {
+          await this._commitWrites(context.writes, transaction);
+        } else {
+          await this._request(this.apiRoot + ':rollback', {
+            method: 'POST',
+            body: JSON.stringify({ transaction }),
+          });
+        }
+        return result;
+      } catch (error) {
+        if (transaction) {
+          try {
+            await this._request(this.apiRoot + ':rollback', {
+              method: 'POST',
+              body: JSON.stringify({ transaction }),
+            });
+          } catch (_) {
+            // O servidor Firestore encerra transações abandonadas após o prazo interno.
+          }
+        }
+        const retryable = error?.httpStatus === 409 || error?.firebaseStatus === 'ABORTED';
+        if (retryable && attempt + 1 < maxAttempts) continue;
+        throw error;
       }
-      throw error;
     }
+    throw new Error('Não foi possível concluir a transação Firestore após várias tentativas');
   }
 }
 
