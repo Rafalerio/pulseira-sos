@@ -1,6 +1,19 @@
+import crypto from 'node:crypto';
 import { EMAIL_REGEX, redactSecrets } from '../config.mjs';
 
 const COORDINATE_PAIR_REGEX = /-?\d{1,2}\.\d{4,}\s*,\s*-?\d{1,3}\.\d{4,}/;
+
+/**
+ * Deriva um UUID determinístico (formato UUIDv5/RFC-4122) a partir da chave de idempotência lógica.
+ * Usado pela API da Brevo (`headers.idempotencyKey`), que exige UUID válido.
+ */
+export function deriveDeterministicUuid(input) {
+  const digest = crypto.createHash('sha256').update(String(input || ''), 'utf8').digest();
+  digest[6] = (digest[6] & 0x0f) | 0x50;
+  digest[8] = (digest[8] & 0x3f) | 0x80;
+  const hex = digest.subarray(0, 16).toString('hex');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
+}
 
 export function formatEventTimeBr(timestampMs) {
   const date = new Date(timestampMs);
@@ -160,7 +173,7 @@ class BaseHttpEmailGateway {
     return this.sendEmergencyEmail(args);
   }
 
-  async _dispatchHttp({ url, headers, bodyObj, extractMessageId }) {
+  async _dispatchHttp({ url, headers, bodyObj, extractMessageId, handleErrorPayload = null }) {
     try {
       const timeoutMs = this.config.requestTimeoutMs || 10_000;
       const response = await this.fetchImpl(url, {
@@ -196,6 +209,11 @@ class BaseHttpEmailGateway {
         };
       }
 
+      if (typeof handleErrorPayload === 'function') {
+        const customOutcome = handleErrorPayload({ status: response.status, parsed, rawText });
+        if (customOutcome) return customOutcome;
+      }
+
       const isTransient = response.status === 429 || response.status >= 500;
       const errCode = parsed?.name || parsed?.code || `HTTP_${response.status}`;
       const rawErrMsg = parsed?.message || `HTTP ${response.status}`;
@@ -222,10 +240,23 @@ class BaseHttpEmailGateway {
 /**
  * Integração real com Resend API (`POST https://api.resend.com/emails`).
  * Credenciais permanecem estritamente em variáveis de ambiente no backend.
+ * Proteção contra duplicidade documentada pela Resend: cabeçalho `Idempotency-Key`
+ * (até 256 caracteres, TTL de 24h), retornando a resposta original em retries com o mesmo payload.
  */
 export class ResendEmailGateway extends BaseHttpEmailGateway {
   constructor(emailConfig, fetchImpl = globalThis.fetch) {
     super(emailConfig, fetchImpl, 'RESEND_EMAIL');
+    this.idempotencySupport = {
+      supported: true,
+      strategy: 'HTTP_IDEMPOTENCY_KEY',
+      ttlMs: 24 * 60 * 60 * 1000,
+      replaysOriginalResponse: true,
+    };
+  }
+
+  resolveProviderIdempotencyKey(idempotencyKey) {
+    const clean = String(idempotencyKey || '').trim();
+    return clean ? clean.slice(0, 256) : null;
   }
 
   async sendEmergencyEmail({ contact, message, idempotencyKey }) {
@@ -241,13 +272,14 @@ export class ResendEmailGateway extends BaseHttpEmailGateway {
     const fromHeader = this.config.fromName
       ? `${this.config.fromName} <${this.config.fromAddress}>`
       : this.config.fromAddress;
+    const providerKey = this.resolveProviderIdempotencyKey(idempotencyKey);
 
     return this._dispatchHttp({
       url: 'https://api.resend.com/emails',
       headers: {
         Authorization: `Bearer ${this.config.apiKey}`,
         'Content-Type': 'application/json',
-        ...(idempotencyKey ? { 'Idempotency-Key': String(idempotencyKey).slice(0, 128) } : {}),
+        ...(providerKey ? { 'Idempotency-Key': providerKey } : {}),
       },
       bodyObj: {
         from: fromHeader,
@@ -257,6 +289,28 @@ export class ResendEmailGateway extends BaseHttpEmailGateway {
         ...(html ? { html } : {}),
       },
       extractMessageId: (parsed) => parsed?.id || null,
+      handleErrorPayload: ({ status, parsed }) => {
+        if (status === 409) {
+          const errName = String(parsed?.name || '').toLowerCase();
+          if (errName === 'concurrent_idempotent_requests') {
+            return {
+              outcome: 'TRANSIENT_FAILURE',
+              provider: this.providerName,
+              errorCode: 'RESEND_CONCURRENT_IDEMPOTENT_REQUEST',
+              sanitizedMessage: 'Requisição idempotente ainda em processamento concorrente na Resend',
+            };
+          }
+          if (errName === 'invalid_idempotent_request') {
+            return {
+              outcome: 'PERMANENT_FAILURE',
+              provider: this.providerName,
+              errorCode: 'RESEND_INVALID_IDEMPOTENT_REQUEST',
+              sanitizedMessage: 'Idempotency-Key reutilizada na Resend com payload divergente',
+            };
+          }
+        }
+        return null;
+      },
     });
   }
 
@@ -287,14 +341,34 @@ export class ResendEmailGateway extends BaseHttpEmailGateway {
 }
 
 /**
- * Integração alternativa com Brevo Transactional Email API (`POST https://api.brevo.com/v3/smtp/email`).
+ * Integração com Brevo Transactional Email API (`POST https://api.brevo.com/v3/smtp/email`).
+ *
+ * Proteção contra duplicidade suportada pela API Brevo:
+ * - Envio de `body.headers.idempotencyKey` em formato UUID válido, derivado deterministicamente de `idempotencyKey`.
+ * Limitações documentadas da Brevo (sem garantia matemática de delivery exactly-once):
+ * - A janela de idempotência da Brevo é de apenas 30 minutos; após esse prazo, uma nova tentativa enviará outro e-mail;
+ * - Quando um UUID repetido é detectado dentro dos 30 minutos, a Brevo recusa a requisição com erro `duplicate_parameter`
+ *   e NÃO devolve o `messageId` da mensagem original (este gateway retorna `outcome: 'ALREADY_ACCEPTED_DUPLICATE'` para que
+ *   a fila marque reconciliação sem disparar reenvio cego).
  */
 export class BrevoEmailGateway extends BaseHttpEmailGateway {
   constructor(emailConfig, fetchImpl = globalThis.fetch) {
     super(emailConfig, fetchImpl, 'BREVO_EMAIL');
+    this.idempotencySupport = {
+      supported: true,
+      strategy: 'BODY_HEADER_UUID_IDEMPOTENCY_KEY',
+      ttlMs: 30 * 60 * 1000,
+      replaysOriginalResponse: false,
+      duplicateErrorCode: 'duplicate_parameter',
+    };
   }
 
-  async sendEmergencyEmail({ contact, message }) {
+  resolveProviderIdempotencyKey(idempotencyKey) {
+    const clean = String(idempotencyKey || '').trim();
+    return clean ? deriveDeterministicUuid(clean) : null;
+  }
+
+  async sendEmergencyEmail({ contact, message, idempotencyKey }) {
     const invalid = this._validateDestination(contact);
     if (invalid) return invalid;
 
@@ -303,6 +377,8 @@ export class BrevoEmailGateway extends BaseHttpEmailGateway {
     const html = message?.html || message?.htmlBody || `<pre>${escapeHtml(text)}</pre>`;
     assertNoCoordinatesInMessage(text);
     assertNoCoordinatesInMessage(html);
+
+    const providerUuid = this.resolveProviderIdempotencyKey(idempotencyKey);
 
     return this._dispatchHttp({
       url: 'https://api.brevo.com/v3/smtp/email',
@@ -316,11 +392,25 @@ export class BrevoEmailGateway extends BaseHttpEmailGateway {
           email: this.config.fromAddress,
         },
         to: [{ email: String(contact.email).trim().toLowerCase(), name: contact.name || undefined }],
+        ...(providerUuid ? { headers: { idempotencyKey: providerUuid } } : {}),
         subject,
         textContent: text,
         htmlContent: html,
       },
       extractMessageId: (parsed) => parsed?.messageId || null,
+      handleErrorPayload: ({ parsed }) => {
+        if (providerUuid && String(parsed?.code || '').trim().toLowerCase() === 'duplicate_parameter') {
+          return {
+            outcome: 'ALREADY_ACCEPTED_DUPLICATE',
+            provider: this.providerName,
+            providerMessageId: null,
+            errorCode: 'BREVO_DUPLICATE_PARAMETER',
+            sanitizedMessage:
+              'Brevo recusou reenvio duplicado (duplicate_parameter na janela de 30 min); envio anterior aceito sem retorno do messageId original',
+          };
+        }
+        return null;
+      },
     });
   }
 

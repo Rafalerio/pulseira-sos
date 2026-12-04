@@ -12,7 +12,7 @@
 - **`domain/`**: modelos imutáveis (`SosModels.kt`), contratos de repositório (`Repositories.kt`), política fixa de retenção de 24 horas (`CoordinateRetentionPolicy.FIXED_RETENTION_HOURS = 24L`) e máquina de estados (`SosStateMachine.kt`).
 - **`core/`**:
   - `serial/`: protocolo serial delimitado por `\n` (`SerialFrameEncoder.kt`, `SerialFrameDecoder.kt`).
-  - `ble/`: validação e coordenação de eventos (`BleSosCoordinator.kt`, `BlePacketValidator`, `SelectableBleTransport`, `DemoMockBleSimulator` restrito ao build `demo`).
+  - `ble/` *(nomenclatura histórica de pacote)*: embora o pacote (`br.edu.pulseirasos.android.core.ble`) e símbolos de coordenação/transporte (`BleSosCoordinator`, `BleTransport`, `BlePacketValidator`, `BleLinkContract`, `DemoMockBleSimulator`, `PendingOperationType.SEND_BLE_ACK`, `ConfirmationLevel.BLE_RECEIVED`) mantenham nomes herdados das etapas iniciais de BLE, o transporte físico vigente instanciado pelo `AppContainer` é **Bluetooth Classic SPP/RFCOMM** (`AndroidClassicSppTransport`, perfil HC-06), estando `AndroidBleGattAdapter` mantido apenas como código legado não instanciado.
   - `location/`: coordenação de GPS do smartphone (`SosLocationCoordinator.kt`), recuperação pós-processo (`SosSessionRecoveryManager.kt`) e serviço em primeiro plano (`SosLocationForegroundService`).
   - `notification/`: canal de notificação de emergência (`SosNotificationController.kt`) garantindo aviso visível durante atendimento ativo.
 - **`data/`**:
@@ -30,7 +30,7 @@
 3. **Transparência de notificações (`SosFormatters.alertStateHonestSummary`):** diferencia 7 estágios (`NOT_REQUESTED`, `ALERT_PENDING`, `ALERT_ACCEPTED`, `ALERT_SENT`, `ALERT_DELIVERED`, `ALERT_FAILED` / `FAILED`), exibindo mensagem clara para o canal **e-mail** e nunca afirmando entrega quando o backend não está configurado ou em simulação Demo.
 4. **Contatos de emergência por e-mail:** suporte a e-mail como canal primário (e telefone E.164 opcional para retrocompatibilidade), exigindo validação de formato (`EmergencyContact.isValidEmail`), `notificationOptIn` explícito e re-verificação OTP caso o endereço seja alterado.
 5. **Diagnóstico técnico restrito:** informações internas de variante/protocolo em `SettingsScreen` são exibidas apenas em `BuildConfig.DEBUG || isDemoMode`.
-6. **Assinatura Release protegida (`verifyReleaseSigningConfig`):** impede geração silenciosa de APK Release sem assinatura; consome `android/keystore.properties` ou variáveis `PULSEIRA_*` sem versionar segredos. Versão atual: `versionCode = 3`, `versionName = "0.3.0-etapa04"`.
+6. **Assinatura Release protegida (`verifyReleaseSigningConfig`):** impede geração silenciosa de APK Release sem assinatura; consome `android/keystore.properties` ou variáveis `PULSEIRA_SOS_KEYSTORE_*` sem versionar segredos. Versão atual: `versionCode = 3`, `versionName = "0.3.0-etapa04"`.
 
 ---
 
@@ -44,12 +44,15 @@
 - **`emergencyService.mjs`**: criação idempotente de sessões SOS (verificando propriedade do dispositivo), geração de token privado CSPRNG de 256 bits (`pSos_...`) persistindo apenas `sha256(token)`, troca de token por Custom Auth Token (`exchangeTrackingToken`), snapshot público sanitizado (`getPublicTrackingSnapshot`), ingestão segura de localização via REST fallback (`publishLocation`), consulta de status de notificações (`getEmergencyNotifications`), encerramento com revogação atômica (`closeEmergency`) e expurgo após 24h (`purgeExpiredCoordinates`).
 - **`gateways/emailGateway.mjs` & `gateways/alertGateway.mjs`**:
   - Template oficial em português (`buildEmergencyEmailPayload`) com assunto `"Alerta de emergência — Pulseira SOS"` e **proibição explícita de coordenadas no corpo do e-mail** (`assertNoCoordinatesInMessage`).
-  - Gateways reais: `ResendEmailGateway` (`https://api.resend.com/emails`) e `BrevoEmailGateway` (`https://api.brevo.com/v3/smtp/email`) com `AbortSignal.timeout`.
+  - Gateways reais: `ResendEmailGateway` (`https://api.resend.com/emails`, com cabeçalho `Idempotency-Key` TTL 24h) e `BrevoEmailGateway` (`https://api.brevo.com/v3/smtp/email`, com `body.headers.idempotencyKey` em UUID determinístico RFC-4122, TTL 30 min e tratamento de `duplicate_parameter`) com `AbortSignal.timeout`.
   - Modo seguro padrão `DisabledAlertGateway` (nunca finge entrega) e `MockAlertGateway` exclusivo para testes/desenvolvimento não produtivo.
   - Retrocompatibilidade preservada para `WhatsAppCloudApiGateway` quando configurado manualmente.
 - **`services/notificationQueueService.mjs` & `services/emailWebhookService.mjs`**:
-  - Fila persistente com backoff exponencial, recuperação automática pós-reinicialização e bloqueio de novas tentativas quando a sessão encerra ou expira.
-  - Endpoint `POST /v1/webhooks/email` validado por assinatura HMAC-SHA256 (`X-Email-Signature-256: sha256=...`), janela anti-replay (`webhookMaxAgeSeconds`) e deduplicação atômica por `webhookEvents`, diferenciando `sent` (`ALERT_SENT`), `delivered` (`ALERT_DELIVERED`), `opened` (`openedAtMs` apenas) e `bounced`/`failed`/`complained` (`ALERT_FAILED`).
+  - Fila persistente com backoff exponencial, bloqueio de novas tentativas quando a sessão encerra ou expira e recuperação segura pós-reinício (`recoverAfterRestart()`): tarefas `IN_PROGRESS` já com `providerMessageId` são promovidas sem reenvio; tarefas `IN_PROGRESS` sem `providerMessageId` jamais sofrem reenvio automático cego (só reconciliam dentro da margem de TTL em provedor idempotente com a mesma chave, marcando `OUTCOME_UNCERTAIN` nos demais casos — reconhecendo a ausência de garantia matemática de entrega *exactly-once*).
+  - Endpoints `POST /v1/webhooks/email`, `/v1/webhooks/email/resend` e `/v1/webhooks/email/brevo` autenticando pelos mecanismos reais de cada provedor:
+    - **Resend (Svix):** valida cabeçalhos `svix-id`, `svix-timestamp` e `svix-signature` (`v1,<base64>`, com suporte a rotação) usando `RESEND_WEBHOOK_SECRET` (`whsec_...`) e janela `RESEND_WEBHOOK_TOLERANCE_SECONDS`.
+    - **Brevo:** não possui assinatura HMAC nativa; autentica via **Bearer Token**, **HTTP Basic Auth** ou **cabeçalho customizado** configurado na Brevo.
+    - Deduplicação atômica (`webhookEvents` por `svix-id` e chave semântica), diferenciando `sent`/`request` (`ALERT_SENT`), `delivered` (`ALERT_DELIVERED`), `opened` (`openedAtMs` apenas), `soft_bounce`/`delayed` (aviso não terminal) e `bounced`/`hard_bounce`/`failed`/`complained` (`ALERT_FAILED`).
 
 ---
 

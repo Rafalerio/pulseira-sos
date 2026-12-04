@@ -58,15 +58,28 @@ Este guia descreve todas as etapas necessárias para configurar credenciais exte
    EMAIL_API_KEY=SUBSTITUIR_PELA_CHAVE_API_DO_PROVEDOR
    EMAIL_FROM_ADDRESS=alertas@seudominio.com.br
    EMAIL_FROM_NAME=Pulseira SOS
-   EMAIL_WEBHOOK_SECRET=SUBSTITUIR_POR_SEGREDO_HMAC_DO_WEBHOOK
+   WEBHOOK_MAX_AGE_SECONDS=900
+
+   # Se EMAIL_PROVIDER=resend (Svix nativo): informe o signing secret whsec_... da Resend
+   RESEND_WEBHOOK_SECRET=whsec_SUBSTITUIR_PELO_SIGNING_SECRET_DA_RESEND
+   RESEND_WEBHOOK_TOLERANCE_SECONDS=300
+
+   # Se EMAIL_PROVIDER=brevo (Bearer, Basic Auth ou header customizado — Brevo não tem HMAC nativo):
+   BREVO_WEBHOOK_AUTH_MODE=auto
+   BREVO_WEBHOOK_BEARER_TOKEN=SUBSTITUIR_SE_USAR_BEARER_BREVO
+   BREVO_WEBHOOK_BASIC_USER=
+   BREVO_WEBHOOK_BASIC_PASS=
+   BREVO_WEBHOOK_HEADER_NAME=
+   BREVO_WEBHOOK_HEADER_VALUE=
 
    # Rate limiting publico/proprietario
    RATE_LIMIT_PUBLIC_MAX_PER_MIN=60
    RATE_LIMIT_OWNER_MAX_PER_MIN=120
    ```
-3. **Configuração do webhook no provedor de e-mail:**
-   - Aponte o webhook de eventos (`email.sent`, `email.delivered`, `email.opened`, `email.bounced`, `email.failed`, `email.complained`) para `https://<SEU_BACKEND>/v1/webhooks/email`.
-   - Envie a assinatura HMAC-SHA256 do payload bruto no cabeçalho `X-Email-Signature-256: sha256=<hex>`.
+3. **Configuração do webhook no provedor de e-mail (mecanismo real por provedor):**
+   - **Resend (Svix):** aponte o webhook (`email.sent`, `email.delivered`, `email.delivery_delayed`, `email.opened`, `email.bounced`, `email.complained`) para `https://<SEU_BACKEND>/v1/webhooks/email/resend` (ou `/v1/webhooks/email`). A Resend envia automaticamente os cabeçalhos `svix-id`, `svix-timestamp` e `svix-signature` assinados com `whsec_...`.
+   - **Brevo:** aponte o webhook transacional (`request`, `delivered`, `soft_bounce`, `hard_bounce`, `opened`, `blocked`) para `https://<SEU_BACKEND>/v1/webhooks/email/brevo` (ou `/v1/webhooks/email`) configurando na Brevo autenticação via **Bearer Token**, **Basic Auth** na URL ou **cabeçalho customizado** (além de opcionalmente restringir os CIDRs da Brevo no proxy reverso). A Brevo não envia assinatura HMAC nativa.
+   - *(Somente se um proxy reverso próprio gerar assinatura adicional para o backend, defina `EMAIL_WEBHOOK_ALLOW_CUSTOM_HMAC=true` e `EMAIL_WEBHOOK_SECRET`.)*
 4. Inicie o servidor (em ambiente de execução real / cloud):
    ```powershell
    node src/server.mjs

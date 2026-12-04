@@ -148,16 +148,26 @@ export function createHttpHandler({
         return;
       }
 
-      // Webhook autenticado de entregas de e-mail
-      if (pathname === '/v1/webhooks/email' && method === 'POST') {
+      // Webhook autenticado de entregas de e-mail (geral ou específico por provedor: Resend/Svix e Brevo)
+      if (
+        method === 'POST' &&
+        (pathname === '/v1/webhooks/email' ||
+          pathname === '/v1/webhooks/email/resend' ||
+          pathname === '/v1/webhooks/email/brevo')
+      ) {
         if (!emailWebhookService) {
           throw new ServiceError(503, 'EMAIL_WEBHOOK_UNAVAILABLE', 'Serviço de webhook de e-mail não configurado');
         }
         const rawBuf = await readRawBody(req);
-        const signature = req.headers?.['x-email-signature-256'];
+        const providerOverride = pathname.endsWith('/resend')
+          ? 'resend'
+          : pathname.endsWith('/brevo')
+            ? 'brevo'
+            : null;
         const result = await emailWebhookService.handleWebhookPost({
           rawBodyBuffer: rawBuf,
-          signatureHeader: signature,
+          headers: req.headers || {},
+          providerOverride,
           nowMs,
         });
         sendJson(res, 200, result);

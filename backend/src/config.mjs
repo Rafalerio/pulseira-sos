@@ -29,16 +29,39 @@ export function loadBackendConfig(env = process.env) {
     throw new Error('ALERT_GATEWAY_MODE=mock é proibido quando NODE_ENV=production');
   }
 
+  const webhookMaxAgeSeconds = parsePositiveInt(env.WEBHOOK_MAX_AGE_SECONDS, 900, 30);
+
+  const emailProvider = String(env.EMAIL_PROVIDER || 'resend').trim().toLowerCase();
   const emailEnabled = parseBool(env.EMAIL_ENABLED, false);
+  const legacyEmailWebhookSecret = String(env.EMAIL_WEBHOOK_SECRET || '').trim();
   const emailConfig = {
     enabled: emailEnabled && rawGatewayMode === 'email',
-    provider: String(env.EMAIL_PROVIDER || 'resend').trim().toLowerCase(),
+    provider: emailProvider,
     apiKey: String(env.EMAIL_API_KEY || '').trim(),
     fromAddress: String(env.EMAIL_FROM_ADDRESS || '').trim(),
     fromName: String(env.EMAIL_FROM_NAME || 'Pulseira SOS').trim(),
-    webhookSecret: String(env.EMAIL_WEBHOOK_SECRET || '').trim(),
+    webhookSecret: legacyEmailWebhookSecret,
+    resendWebhookSecret: String(env.RESEND_WEBHOOK_SECRET || legacyEmailWebhookSecret || '').trim(),
+    resendWebhookToleranceSeconds: parsePositiveInt(
+      env.RESEND_WEBHOOK_TOLERANCE_SECONDS,
+      Math.min(webhookMaxAgeSeconds, 300),
+      30,
+    ),
+    brevoWebhookAuthMode: String(env.BREVO_WEBHOOK_AUTH_MODE || 'auto').trim().toLowerCase(),
+    brevoWebhookBearerToken: String(
+      env.BREVO_WEBHOOK_BEARER_TOKEN || (emailProvider === 'brevo' ? legacyEmailWebhookSecret : '') || '',
+    ).trim(),
+    brevoWebhookBasicUser: String(env.BREVO_WEBHOOK_BASIC_USER || '').trim(),
+    brevoWebhookBasicPass: String(env.BREVO_WEBHOOK_BASIC_PASS || '').trim(),
+    brevoWebhookHeaderName: String(env.BREVO_WEBHOOK_HEADER_NAME || '').trim().toLowerCase(),
+    brevoWebhookHeaderValue: String(env.BREVO_WEBHOOK_HEADER_VALUE || '').trim(),
+    allowCustomProxyHmac: parseBool(env.EMAIL_WEBHOOK_ALLOW_CUSTOM_HMAC, false),
     requestTimeoutMs: parsePositiveInt(env.EMAIL_REQUEST_TIMEOUT_MS, 10_000, 100),
   };
+
+  if (!['auto', 'bearer', 'basic', 'header'].includes(emailConfig.brevoWebhookAuthMode)) {
+    throw new Error('BREVO_WEBHOOK_AUTH_MODE deve ser "auto", "bearer", "basic" ou "header"');
+  }
 
   if (rawGatewayMode === 'email' && emailEnabled) {
     if (!['resend', 'brevo'].includes(emailConfig.provider)) {
@@ -105,7 +128,7 @@ export function loadBackendConfig(env = process.env) {
     gatewayMode: rawGatewayMode,
     email: emailConfig,
     whatsapp: whatsappConfig,
-    webhookMaxAgeSeconds: parsePositiveInt(env.WEBHOOK_MAX_AGE_SECONDS, 900, 30),
+    webhookMaxAgeSeconds,
     rateLimit: {
       publicTrackingMaxPerMinute: parsePositiveInt(env.RATE_LIMIT_PUBLIC_MAX_PER_MIN, 60, 1),
       ownerMaxPerMinute: parsePositiveInt(env.RATE_LIMIT_OWNER_MAX_PER_MIN, 120, 1),
@@ -174,8 +197,9 @@ export function redactSecrets(message) {
   return String(message || '')
     .replace(/(#token=|\?token=)([A-Za-z0-9_-]+)/gi, '$1[REDACTED]')
     .replace(/(Bearer\s+)[A-Za-z0-9._-]+/gi, '$1[REDACTED]')
+    .replace(/(Basic\s+)[A-Za-z0-9+/=]+/gi, '$1[REDACTED]')
     .replace(/(api[-_]?key\s*[:=]\s*)[A-Za-z0-9._-]+/gi, '$1[REDACTED]')
-    .replace(/\b(re_[A-Za-z0-9_-]{8,}|xkeysib-[A-Za-z0-9_-]{8,})\b/g, '[REDACTED]')
+    .replace(/\b(re_[A-Za-z0-9_-]{8,}|xkeysib-[A-Za-z0-9_-]{8,}|whsec_[A-Za-z0-9+/=_-]{8,})\b/g, '[REDACTED]')
     .replace(/(access_token=)[^&\s]+/gi, '$1[REDACTED]')
     .replace(/("customToken"\s*:\s*")[^"]+(")/gi, '$1[REDACTED]$2')
     .replace(/(sha256=)[0-9a-f]{16,}/gi, '$1[REDACTED]')

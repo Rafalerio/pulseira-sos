@@ -5,6 +5,7 @@ import {
   assertNoCoordinatesInMessage,
   buildEmailVerificationPayload,
   buildEmergencyEmailPayload,
+  deriveDeterministicUuid,
   formatEventTimeBr,
 } from './emailGateway.mjs';
 
@@ -14,6 +15,7 @@ export {
   assertNoCoordinatesInMessage,
   buildEmailVerificationPayload,
   buildEmergencyEmailPayload,
+  deriveDeterministicUuid,
   formatEventTimeBr,
 };
 
@@ -62,6 +64,12 @@ export class DisabledAlertGateway {
   constructor() {
     this.providerName = 'DISABLED';
     this.isRealProviderConfigured = false;
+    this.idempotencySupport = {
+      supported: false,
+      strategy: 'NONE',
+      ttlMs: 0,
+      replaysOriginalResponse: false,
+    };
   }
 
   async sendEmergencyEmail() {
@@ -100,10 +108,16 @@ export class DisabledAlertGateway {
  * Gateway simulado isolado exclusivamente para testes automatizados e ambientes não produtivos.
  */
 export class MockAlertGateway {
-  constructor({ allowExecution = true } = {}) {
+  constructor({ allowExecution = true, idempotencySupport = null } = {}) {
     this.allowExecution = allowExecution;
     this.providerName = 'MOCK_ALERT_GATEWAY';
     this.isRealProviderConfigured = false;
+    this.idempotencySupport = idempotencySupport || {
+      supported: false,
+      strategy: 'NONE',
+      ttlMs: 0,
+      replaysOriginalResponse: false,
+    };
     this.sentAlerts = [];
     this.sentEmails = [];
     this.sentVerifications = [];
@@ -246,6 +260,12 @@ export class WhatsAppCloudApiGateway {
     this.config = whatsappConfig;
     this.fetchImpl = fetchImpl;
     this.providerName = 'WHATSAPP_CLOUD_API';
+    this.idempotencySupport = {
+      supported: false,
+      strategy: 'NONE',
+      ttlMs: 0,
+      replaysOriginalResponse: false,
+    };
     this.isRealProviderConfigured = Boolean(
       whatsappConfig?.enabled &&
         whatsappConfig?.phoneNumberId &&

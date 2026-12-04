@@ -7,7 +7,6 @@ import { afterEach, describe, it } from 'node:test';
 
 import {
   FIXED_COORDINATE_RETENTION_MS,
-  hmacSha256Hex,
   loadBackendConfig,
 } from '../../backend/src/config.mjs';
 import { MockAlertGateway } from '../../backend/src/gateways/alertGateway.mjs';
@@ -18,6 +17,7 @@ import {
   buildEmailVerificationPayload,
 } from '../../backend/src/gateways/emailGateway.mjs';
 import { createBackendApplication } from '../../backend/src/server.mjs';
+import { signResendSvixPayload } from '../../backend/src/services/emailWebhookService.mjs';
 import { SqliteBackendStorage } from '../../backend/src/storage/storagePort.mjs';
 
 const tempDirs = [];
@@ -45,7 +45,9 @@ function createEmailTestConfig(overrides = {}) {
     OTP_RESEND_COOLDOWN_SECONDS: '1',
     OTP_MAX_SENDS_PER_HOUR: '5',
     ALERT_GATEWAY_MODE: 'mock',
-    EMAIL_WEBHOOK_SECRET: 'test-email-webhook-secret-32chars',
+    EMAIL_PROVIDER: 'resend',
+    RESEND_WEBHOOK_SECRET: `whsec_${Buffer.from('pulseira-sos-resend-svix-secret-32b').toString('base64')}`,
+    RESEND_WEBHOOK_TOLERANCE_SECONDS: '300',
     WEBHOOK_MAX_AGE_SECONDS: '900',
     QUEUE_BASE_DELAY_MS: '80',
     QUEUE_MAX_DELAY_MS: '400',
@@ -329,48 +331,64 @@ describe('Tarefa 10 — Notificações por E-mail, Webhooks, Snapshot Público e
       const msg1 = mockGateway.sentEmails.find((e) => e.email === 'ana.novo@example.com').providerMessageId;
       const msg2 = mockGateway.sentEmails.find((e) => e.email === 'carlos@example.com').providerMessageId;
 
-      // 4. Webhook de e-mail: assinatura inválida deve dar 401
+      // 4. Webhook Resend (Svix real): X-Email-Signature-256 sem cabeçalhos Svix deve ser rejeitado (401)
       const nowSec = Math.floor(Date.now() / 1000);
       const badWebhook = await invoke(
         'POST',
         '/v1/webhooks/email',
-        { type: 'email.delivered', data: { email_id: msg1 }, timestamp: nowSec },
+        { type: 'email.delivered', data: { email_id: msg1 }, created_at: new Date(nowSec * 1000).toISOString() },
         { 'x-email-signature-256': 'sha256=deadbeef' },
       );
       assert.equal(badWebhook.statusCode, 401);
 
-      // Webhook assinado: sent -> delivered -> opened (não altera ALERT_DELIVERED) e msg2 bounced
-      const signWebhook = (bodyObj) => {
+      // Webhook autenticado Resend/Svix: sent -> delivered -> opened (não altera ALERT_DELIVERED) e msg2 bounced
+      let svixCounter = 0;
+      const signSvix = (bodyObj, tsSec = nowSec) => {
+        svixCounter += 1;
         const raw = Buffer.from(JSON.stringify(bodyObj), 'utf8');
-        const sig = hmacSha256Hex(config.email.webhookSecret, raw);
-        return { raw, sig: `sha256=${sig}` };
+        const svixId = `msg_t10_${svixCounter}`;
+        const svixTimestamp = String(tsSec);
+        const svixSignature = signResendSvixPayload({
+          svixId,
+          svixTimestamp,
+          rawBody: raw,
+          secret: config.email.resendWebhookSecret,
+        });
+        return {
+          raw,
+          headers: {
+            'svix-id': svixId,
+            'svix-timestamp': svixTimestamp,
+            'svix-signature': svixSignature,
+          },
+        };
       };
 
       const sentEvt = { type: 'email.sent', data: { email_id: msg1 }, timestamp: nowSec };
-      const signedSent = signWebhook(sentEvt);
+      const signedSent = signSvix(sentEvt);
       assert.equal(
-        (await invoke('POST', '/v1/webhooks/email', signedSent.raw, { 'x-email-signature-256': signedSent.sig })).statusCode,
+        (await invoke('POST', '/v1/webhooks/email/resend', signedSent.raw, signedSent.headers)).statusCode,
         200,
       );
 
       const delivEvt = { type: 'email.delivered', data: { email_id: msg1 }, timestamp: nowSec + 1 };
-      const signedDeliv = signWebhook(delivEvt);
+      const signedDeliv = signSvix(delivEvt);
       assert.equal(
-        (await invoke('POST', '/v1/webhooks/email', signedDeliv.raw, { 'x-email-signature-256': signedDeliv.sig })).statusCode,
+        (await invoke('POST', '/v1/webhooks/email/resend', signedDeliv.raw, signedDeliv.headers)).statusCode,
         200,
       );
 
       const openEvt = { type: 'email.opened', data: { email_id: msg1 }, timestamp: nowSec + 2 };
-      const signedOpen = signWebhook(openEvt);
+      const signedOpen = signSvix(openEvt);
       assert.equal(
-        (await invoke('POST', '/v1/webhooks/email', signedOpen.raw, { 'x-email-signature-256': signedOpen.sig })).statusCode,
+        (await invoke('POST', '/v1/webhooks/email/resend', signedOpen.raw, signedOpen.headers)).statusCode,
         200,
       );
 
       const bounceEvt = { type: 'email.bounced', data: { email_id: msg2, reason: 'mailbox full' }, timestamp: nowSec + 3 };
-      const signedBounce = signWebhook(bounceEvt);
+      const signedBounce = signSvix(bounceEvt);
       assert.equal(
-        (await invoke('POST', '/v1/webhooks/email', signedBounce.raw, { 'x-email-signature-256': signedBounce.sig })).statusCode,
+        (await invoke('POST', '/v1/webhooks/email/resend', signedBounce.raw, signedBounce.headers)).statusCode,
         200,
       );
 
@@ -389,11 +407,11 @@ describe('Tarefa 10 — Notificações por E-mail, Webhooks, Snapshot Público e
       assert.ok(item1.maskedDestination.includes('@example.com'));
       assert.equal(item2.alertState, 'ALERT_FAILED');
 
-      // Replay fora da janela (timestamp muito antigo) deve falhar com 400
+      // Replay fora da janela (svix-timestamp muito antigo) deve falhar com 400
       const staleEvt = { type: 'email.delivered', data: { email_id: msg1 }, timestamp: nowSec - 3600 };
-      const signedStale = signWebhook(staleEvt);
+      const signedStale = signSvix(staleEvt, nowSec - 3600);
       assert.equal(
-        (await invoke('POST', '/v1/webhooks/email', signedStale.raw, { 'x-email-signature-256': signedStale.sig })).statusCode,
+        (await invoke('POST', '/v1/webhooks/email/resend', signedStale.raw, signedStale.headers)).statusCode,
         400,
       );
 

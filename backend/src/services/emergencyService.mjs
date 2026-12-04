@@ -482,6 +482,8 @@ export class EmergencyService {
         channel: t.channel || (t.contactEmail ? 'EMAIL' : 'WHATSAPP'),
         alertState: t.alertState,
         queueState: t.queueState,
+        uncertainOutcome: Boolean(t.uncertainOutcome),
+        providerConfirmedDuplicate: Boolean(t.providerConfirmedDuplicate),
         attemptCount: t.attemptCount || 0,
         acceptedAtMs: t.acceptedAtMs || null,
         sentAtMs: t.sentAtMs || null,
