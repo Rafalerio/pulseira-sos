@@ -11,6 +11,8 @@ pubsub-debug.log*
 emulator-data/
 
 # Variáveis de ambiente e segredos (nunca versionar)
+.dev.vars
+.dev.vars.*
 .env
 .env.*
 !.env.example
