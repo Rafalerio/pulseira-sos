@@ -13,7 +13,8 @@
     "test": "npm run test:backend && npm run test:rules",
     "worker:dev": "npx wrangler dev",
     "worker:dry-run": "npx wrangler deploy --dry-run",
-    "worker:deploy": "npx wrangler deploy"
+    "worker:deploy": "npx wrangler deploy",
+    "worker:check": "node --check backend/src/worker/index.mjs && node --check backend/src/worker/firebaseRestRuntime.mjs && node --check backend/src/worker/firebaseRestStorage.mjs"
   },
   "devDependencies": {
     "@firebase/rules-unit-testing": "^5.0.0",
