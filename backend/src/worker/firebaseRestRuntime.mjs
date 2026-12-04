@@ -6,7 +6,7 @@ export async function createFirebaseWorkerRuntime(env) {
   try {
     let rawServiceAccount = String(env.FIREBASE_SERVICE_ACCOUNT_JSON || "");
     if (!rawServiceAccount && env.FIREBASE_SERVICE_ACCOUNT_JSON_B64) {
-      const binary = atob(String(env.FIREBASE_SERVICE_ACCOUNT_JSON_B64).replace(/\\s/g, ""));
+      const binary = atob(String(env.FIREBASE_SERVICE_ACCOUNT_JSON_B64).replace(/\s/g, ""));
       const bytes = Uint8Array.from(binary, (character) => character.charCodeAt(0));
       rawServiceAccount = new TextDecoder().decode(bytes);
     }
