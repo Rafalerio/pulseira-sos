@@ -175,6 +175,7 @@ export function redactSecrets(message) {
     .replace(/(#token=|\?token=)([A-Za-z0-9_-]+)/gi, '$1[REDACTED]')
     .replace(/(Bearer\s+)[A-Za-z0-9._-]+/gi, '$1[REDACTED]')
     .replace(/(api[-_]?key\s*[:=]\s*)[A-Za-z0-9._-]+/gi, '$1[REDACTED]')
+    .replace(/\b(re_[A-Za-z0-9_-]{8,}|xkeysib-[A-Za-z0-9_-]{8,})\b/g, '[REDACTED]')
     .replace(/(access_token=)[^&\s]+/gi, '$1[REDACTED]')
     .replace(/("customToken"\s*:\s*")[^"]+(")/gi, '$1[REDACTED]$2')
     .replace(/(sha256=)[0-9a-f]{16,}/gi, '$1[REDACTED]')

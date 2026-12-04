@@ -534,16 +534,34 @@ export class EmergencyService {
     const rtdb = (await this.storage.getTrackingSessionRtdb(session.emergencyId)) || {};
     const serviceStatus = rtdb.serviceStatus || {};
     const publicStatus = rtdb.publicStatus || {};
+    const status = serviceStatus.status || session.sessionState;
+    const deviceLabel = session.deviceName || 'Pulseira SOS';
+    const startedAtMs = serviceStatus.startedAt || session.startedAtMs;
+    const expiresAtMs = serviceStatus.expiresAt || session.expiresAtMs;
+    const phoneLocationState = publicStatus.phoneLocationState || session.phoneLocationState || 'WAITING_PROVIDER';
+    const batteryPercentage =
+      typeof publicStatus.batteryPercentage === 'number' ? publicStatus.batteryPercentage : null;
+    const lastUpdatedAtMs = publicStatus.lastUpdatedAt || session.updatedAtMs || session.startedAtMs;
 
     return {
-      status: serviceStatus.status || session.sessionState,
-      deviceLabel: session.deviceName || 'Pulseira SOS',
-      startedAtMs: serviceStatus.startedAt || session.startedAtMs,
-      expiresAtMs: serviceStatus.expiresAt || session.expiresAtMs,
-      phoneLocationState: publicStatus.phoneLocationState || session.phoneLocationState || 'WAITING_PROVIDER',
-      batteryPercentage:
-        typeof publicStatus.batteryPercentage === 'number' ? publicStatus.batteryPercentage : null,
-      lastUpdatedAtMs: publicStatus.lastUpdatedAt || session.updatedAtMs || session.startedAtMs,
+      status,
+      deviceLabel,
+      startedAtMs,
+      expiresAtMs,
+      phoneLocationState,
+      batteryPercentage,
+      lastUpdatedAtMs,
+      serviceStatus: {
+        status,
+        deviceName: deviceLabel,
+        startedAt: startedAtMs,
+        expiresAt: expiresAtMs,
+      },
+      publicStatus: {
+        phoneLocationState,
+        batteryPercentage,
+        lastUpdatedAt: lastUpdatedAtMs,
+      },
       current: rtdb.current || null,
       samples: rtdb.samples || null,
     };

@@ -2,10 +2,14 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
 import {
+  MAX_FRESH_LOCATION_AGE_MS,
+  classifyLocationFreshness,
   exchangeTokenForSession,
+  fetchTrackingSnapshot,
   isServiceStatusSessionActive,
   parseAccessContextFromLocationLike,
   resolveBackendBaseUrl,
+  sanitizePublicDeviceLabel,
 } from '../../public/portal-session-client.js';
 
 describe('Portal Web v1.2 Session Client', () => {
@@ -112,5 +116,56 @@ describe('Portal Web v1.2 Session Client', () => {
         ),
       (err) => err.code === 'TOKEN_REVOKED' && err.status === 403,
     );
+  });
+
+  it('suporta snapshot fallback em /v1/public/tracking/snapshot, classifica freshness e sanitiza rótulo da pulseira', async () => {
+    const validToken = 'pSos_9fK3vR8xL2mN7qW4zT6yB1cD5gH0jP8sU3vX6a';
+    const snapshot = await fetchTrackingSnapshot('https://api.pulseira.edu.br', validToken, async (url, opts) => {
+      assert.equal(url, 'https://api.pulseira.edu.br/v1/public/tracking/snapshot');
+      assert.equal(JSON.parse(opts.body).token, validToken);
+      return new Response(
+        JSON.stringify({
+          serviceStatus: {
+            status: 'ACTIVE',
+            deviceName: 'Pulseira da Maria',
+            startedAt: 1_700_000_000_000,
+            expiresAt: Date.now() + 60_000,
+          },
+          publicStatus: {
+            phoneLocationState: 'VALID',
+            batteryPercentage: 84,
+          },
+          current: {
+            latitude: -23.55052,
+            longitude: -46.633308,
+            capturedAt: Date.now() - 10_000,
+            sequence: 1,
+          },
+          samples: {},
+        }),
+        { status: 200 },
+      );
+    });
+
+    assert.equal(snapshot.serviceStatus.deviceName, 'Pulseira da Maria');
+
+    const nowMs = 1_700_001_000_000;
+    assert.equal(classifyLocationFreshness(null, nowMs), 'PENDING');
+    assert.equal(
+      classifyLocationFreshness({ latitude: -23.55, longitude: -46.63, capturedAt: nowMs - 30_000 }, nowMs),
+      'CURRENT',
+    );
+    assert.equal(
+      classifyLocationFreshness(
+        { latitude: -23.55, longitude: -46.63, capturedAt: nowMs - MAX_FRESH_LOCATION_AGE_MS - 1_000 },
+        nowMs,
+      ),
+      'STALE',
+    );
+
+    assert.equal(sanitizePublicDeviceLabel(''), 'Pulseira SOS');
+    assert.equal(sanitizePublicDeviceLabel('PULSEIRA-A1B2C3'), 'Pulseira SOS');
+    assert.equal(sanitizePublicDeviceLabel('sos-evt-12345'), 'Pulseira SOS');
+    assert.equal(sanitizePublicDeviceLabel('Pulseira da Maria'), 'Pulseira da Maria');
   });
 });

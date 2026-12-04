@@ -154,13 +154,30 @@ export async function fetchTrackingSnapshot(backendBaseUrl, token, fetchImpl = g
     throw err;
   }
 
-  if (!payload || typeof payload !== 'object' || !payload.serviceStatus) {
+  if (!payload || typeof payload !== 'object' || (!payload.serviceStatus && !payload.status)) {
     const err = new Error('Snapshot incompleto recebido do backend confiável');
     err.code = 'INVALID_SNAPSHOT_RESPONSE';
     throw err;
   }
 
-  return payload;
+  const normalizedServiceStatus = payload.serviceStatus || {
+    status: payload.status,
+    deviceName: payload.deviceLabel || 'Pulseira SOS',
+    startedAt: payload.startedAtMs ?? null,
+    expiresAt: payload.expiresAtMs ?? null,
+  };
+  const normalizedPublicStatus = payload.publicStatus || {
+    phoneLocationState: payload.phoneLocationState || 'WAITING_PROVIDER',
+    batteryPercentage:
+      typeof payload.batteryPercentage === 'number' ? payload.batteryPercentage : null,
+    lastUpdatedAt: payload.lastUpdatedAtMs ?? null,
+  };
+
+  return {
+    ...payload,
+    serviceStatus: normalizedServiceStatus,
+    publicStatus: normalizedPublicStatus,
+  };
 }
 
 export function isServiceStatusSessionActive(serviceStatus, nowMs = Date.now()) {
