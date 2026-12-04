@@ -1,5 +1,6 @@
 # Dependências Node.js
 node_modules/
+.wrangler/
 
 # Logs e caches locais do Firebase CLI / Emulator Suite
 .firebase/
