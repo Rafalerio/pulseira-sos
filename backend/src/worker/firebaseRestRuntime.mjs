@@ -28,8 +28,13 @@ export async function createFirebaseWorkerRuntime(env) {
     fetchImpl: fetch,
   });
 
+  const storage = new FirebaseAdminBackendStorage(runtime);
   return {
-    storage: new FirebaseAdminBackendStorage(runtime),
+    storage,
+    async healthCheck() {
+      await runtime.firestore.collection("_workerHealth").doc("_read_probe").get();
+      await runtime.database.ref("_workerHealth").get();
+    },
     verifyIdToken: (token) => runtime.auth.verifyIdToken(token, true),
     customTokenSigner: (uid, claims) => runtime.auth.createCustomToken(uid, claims),
   };
