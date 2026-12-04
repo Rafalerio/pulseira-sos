@@ -20,7 +20,7 @@ Configure no Worker `pulseira-sos`:
 | `FIREBASE_DATABASE_URL` | Variable | `https://pulseira-sos-default-rtdb.firebaseio.com` |
 | `PORTAL_BASE_URL` | Variable | `https://pulseira-sos.web.app` |
 | `CORS_ALLOWED_ORIGIN` | Variable | `https://pulseira-sos.web.app` |
-| `FIREBASE_SERVICE_ACCOUNT_JSON` | Secret | JSON integral da conta de serviço do Firebase |
+| `FIREBASE_SERVICE_ACCOUNT_JSON_B64` | Secret | JSON da conta de serviço codificado em Base64 |
 | `OTP_PEPPER` | Secret | Segredo aleatório forte, com pelo menos 24 caracteres |
 
 O binding `PUBLIC_RATE_LIMITER` é definido em `wrangler.jsonc`; não o crie manualmente.
@@ -33,7 +33,7 @@ Não coloque JSON de conta de serviço, private key, OTP pepper, tokens de prove
 
 Use uma conta de serviço do próprio projeto Firebase/GCP, com permissões necessárias para ler e gravar no Firestore e Realtime Database e assinar Custom Tokens do Firebase Auth. O Worker reutiliza o runtime REST já testado em `backend/src/storage/firebaseRestRuntime.mjs`, usando OAuth 2.0 com a chave privada armazenada como Secret; não depende do pacote Firebase Admin SDK em runtime. A validação de revogação usa o endpoint `accounts:lookup` com OAuth da conta de serviço, portanto não exige a Web API Key do app.
 
-O valor completo do JSON deve ser armazenado em `FIREBASE_SERVICE_ACCOUNT_JSON`. O `project_id` desse JSON deve ser igual a `FIREBASE_PROJECT_ID`.
+O JSON da conta de serviço pode ser armazenado em Base64 na variável `FIREBASE_SERVICE_ACCOUNT_JSON_B64` (recomendado para evitar problemas com quebras de linha em arquivos `.dev.vars`) ou diretamente em `FIREBASE_SERVICE_ACCOUNT_JSON`. Base64 é apenas codificação, não criptografia: ambos devem ser cadastrados como **Secret**. O `project_id` desse JSON deve ser igual a `FIREBASE_PROJECT_ID`.
 
 ## Publicação
 
