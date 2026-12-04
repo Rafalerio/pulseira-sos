@@ -1,4 +1,4 @@
-import { loadBackendConfig, redactSecrets } from './config.mjs';
+import { loadBackendConfig, redactSecrets, sha256Hex } from './config.mjs';
 import { createAlertGateway } from './gateways/alertGateway.mjs';
 import { createHttpHandler } from './httpRouter.mjs';
 import { ContactVerificationService } from './services/contactVerificationService.mjs';
@@ -9,7 +9,6 @@ import { WhatsAppWebhookService } from './services/whatsappWebhookService.mjs';
 import { FirebaseAdminBackendStorage } from './storage/firebaseAdminStorage.mjs';
 import { createFirebaseRestRuntime } from './storage/firebaseRestRuntime.mjs';
 
-const MAX_BODY_BYTES = 1_048_576;
 let applicationPromise = null;
 
 function readConfig(env) {
@@ -54,6 +53,7 @@ function readConfig(env) {
     WHATSAPP_SOS_TEMPLATE_NAME: env.WHATSAPP_SOS_TEMPLATE_NAME || 'pulseira_sos_alerta',
     WHATSAPP_VERIFY_TEMPLATE_NAME: env.WHATSAPP_VERIFY_TEMPLATE_NAME || 'pulseira_sos_codigo',
     WHATSAPP_TEMPLATE_LANGUAGE: env.WHATSAPP_TEMPLATE_LANGUAGE || 'pt_BR',
+    WHATSAPP_REQUEST_TIMEOUT_MS: env.WHATSAPP_REQUEST_TIMEOUT_MS || '10000',
     QUEUE_BASE_DELAY_MS: env.QUEUE_BASE_DELAY_MS || '2000',
     QUEUE_MAX_DELAY_MS: env.QUEUE_MAX_DELAY_MS || '60000',
     QUEUE_MAX_ATTEMPTS: env.QUEUE_MAX_ATTEMPTS || '4',
@@ -74,12 +74,6 @@ function createNodeRequestAdapter(request, context) {
       if (request.method === 'GET' || request.method === 'HEAD' || request.method === 'OPTIONS') return;
       bodyPromise ||= request.arrayBuffer();
       const bytes = new Uint8Array(await bodyPromise);
-      if (bytes.byteLength > MAX_BODY_BYTES) {
-        const error = new Error('PAYLOAD_TOO_LARGE');
-        error.statusCode = 413;
-        error.code = 'PAYLOAD_TOO_LARGE';
-        throw error;
-      }
       if (bytes.byteLength) yield bytes;
     },
   };
@@ -128,6 +122,24 @@ async function createWorkerApplication(env) {
   });
   const webhookService = new WhatsAppWebhookService({ storage, notificationQueue, config });
   const emailWebhookService = new EmailWebhookService({ storage, notificationQueue, config });
+  const publicRateLimiter = async ({ key, maxPerMinute, nowMs }) => {
+    const bucket = Math.floor(nowMs / 60_000);
+    const documentId = sha256Hex(key || 'unknown');
+    const reference = runtime.firestore.collection('publicRateLimits').doc(documentId);
+    return runtime.firestore.runTransaction(async (transaction) => {
+      const snapshot = await transaction.get(reference);
+      const previous = snapshot.exists ? snapshot.data() : null;
+      const currentCount = previous?.bucket === bucket ? Number(previous.count || 0) : 0;
+      const allowed = currentCount < maxPerMinute;
+      transaction.set(reference, {
+        bucket,
+        count: currentCount + 1,
+        updatedAtMs: nowMs,
+      });
+      return allowed;
+    });
+  };
+
   const handler = createHttpHandler({
     config,
     verifyIdToken: (token) => runtime.auth.verifyIdToken(token, true),
@@ -135,6 +147,7 @@ async function createWorkerApplication(env) {
     emergencyService,
     webhookService,
     emailWebhookService,
+    publicRateLimiter,
   });
 
   return {
