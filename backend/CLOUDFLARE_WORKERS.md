@@ -47,14 +47,12 @@ Crie estes segredos no Worker. Não os coloque no repositório, no Android, no p
 | Segredo | Origem |
 | --- | --- |
 | `FIREBASE_SERVICE_ACCOUNT_JSON` | JSON completo de uma conta de serviço do projeto Firebase |
-| `FIREBASE_WEB_API_KEY` | Web API Key do projeto Firebase |
 | `OTP_PEPPER` | Segredo aleatório forte com pelo menos 32 bytes |
 
 Exemplo de comando para cada segredo (o comando solicitará o valor no terminal):
 
 ```bash
 npx wrangler secret put FIREBASE_SERVICE_ACCOUNT_JSON
-npx wrangler secret put FIREBASE_WEB_API_KEY
 npx wrangler secret put OTP_PEPPER
 ```
 
@@ -72,7 +70,7 @@ Mantenha `ALERT_GATEWAY_MODE=disabled`, `EMAIL_ENABLED=false` e `WHATSAPP_ENABLE
 
 ## Permissões da conta de serviço
 
-A conta de serviço precisa ter permissões para ler e gravar os documentos do Firestore e os dados do Realtime Database. Conceda apenas os papéis necessários no projeto; não publique a chave privada. A chave é usada pelo Worker para obter credenciais OAuth e assinar Custom Tokens.
+A conta de serviço precisa ter permissões para ler e gravar os documentos do Firestore e os dados do Realtime Database, além da permissão IAM `firebaseauth.users.get` para consultar o estado da conta e verificar revogação de tokens. Conceda apenas os papéis necessários no projeto; não publique a chave privada. A chave é usada pelo Worker para obter credenciais OAuth, validar revogação e assinar Custom Tokens.
 
 ## Rotas de verificação
 
