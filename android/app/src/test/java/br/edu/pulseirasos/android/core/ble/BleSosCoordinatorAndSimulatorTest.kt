@@ -24,6 +24,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -345,17 +346,19 @@ class BleSosCoordinatorAndSimulatorTest {
         coordinator.processInboundNotification(
             BleInboundNotification(
                 role = null,
-                rawPayload = """{"protocol_version":1,"message_type":"SOS_EVENT","device_id":"DEMO-WRIST-001","event_id":"sim-evt-1","seq":1}""".toByteArray(),
+                rawPayload = """{"protocol_version":1,"message_type":"SOS_TRIGGER","device_id":"DEMO-WRIST-001","event_id":"sim-evt-1","sequence":1}""".toByteArray(),
                 receivedAt = env.now,
                 isSimulatedDemo = true,
+                sourceDeviceId = "DEMO-WRIST-001",
             ),
         )
         coordinator.processInboundNotification(
             BleInboundNotification(
                 role = null,
-                rawPayload = """{"protocol_version":1,"message_type":"SOS_EVENT","device_id":"PULSEIRA-SMARTPHONE","event_id":"fake-phone-1","seq":1}""".toByteArray(),
+                rawPayload = """{"protocol_version":1,"message_type":"SOS_TRIGGER","device_id":"PULSEIRA-SMARTPHONE","event_id":"fake-phone-1","sequence":1}""".toByteArray(),
                 receivedAt = env.now,
                 isSimulatedDemo = false,
+                sourceDeviceId = "PULSEIRA-SMARTPHONE",
             ),
         )
 

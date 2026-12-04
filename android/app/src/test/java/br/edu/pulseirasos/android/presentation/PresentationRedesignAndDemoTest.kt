@@ -715,9 +715,10 @@ class PresentationRedesignAndDemoTest {
             physicalFake.inboundNotifications.emit(
                 br.edu.pulseirasos.android.core.ble.BleInboundNotification(
                     role = null,
-                    rawPayload = """{"protocol_version":1,"message_type":"SOS_EVENT","device_id":"PULSEIRA-98D331F512AB","event_id":"evt-wrist-01","seq":1}""".toByteArray(),
+                    rawPayload = """{"protocol_version":1,"message_type":"SOS_TRIGGER","device_id":"PULSEIRA-98D331F512AB","event_id":"evt-wrist-01","sequence":1}""".toByteArray(),
                     receivedAt = now,
                     isSimulatedDemo = false,
+                    sourceDeviceId = "PULSEIRA-98D331F512AB",
                 ),
             )
 
