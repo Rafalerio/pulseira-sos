@@ -385,7 +385,7 @@ export async function createFirebaseWorkerRuntime(env) {
   const databaseUrl = String(env.FIREBASE_DATABASE_URL || ("https://" + projectId + "-default-rtdb.firebaseio.com")).trim();
   if (!databaseUrl.startsWith("https://")) throw new Error("FIREBASE_DATABASE_URL deve utilizar HTTPS");
 
-  const { FirebaseAdminBackendStorage } = await import("../storage/firebaseAdminStorage.mjs");
+  const { FirebaseAdminBackendStorage } = await import("./firebaseRestStorage.mjs");
   const storage = new FirebaseAdminBackendStorage({
     firestore: new FirestoreRestCompat(projectId, () => google.accessToken()),
     database: new RtdbRestCompat(databaseUrl, () => google.accessToken()),
