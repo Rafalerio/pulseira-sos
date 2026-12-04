@@ -1,0 +1,35 @@
+name: Cloudflare Worker validation
+
+on:
+  push:
+    branches:
+      - feat/cloudflare-workers-backend
+  pull_request:
+    branches:
+      - main
+      - feat/cloudflare-workers-backend
+
+jobs:
+  validate-worker:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Configure Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Check Worker syntax
+        run: npm run worker:check
+
+      - name: Run backend tests
+        run: npm run test:backend
+
+      - name: Build Worker without deploying
+        run: npx --yes wrangler@4 deploy --dry-run
