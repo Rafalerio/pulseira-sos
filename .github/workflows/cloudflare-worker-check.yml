@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - "backend/src/**"
+      - "tests/backend/**"
       - "wrangler.toml"
       - "package.json"
       - "package-lock.json"
